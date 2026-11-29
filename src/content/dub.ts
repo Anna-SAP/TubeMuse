@@ -8,7 +8,8 @@
 //    说得慢就在下一个对齐点跳过去；"加对齐点"时报出此刻的视频位置与中文位置，由侧边栏存下。
 //    快速对齐开着时（DECISIONS §82）不看偏移和对齐点：中文整段按存下的倍速放（<audio> 的播放速度 = 视频倍速 × 这个倍速，变速不变调），
 //    中文位置 = 视频位置 × 倍速，和视频同时开始、同时结束。
-// 4. 配音开启时原声降到你的音量的 80%（直接改 <video> 的音量，不碰 YouTube 的设置）；配音保持正常音量。
+// 4. 配音开启时原声降到你的音量的 80%（降幅可在侧边栏选，20%–40%，DECISIONS §93；直接改 <video> 的音量，不碰 YouTube 的设置）；配音保持正常音量。
+//    正降着时你换了降幅：立刻按新的降幅改这个 <video> 的音量。
 //    关闭、换视频、离开页面、扩展被重新加载时把原声恢复成你的音量。
 // 5. 片段录制（DECISIONS §76）：配音开着时，把配音的 <audio> 交给同一个隔离环境里的录制脚本，录下的片段是双语混音。
 // 6. 视频控制键（用户 2026-11-18 要求，DECISIONS §85）：侧边栏「配音」页的"暂停 / 前进 / 后退"让这个脚本对 <video> 调 pause() / play()、
@@ -32,8 +33,10 @@ import {
   dubSeekTarget,
   dubSegmentAt,
   dubStep,
+  duckRatio,
   parseDubControl,
   sanitizeDubIndex,
+  sanitizeDuckPct,
   videoRateFactor,
   withSegmentOffset,
   type DubControlReply,
@@ -88,7 +91,7 @@ let autoplayBlocked = false;
 let lastPlayTry = 0;
 let playPending = false;
 
-const duck = new VolumeDuck(DUB.originalVolume);
+const duck = new VolumeDuck();
 /** 我们在管它音量的那个 <video> */
 let duckVideo: HTMLVideoElement | null = null;
 /** 我们在听它事件的那个 <video> */
@@ -476,7 +479,7 @@ function tabState(): DubTabState {
       ? { videoTime: v.currentTime, videoDuration: v.duration, videoPlaying: !v.paused && !v.seeking && !v.ended, videoRate: v.playbackRate, videoPaused: v.paused || v.ended }
       : {}),
     ...(audio ? { dubTime: audio.currentTime, ...(Number.isFinite(audio.duration) ? { dubDuration: audio.duration } : {}) } : {}),
-    ...(v && active ? { volume: { user: duck.userVolume ?? v.volume, now: v.volume, ducked: duck.ducked, blocked: duck.blocked, muted: v.muted } } : {}),
+    ...(v && active ? { volume: { user: duck.userVolume ?? v.volume, now: v.volume, ducked: duck.ducked, blocked: duck.blocked, muted: v.muted, duckPct: settings.originalDuckPct } } : {}),
     ...(v && active
       ? { speed: { user: rates.userRate ?? v.playbackRate, now: v.playbackRate, want: factor, boosted: rates.boosted, blocked: rates.blocked, pitch: v.preservesPitch !== false } }
       : {}),
@@ -529,6 +532,9 @@ function shutdown(): void {
 function applySettings(raw: unknown): void {
   const s = (raw as { dub?: Partial<DubSettings> } | undefined)?.dub;
   settings = { ...DEFAULT_SETTINGS.dub, ...(s ?? {}) };
+  // 原声降多少（DECISIONS §93）：你在侧边栏换了降幅，下一次检查就按新的写进 <video>
+  settings.originalDuckPct = sanitizeDuckPct(settings.originalDuckPct);
+  duck.setRatio(duckRatio(settings.originalDuckPct));
 }
 
 void chrome.storage.local
@@ -668,7 +674,7 @@ publishDubMix({
     const rec = ready ? record() : undefined;
     return rec && wantOn.has(rec.videoId) && loaded?.ready && loaded.fileId === rec.fileId ? loaded.audio : undefined;
   },
-  originalGain: () => (duck.ducked ? DUB.originalVolume : 1),
+  originalGain: () => (duck.ducked ? duck.ratio : 1),
 });
 
 // 离开页面（关标签页、刷新、跳到别的站）：先把原声恢复成你的音量；工具栏图标上的"中"也清掉（跳到别的站时它不会自己消失）

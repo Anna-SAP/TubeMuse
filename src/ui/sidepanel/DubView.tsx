@@ -7,7 +7,7 @@
 // 状态来自注入 YouTube 页面的配音脚本（只在本扩展内部传递）；对应关系在本机存储，音频在扩展自己的 IndexedDB。
 
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { DUB } from '../../config/defaults';
+import { DEFAULT_SETTINGS, DUB } from '../../config/defaults';
 import { formatTimecode } from '../../core/clips';
 import { formatClock } from '../../core/time';
 import {
@@ -17,12 +17,14 @@ import {
   delayText,
   dubMapOf,
   dubRateMode,
+  duckOptions,
   durationNote,
   englishAlignSuggestion,
   englishModeName,
   formatBytes,
   formatClockSec,
   misorderedAnchors,
+  originalVolumeText,
   quickAlignSuggestion,
   rateExactText,
   rateText,
@@ -83,13 +85,31 @@ async function toggleDub(tabId: number | undefined, on: boolean): Promise<void> 
   }
 }
 
-const pct = (v: number) => `${Math.round(v * 100)}%`;
-
-function volumeText(v: NonNullable<DubTabState['volume']>, phase: DubTabState['phase']): string {
-  if (v.blocked) return `YouTube 一直把音量改回 ${pct(v.user)}：原声没有降低（配音照常）。关掉再开启配音会再试一次。`;
-  if (v.ducked) return `你的音量 ${pct(v.user)} → 现在 ${pct(v.now)}（原声降 20%）${v.muted ? '；YouTube 正在静音' : ''}`;
-  if (phase === 'ready') return `${pct(v.now)}（广告期间恢复原来的音量）`;
-  return `${pct(v.now)}（配音放起来后降 20%）`;
+/**
+ * 原声降多少（用户 2026-11-29 要求可选，DECISIONS §93）：「原声」一行里的一排档位（20%–40%），点哪个用哪个。
+ * 存在设置里，对所有视频生效、下次打开还在；正开着配音时页面里的原声立刻按新的降幅改，片段录制和"保存完整双语视频"也按它
+ */
+function DuckPicker({ pct, disabled }: { pct: number; disabled: boolean }) {
+  const ctx = appCtx();
+  const set = (p: number) => void stores.settings.update(ctx.kv, ctx.locker, (x) => ({ ...x, dub: { ...x.dub, originalDuckPct: p } }));
+  return (
+    <span class="dub-duck" role="group" aria-label="配音开着时原声降多少" data-testid="dub-duck" data-pct={pct}>
+      <span class="muted small">降幅</span>
+      {duckOptions().map((p) => (
+        <button
+          class={`btn small${p === pct ? ' on' : ''}`}
+          data-testid="dub-duck-option"
+          data-pct={p}
+          aria-pressed={p === pct}
+          disabled={disabled}
+          title={`配音开着时原声降 ${p}%（剩你的音量的 ${100 - p}%）`}
+          onClick={() => p !== pct && set(p)}
+        >
+          {p}%
+        </button>
+      ))}
+    </span>
+  );
 }
 
 /** 侧边栏 → 配音脚本：某一段的实时偏移（拖动"中文位置"时），回复脚本算好后的状态 */
@@ -237,7 +257,7 @@ function ExportStatus({ job, withTitle }: { job: ExportJob; withTitle?: boolean 
           <div class="small" data-testid="dub-export-done">
             合成好了：全片 {formatTimecode(Math.round(job.result.durationSec))}
             {job.result.speed !== 1 ? `（原视频 ${formatTimecode(Math.round(job.result.sourceSec))} 按 ${rateText(job.result.speed)} ${rateWord(job.result.speed)}）` : ''} · {formatBytes(job.result.bytes)} ·{' '}
-            {job.result.speed !== 1 ? `画面原样照搬（不重新编码，每帧显示时间按 ${rateText(job.result.speed)} 缩放）` : '画面原样照搬'} · 声音 {job.result.audioLabel}（原声降 20% + 中文 {job.result.pieces} 段
+            {job.result.speed !== 1 ? `画面原样照搬（不重新编码，每帧显示时间按 ${rateText(job.result.speed)} 缩放）` : '画面原样照搬'} · 声音 {job.result.audioLabel}（原声降 {job.result.originalDuckPct}% + 中文 {job.result.pieces} 段
             {job.result.speed !== 1 || job.result.dubSpeed !== 1 ? `；英文 ${speedText(job.result.speed)}、中文 ${speedText(job.result.dubSpeed)}，音调不变` : ''}）· 用时 {secondsUsed(job.result.elapsedMs)}
           </div>
           {job.result.audioCodec === 'opus' && (
@@ -297,7 +317,7 @@ function ExportStatus({ job, withTitle }: { job: ExportJob; withTitle?: boolean 
 
 /**
  * 保存完整双语视频（用户 2026-11-16 选定的做法，DECISIONS §83）：你选这个视频的原视频文件（MP4），在这个页面里离线合成——
- * 画面原样照搬，声音换成"原声降 20% + 按现在的对齐叠上去的中文"，做完自动存进下载文件夹。不播放、不联网，一般不到一分钟
+ * 画面原样照搬，声音换成"原声降你选的降幅（默认 20%）+ 按现在的对齐叠上去的中文"，做完自动存进下载文件夹。不播放、不联网，一般不到一分钟
  */
 function FullSave({ rec, missing, onPick, onYouTube }: { rec: DubRecord; missing: boolean; onPick: () => void; onYouTube: boolean }) {
   const ctx = appCtx();
@@ -335,7 +355,7 @@ function FullSave({ rec, missing, onPick, onYouTube }: { rec: DubRecord; missing
         <strong>保存完整双语视频</strong>
       </div>
       <p class="muted small" data-testid="dub-full-about">
-        选这个视频的原视频文件（MP4），TubeMuse 在本机直接合成，不用播放：{pictureSummary(rec)}，声音换成开着配音时听到的那样——原声降 20%，{alignSummary(rec)}
+        选这个视频的原视频文件（MP4），TubeMuse 在本机直接合成，不用播放：{pictureSummary(rec)}，声音换成开着配音时听到的那样——原声降 {settings?.dub.originalDuckPct ?? DEFAULT_SETTINGS.dub.originalDuckPct}%，{alignSummary(rec)}
         {rec.overallRate !== undefined ? `；整体倍速 ${speedText(rec.overallRate)} 也一起写进去（两条声音和画面一起变速，对齐不变；要原速的文件，先把整体倍速调回 1×）` : ''}。
         {rec.videoDurationSec ? `${formatTimecode(Math.round(rec.videoDurationSec))} 的视频` : '一般'}几十秒就好，做完自动存进下载文件夹；合成时可以切到别的标签页，别关侧边栏。
         原视频文件要你自己准备：TubeMuse 不下载 YouTube 的视频。
@@ -957,7 +977,7 @@ export function DubView() {
     const target = vid ? index[vid] : undefined;
     // 要不要带字幕看设置；开着这个视频的 YouTube 页面时，字幕可以从那里取
     const onPage = vid === videoId && tabId !== undefined;
-    if (file && target) void exportJob.start(target, file, ctx.dubAudio, { subtitles: settings.dub.exportSubtitles, ...(onPage ? { youtubeTabId: tabId } : {}) });
+    if (file && target) void exportJob.start(target, file, ctx.dubAudio, { subtitles: settings.dub.exportSubtitles, originalDuckPct: settings.dub.originalDuckPct, ...(onPage ? { youtubeTabId: tabId } : {}) });
   };
   const onFile = async (input: HTMLInputElement) => {
     const file = input.files?.[0];
@@ -1081,12 +1101,13 @@ export function DubView() {
               )}
               <dt>状态</dt>
               <dd data-testid="dub-status">{state.status}</dd>
-              {state.active && state.volume && (
-                <>
-                  <dt>原声</dt>
-                  <dd data-testid="dub-volume">{volumeText(state.volume, state.phase)}</dd>
-                </>
-              )}
+              <dt>原声</dt>
+              <dd class="dub-volume-row">
+                <span data-testid="dub-volume">
+                  {state.active && state.volume ? originalVolumeText(state.volume, state.phase, settings.dub.originalDuckPct) : `配音开启后原声降 ${settings.dub.originalDuckPct}%`}
+                </span>
+                <DuckPicker pct={settings.dub.originalDuckPct} disabled={!settings.dub.enabled} />
+              </dd>
               {speedLine && (
                 <>
                   <dt>倍速</dt>
@@ -1213,7 +1234,10 @@ export function DubView() {
           <li>
             整体变速：三种对齐方式都能用。英文和中文一起变快 / 变慢（视频的倍速再乘它，中文照对齐跟着视频走），对齐关系不变，"还差多少"也不变。它是在你 YouTube 里选的倍速之上再乘的。
           </li>
-          <li>配音开启时，原声降到你的音量的 80%（降 20%），中文保持正常音量、不跟 YouTube 的音量与静音走；关闭、换视频、离开页面时原声恢复。广告期间配音暂停、原声恢复。</li>
+          <li>
+            配音开启时，原声默认降到你的音量的 80%（降 20%）；觉得原声还是盖过中文，在上面「原声」一行把降幅调大，20%–40% 之间每 5% 一档。选了就记住，对所有视频生效；正开着配音时立刻生效，录片段、"保存完整双语视频"里的原声也按这个降幅。中文保持正常音量、不跟
+            YouTube 的音量与静音走；关闭、换视频、离开页面时原声恢复。广告期间配音暂停、原声恢复。
+          </li>
           <li>
             "保存完整双语视频"不用播放：你选这个视频的原视频文件（MP4），TubeMuse 在侧边栏里离线合成——画面原样照搬，原声和中文解码后按现在的对齐混在一起，重新编码成一条音轨（能用 AAC 就用 AAC，否则用 Opus）。快速对齐时中文用变速不变调的算法放慢 / 放快，和播放时听到的是同一种效果，波形不会逐个样本相同。加快英文、整体变速时画面跟着变速：每一帧的数据原样照搬（不重新编码），只把显示的时间按倍速缩放，所以出来的视频和你看到的一样快；英文原声也用同一种算法变速。原视频文件只在合成时读，不存进扩展；TubeMuse 不下载 YouTube 的视频，这个文件要你自己准备。不在 YouTube 页面上也能做：在"已关联的视频"里点"保存完整双语视频…"。
           </li>

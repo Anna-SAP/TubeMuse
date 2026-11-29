@@ -225,7 +225,7 @@ const manifest = {
   // eMails（DECISIONS §44）：只在侧边栏 eMails 页开着时回答"当前打开的邮件里有哪些文章"，不发网络请求，不写页面
   // 小宇宙（DECISIONS §72）：只认单集页；读这一集的信息、看 <audio> 的播放状态，向后台要音频段、送切好的句子，在页面上叠一层只读字幕。不发网络请求
   // 中文配音（DECISIONS §74）：你开启后，把后台从扩展 IndexedDB 交来的本地 .m4a 交给一个不放进页面的 <audio>，跟着视频播放、暂停、拖动；
-  // 配音开着时原声降 20%。不发网络请求，不往页面插元素
+  // 配音开着时原声降 20%–40%（你选的降幅）。不发网络请求，不往页面插元素
   // 问 muse（DECISIONS §60、§63）：没有新脚本。片段录制脚本在你点「问 muse」时把当前这条视频 / 帖子读一次交给侧边栏；
   // 多语字幕脚本交出位置前后的字幕——已经读到的，或为这一次提问取一种语言（仍是下面检查的那唯一一处同源 /api/timedtext 请求）
   content_scripts: [
@@ -519,7 +519,7 @@ for (const bad of [
 if (origins.some((o) => /xiaoyuzhoufm\.com|image\.xyzcdn\.net/i.test(o))) fail('小宇宙网站与图片 CDN 不应出现在网络出口里：扩展只读 media.xyzcdn.net 上的音频。');
 
 // 中文配音（2026-11-13 新增，DECISIONS §74）：注入 YouTube 的配音脚本只播放你为这个视频选的本地音频（由后台从扩展的 IndexedDB 交来）、
-// 改 <video> 的音量（原声降 20%）；2026-11-18 起（DECISIONS §85）还在你点侧边栏的视频控制键时对 <video> 调 pause() / play()、改 currentTime
+// 改 <video> 的音量（原声降你选的 20%–40%）；2026-11-18 起（DECISIONS §85）还在你点侧边栏的视频控制键时对 <video> 调 pause() / play()、改 currentTime
 // （不点页面上的按钮、不模拟按键），加快英文、整体变速开着时改 <video> 的 playbackRate（DECISIONS §87，关闭时恢复）。不得发任何网络请求、不得往页面插入元素或写 HTML（<audio> 不放进页面）、不得碰 Cookie / 页面存储、
 // 不得点击或模拟事件、不得录音录屏或采集视频的声音、不得触发下载、不得直接写扩展存储、不得动态执行代码
 const dubScript = readFileSync(join(outdir, 'content-dub.js'), 'utf8');

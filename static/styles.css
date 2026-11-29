@@ -2503,6 +2503,24 @@ div.dub-subs-asr {
 .dub-speed p {
   margin: 4px 0 0;
 }
+/* 「原声」一行：现在的音量说明，后面一排降幅档位（DECISIONS §93） */
+.dub-volume-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.dub-duck {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.dub-duck .btn.on {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 700;
+}
 .dub-kept {
   margin-top: 6px;
   font-size: 12px;

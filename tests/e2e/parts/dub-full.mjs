@@ -243,7 +243,7 @@ export async function dubFull(t) {
   );
   check(first.name === 'mock watch_双语完整版.mp4' && (await text('dub-export-file')) === first.name, `文件名：${first.name}`);
   check(!first.bytes.includes(Buffer.from('tx3g')) && (await text('dub-export-no-subs')).includes('没有带字幕') && (await panel.getByTestId('dub-export-srt').count()) === 0, '没勾"带上原声字幕"：文件里没有字幕轨，界面写明这一份没有带字幕');
-  check(first.done.includes('全片 0:16') && first.done.includes('画面原样照搬') && first.done.includes('中文 2 段') && (await text('dub-export-saved')).includes('存进下载文件夹'), `界面写明合成好了：${first.done}`);
+  check(first.done.includes('全片 0:16') && first.done.includes('画面原样照搬') && first.done.includes('原声降 20% + 中文 2 段') && (await text('dub-export-saved')).includes('存进下载文件夹'), `界面写明合成好了：${first.done}`);
   const v1 = first.measured.video;
   check(Math.abs(v1.duration - 16) < 0.1 && v1.width === 320 && v1.height === 180, `新文件能放：${v1.width}×${v1.height}，时长 ${v1.duration.toFixed(2)} 秒 = 整片`);
   check(
@@ -265,14 +265,25 @@ export async function dubFull(t) {
   await patchRec({ quickRate: QUICK_RATE });
   for (let i = 0; i < 30 && !(await text('dub-full-about')).includes('快速对齐'); i++) await page.waitForTimeout(100);
   check((await text('dub-full-about')).includes('中文按快速对齐的 0.75× 慢放叠上去（音调不变）'), '说明跟着变：中文按快速对齐的倍速叠上去');
+  // 原声降幅选 40%（DECISIONS §93）：这一份里的原声按 60% 混，和开着配音时听到的一样
+  check((await text('dub-full-about')).includes('原声降 20%') && (await text('dub-volume')).includes('配音开启后原声降 20%'), '没开配音时「原声」一行写着开启后降多少（默认 20%），合成的说明里也是');
+  await panel.locator('[data-testid="dub-duck-option"][data-pct="40"]').click();
+  for (let i = 0; i < 30 && !(await text('dub-full-about')).includes('原声降 40%'); i++) await page.waitForTimeout(100);
+  check((await text('dub-full-about')).includes('原声降 40%') && (await text('dub-volume')).includes('配音开启后原声降 40%'), '在「原声」一行选 40%：合成的说明跟着变成"原声降 40%"');
   const quick = await exportOnce(QUICK);
   const a2 = quick.measured.audio;
   check(
     a2.hits.length === QUICK.length && a2.hits.every((/** @type {any} */ h) => h.amp > 0.2 && h.others < h.amp / 4),
     `快速对齐 0.75 倍：中文的 d 秒落在视频的 d ÷ 0.75 秒，音高没变（没有变成 0.75 倍的频率）：${a2.hits.map((/** @type {any} */ h) => `${h.at}s 是 ${h.hz}Hz（振幅 ${h.amp.toFixed(2)}，别的 ${h.others.toFixed(2)}）`).join('；')}`,
   );
-  check(Math.abs(a2.onset - 0.5 / QUICK_RATE) < 0.04 && Math.abs(a2.tone / DUB_FULL_VIDEO.toneAmp - 0.8) < 0.05, `慢放后第一段音在 ${a2.onset.toFixed(3)} 秒响起（该在 ${(0.5 / QUICK_RATE).toFixed(3)} 秒）；原声仍是 80%（${a2.tone.toFixed(3)}）`);
+  check(Math.abs(a2.onset - 0.5 / QUICK_RATE) < 0.04, `慢放后第一段音在 ${a2.onset.toFixed(3)} 秒响起（该在 ${(0.5 / QUICK_RATE).toFixed(3)} 秒）`);
+  check(
+    Math.abs(a2.tone / DUB_FULL_VIDEO.toneAmp - 0.6) < 0.05 && quick.done.includes('原声降 40%'),
+    `原声降幅选 40%：新文件里的原声按 60% 保留（200 Hz 的振幅 ${a2.tone.toFixed(3)}，原来 ${DUB_FULL_VIDEO.toneAmp}），界面写明"原声降 40%"`,
+  );
   check(quick.done.includes('中文 1 段') && quick.measured.video.same.every(Boolean), `一段到底；画面仍和原文件逐像素相同：${quick.done}`);
+  await panel.locator('[data-testid="dub-duck-option"][data-pct="20"]').click();
+  for (let i = 0; i < 30 && !(await text('dub-full-about')).includes('原声降 20%'); i++) await page.waitForTimeout(100);
   await patchRec({ quickRate: null });
 
   console.log('\n[保存完整双语视频：加快英文（DECISIONS §87）——画面不重新编码、跟着英文快 1.25 倍，原声变速不变调，中文原样不动]');

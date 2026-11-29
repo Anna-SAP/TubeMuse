@@ -24,6 +24,8 @@ export interface JobSubtitles {
 export interface ExportOptions {
   /** 带上原声字幕（写成视频里一条可以开关的字幕轨） */
   subtitles: boolean;
+  /** 原声降多少（百分比，设置里的；DECISIONS §93）：和开着配音时听到的一样 */
+  originalDuckPct: number;
   /** 现在开着这个视频的 YouTube 页面的那个标签页（可以从它那里取字幕）；没开着时不给 */
   youtubeTabId?: number;
 }
@@ -54,7 +56,7 @@ export interface ExportJob {
   /** 新文件一共多长（画面变速时和原视频不一样长，DECISIONS §87）；开始混之前没有 */
   totalSec?: number;
   startedAt: number;
-  result?: Pick<ExportResult, 'bytes' | 'durationSec' | 'sourceSec' | 'speed' | 'dubSpeed' | 'audioLabel' | 'audioCodec' | 'aacFailed' | 'elapsedMs' | 'pieces'> & {
+  result?: Pick<ExportResult, 'bytes' | 'durationSec' | 'sourceSec' | 'speed' | 'dubSpeed' | 'originalDuckPct' | 'audioLabel' | 'audioCodec' | 'aacFailed' | 'elapsedMs' | 'pieces'> & {
     fileName: string;
     savedAt: number;
     /** 写进视频的字幕（没带时没有这一项） */
@@ -188,6 +190,7 @@ async function run(): Promise<void> {
       map: dubMapOf(h.rec),
       // 整体倍速（DECISIONS §87）一起写进去：和开着配音时听到、看到的一样
       ...(h.rec.overallRate !== undefined ? { overallRate: h.rec.overallRate } : {}),
+      originalDuckPct: h.options.originalDuckPct,
       ...(subs ? { subtitles: { cues: subs.cues, language: subs.language, name: subs.name } } : {}),
       signal: abort.signal,
       onProgress: (p) => {
@@ -212,6 +215,7 @@ async function run(): Promise<void> {
         sourceSec: result.sourceSec,
         speed: result.speed,
         dubSpeed: result.dubSpeed,
+        originalDuckPct: result.originalDuckPct,
         audioLabel: result.audioLabel,
         audioCodec: result.audioCodec,
         ...(result.aacFailed ? { aacFailed: result.aacFailed } : {}),
