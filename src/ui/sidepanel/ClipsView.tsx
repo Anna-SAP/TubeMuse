@@ -246,7 +246,9 @@ export function ClipsView() {
                 <>
                   <dt>声音</dt>
                   <dd data-testid="clip-dub">
-                    {state.dub === 'mixing' ? '正在录双语混音：原声（降 20%）+ 中文配音' : '中文配音开着：录下的片段是双语混音（原声降 20% + 中文配音），和你听到的一样'}
+                    {state.dub === 'mixing'
+                      ? `正在录双语混音：原声（降 ${settings.dub.originalDuckPct}%）+ 中文配音`
+                      : `中文配音开着：录下的片段是双语混音（原声降 ${settings.dub.originalDuckPct}% + 中文配音），和你听到的一样`}
                   </dd>
                 </>
               )}

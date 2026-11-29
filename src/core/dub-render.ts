@@ -6,10 +6,10 @@
 //   · 加快英文、整体变速（DECISIONS §87）：画面按倍速放（只改时间表，见 core/mp4-remux.ts），原声用同一种算法变速；
 //     中文在输出里的位置 = 它在视频里的位置 ÷ 画面倍速，中文自己的速度 = 对应关系 × 画面倍速（加快英文、不整体变速时正好是 1：原样不动）。
 //     算出来的波形和浏览器实时播的不会逐个样本相同，但速度、音高、对上的位置一样。
-//   · 混音：原声 × 80% + 中文 × 100%，过同一条软限幅曲线（和片段录制的双语混音同一个公式，DECISIONS §76）。
+//   · 混音：原声 × 你选的降幅对应的倍数（默认 80%，DECISIONS §93）+ 中文 × 100%，过同一条软限幅曲线（和片段录制的双语混音同一个公式，DECISIONS §76）。
 // 这里只有算法：流式的重采样、流式的变速、每一段中文放在输出的哪几个样本上、逐块混音。解码、编码在 services/dub-export.ts。
 
-import { DUB } from '../config/defaults';
+import { DEFAULT_SETTINGS, DUB } from '../config/defaults';
 import { safeFileTitle } from './clips';
 import type { DubRecord } from './dub';
 import type { DubAlignment } from './dub-align';
@@ -28,7 +28,7 @@ export function softLimit(v: number, knee: number = DUB.mixLimiter.knee, headroo
  * 混一块：out = 软限幅(原声 × origGain + 中文)。写回 orig（省内存）。
  * 中文是单声道时两边都放；原声是单声道、中文是立体声时取中文两边的平均。dub 为空 = 这一块没有中文
  */
-export function mixBlock(orig: Float32Array[], dub: Float32Array[] | undefined, origGain: number = DUB.originalVolume): void {
+export function mixBlock(orig: Float32Array[], dub: Float32Array[] | undefined, origGain: number = 1 - DEFAULT_SETTINGS.dub.originalDuckPct / 100): void {
   for (let c = 0; c < orig.length; c++) {
     const o = orig[c]!;
     if (!dub?.length) {

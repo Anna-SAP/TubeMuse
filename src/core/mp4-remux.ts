@@ -1,7 +1,7 @@
 // MP4 的拆封与重新封装（纯逻辑，不碰 DOM）：给"保存完整双语视频"用（用户 2026-11-16 选定的做法，见 DECISIONS §83）。
 // 你选一个本地的原视频文件（MP4），这里读出它的索引（moov）：画面轨的每一帧在文件的哪里、原声轨怎么解码；
 // 再写出一个新的 MP4——画面轨的数据原样照搬（不解码、不重新编码，只改"每一块在新文件的哪里"），
-// 原声轨换成混好的那一条新音轨（原声 80% + 中文配音，由 services/dub-export.ts 解码、混音、编码）。
+// 原声轨换成混好的那一条新音轨（原声降过音量 + 中文配音，由 services/dub-export.ts 解码、混音、编码）。
 // 新文件的内容用"几段原文件 + 几段新字节"来描述，由调用方拼成 Blob：原视频几百 MB 也不用读进内存。
 // 只认普通的（不分片的）MP4；分片 MP4、WebM / MKV、MOV 说清楚并给出转换办法，不硬来。
 // 画面变速（加快英文、整体变速，DECISIONS §87）：帧的数据仍然原样照搬，只把画面轨的时间表（每帧显示多久、显示顺序的偏移、
@@ -520,7 +520,7 @@ export function pickSource(movie: Mp4Movie): Mp4Source {
   const video = movie.tracks.find((t) => t.handler === 'vide' && t.count > 0);
   if (!video) throw new Mp4Error('这个文件里没有画面：选的是不是只有声音的文件？', '需要带画面和原声的原视频（MP4）。');
   const sounds = movie.tracks.filter((t) => t.handler === 'soun' && t.count > 0);
-  if (!sounds.length) throw new Mp4Error('这个文件里没有声音：选的是不是只有画面的那一份？', '双语视频要用原声（降到 80%）：需要带原声的原视频。');
+  if (!sounds.length) throw new Mp4Error('这个文件里没有声音：选的是不是只有画面的那一份？', '双语视频要用原声（降低音量后和中文混在一起）：需要带原声的原视频。');
   const audio = sounds.find((t) => t.audio);
   if (!audio?.audio) throw new Mp4Error(sounds[0]!.audioProblem ?? '原声轨认不出来', '把原声转成 AAC 再试：ffmpeg -i 原文件 -c:v copy -c:a aac 新文件.mp4');
   if (audio.audio.channels > 2) throw new Mp4Error(`原声是 ${audio.audio.channels} 声道（环绕声），这里只处理单声道和立体声`, '把原声转成立体声再试：ffmpeg -i 原文件 -c:v copy -ac 2 新文件.mp4');

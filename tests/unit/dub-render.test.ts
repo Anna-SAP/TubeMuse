@@ -1,7 +1,8 @@
 // "保存完整双语视频"的声音怎么算（DECISIONS §83）：软限幅与混音、重采样、变速不变调、每一段中文放在输出的哪里。
 
 import { describe, expect, it } from 'vitest';
-import { DUB } from '../../src/config/defaults';
+import { DEFAULT_SETTINGS, DUB } from '../../src/config/defaults';
+import { duckRatio } from '../../src/core/dub';
 import { dubAlignment } from '../../src/core/dub-align';
 import { softLimitCurve } from '../../src/core/dub-mix';
 import { PIECE_FADE_SEC, StreamResampler, TimeStretcher, exportFileName, mixBlock, pieceFade, renderPieces, softLimit } from '../../src/core/dub-render';
@@ -62,7 +63,15 @@ describe('软限幅与混音：和片段录制的双语混音是同一条曲线'
     const alone = [Float32Array.from([0.5, -1])];
     mixBlock(alone, undefined);
     expect(Array.from(alone[0]!).map((v) => +v.toFixed(4))).toEqual([0.4, -0.8]);
-    expect(DUB.originalVolume).toBe(0.8);
+    expect(DEFAULT_SETTINGS.dub.originalDuckPct).toBe(20);
+  });
+  it('原声降幅可选（DECISIONS §93）：降 40% 时原声 × 60%，中文仍是 100%', () => {
+    const orig = [Float32Array.from([0.5, 0.5, -0.25, 0])];
+    mixBlock(orig, [Float32Array.from([0.3, 0, 0.2, -0.4])], duckRatio(40));
+    expect(Array.from(orig[0]!).map((v) => +v.toFixed(4))).toEqual([0.6, 0.3, 0.05, -0.4]);
+    const alone = [Float32Array.from([0.5, -1])];
+    mixBlock(alone, undefined, duckRatio(30));
+    expect(Array.from(alone[0]!).map((v) => +v.toFixed(4))).toEqual([0.35, -0.7]);
   });
   it('两边叠起来超过满幅：平滑压住，不削波；原声是单声道、中文是立体声时取中文两边的平均', () => {
     const loud = [Float32Array.from([1, 1])];

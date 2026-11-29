@@ -9,7 +9,7 @@
 // 整体变速（§87）：对齐之后两条一起加速 / 减速（视频的倍速再乘上它，中文跟着视频走），对应关系不变。
 // 播放与降音量在 content/dub.ts（YouTube 播放页）；音频文件在扩展自己的 IndexedDB（services/dub-store.ts），由后台分块交给页面里的脚本。
 
-import { DUB } from '../config/defaults';
+import { DEFAULT_SETTINGS, DUB } from '../config/defaults';
 
 /** 侧边栏 / 后台 ↔ 配音脚本的消息类型 */
 export const DUB_MSG = {
@@ -677,8 +677,42 @@ export function dubReasonText(reason: DubReason, segment: Pick<DubSegment, 'offs
 
 // ── 原声降音量 ──
 
+/** 能选的原声降幅（百分比），从小到大：20、25、…、40 */
+export function duckOptions(): number[] {
+  const { minPct, maxPct, stepPct } = DUB.duck;
+  const out: number[] = [];
+  for (let p = minPct; p <= maxPct; p += stepPct) out.push(p);
+  return out;
+}
+
 /**
- * 配音开启时把原声降到你的音量的 80%，关闭时恢复。不经过 YouTube 的音量设置：直接改 <video> 的音量，
+ * 读设置时校验原声降幅：范围内的数取到最近的一档；不是数的回到默认，超出范围的夹到边上
+ * （内容脚本直接读存储，也走这里）
+ */
+export function sanitizeDuckPct(x: unknown): number {
+  const { minPct, maxPct, stepPct } = DUB.duck;
+  if (typeof x !== 'number' || !Number.isFinite(x)) return DEFAULT_SETTINGS.dub.originalDuckPct;
+  const c = Math.max(minPct, Math.min(maxPct, x));
+  return Math.min(maxPct, minPct + Math.round((c - minPct) / stepPct) * stepPct);
+}
+
+/** 降幅（百分比）→ 原声的音量倍数：降 20% = 0.8 */
+export function duckRatio(pct: number): number {
+  return Number((1 - sanitizeDuckPct(pct) / 100).toFixed(4));
+}
+
+/** 「原声」一行的说法：你的音量、现在的音量、降了多少；pct 是此刻用的降幅（页面报回来的优先，没有时用设置里的） */
+export function originalVolumeText(v: NonNullable<DubTabState['volume']>, phase: DubPhase, pct: number): string {
+  const p = (x: number) => `${Math.round(x * 100)}%`;
+  const duck = v.duckPct ?? pct;
+  if (v.blocked) return `YouTube 一直把音量改回 ${p(v.user)}：原声没有降低（配音照常）。关掉再开启配音会再试一次。`;
+  if (v.ducked) return `你的音量 ${p(v.user)} → 现在 ${p(v.now)}（原声降 ${duck}%）${v.muted ? '；YouTube 正在静音' : ''}`;
+  if (phase === 'ready') return `${p(v.now)}（广告期间恢复原来的音量）`;
+  return `${p(v.now)}（配音放起来后降 ${duck}%）`;
+}
+
+/**
+ * 配音开启时把原声降到你的音量的 80%（降幅可选，20%–40%：ratio 是降完剩下的倍数），关闭时恢复。不经过 YouTube 的音量设置：直接改 <video> 的音量，
  * 所以要分清"我们改的"和"你（或 YouTube）改的"——后者记成你的新音量，再按它降。
  * YouTube 一再把音量改回原值时（来回抢），停手并说明，不跟它抢。
  */
@@ -691,9 +725,19 @@ export class VolumeDuck {
   private blockedFlag = false;
 
   constructor(
-    readonly ratio: number = DUB.originalVolume,
+    private ratioNow: number = duckRatio(DEFAULT_SETTINGS.dub.originalDuckPct),
     private readonly eps: number = DUB.volumeEps,
   ) {}
+
+  /** 降完剩下的倍数（降 20% = 0.8） */
+  get ratio(): number {
+    return this.ratioNow;
+  }
+
+  /** 你换了降幅：正降着时，下一次 target() 给出按新降幅算的音量 */
+  setRatio(ratio: number): void {
+    if (Number.isFinite(ratio) && ratio > 0 && ratio <= 1) this.ratioNow = ratio;
+  }
 
   /** 看一眼视频现在的音量：不是我们写的，就是你（或 YouTube）改的，记成你的新音量 */
   sync(volume: number, now: number): void {
@@ -716,7 +760,7 @@ export class VolumeDuck {
   target(duck: boolean): number | undefined {
     if (this.base === undefined) return undefined;
     if (duck && !this.blockedFlag) {
-      const t = Math.round(this.base * this.ratio * 1000) / 1000;
+      const t = Math.round(this.base * this.ratioNow * 1000) / 1000;
       return this.written !== undefined && Math.abs(this.written - t) <= this.eps ? undefined : t;
     }
     // 不降（或被挡住）：之前降过就恢复
@@ -929,8 +973,8 @@ export interface DubTabState {
   englishRate?: number;
   /** 整体倍速（§87；1 时不写） */
   overallRate?: number;
-  /** 原声：你的音量、现在的音量、是不是降着、YouTube 是否把它改回去了 */
-  volume?: { user: number; now: number; ducked: boolean; blocked: boolean; muted: boolean };
+  /** 原声：你的音量、现在的音量、是不是降着、YouTube 是否把它改回去了；duckPct：页面里此刻按多少降（百分比，DECISIONS §93） */
+  volume?: { user: number; now: number; ducked: boolean; blocked: boolean; muted: boolean; duckPct?: number };
   /**
    * 视频（英文原声）的倍速（§87；配音开着时）：你在 YouTube 里选的、现在实际的、要乘上去的（加快英文 × 整体倍速）、
    * 是不是正乘着、YouTube 是否一再把它改回去（这时停手）、浏览器是不是保持音调

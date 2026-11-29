@@ -121,6 +121,16 @@ export async function dub(t) {
   check(playing.dubDuration > 91 && playing.dubDuration < 93, `开启后音频由后台从 IndexedDB 交给页面，页面里放起来（中文 ${playing.dubDuration?.toFixed(1)} 秒）`);
   check((await panel.getByTestId('dub-prompt').count()) === 0 && (await badge()) === '中', '开启后顶部提示消失，图标仍标"中"');
   const vol = () => page.evaluate(() => /** @type {HTMLVideoElement} */ (document.querySelector('video')).volume);
+  // 原声降幅（DECISIONS §93）：「原声」一行的文字、设置里存的值、点某一档（want：页面里的原声该变成多少；配音关着时不给）
+  const volText = async () => (await panel.getByTestId('dub-volume').textContent()) ?? '';
+  const storedDuck = () => panel.evaluate(() => /** @type {any} */ (globalThis).chrome.storage.local.get('settings').then((/** @type {any} */ r) => r.settings?.dub?.originalDuckPct));
+  const pickDuck = async (/** @type {number} */ pct, /** @type {number | undefined} */ want) => {
+    await panel.locator(`[data-testid="dub-duck-option"][data-pct="${pct}"]`).click();
+    for (let i = 0; i < 30 && (await storedDuck()) !== pct; i++) await page.waitForTimeout(100);
+    if (want === undefined) return;
+    for (let i = 0; i < 30 && Math.abs((await vol()) - want) > 0.005; i++) await page.waitForTimeout(100);
+    for (let i = 0; i < 30 && !(await volText()).includes(`原声降 ${pct}%`); i++) await page.waitForTimeout(100);
+  };
   check(Math.abs((await vol()) - 0.8) < 0.005, `配音开启时原声降 20%：1 → ${await vol()}`);
   check((await page.locator('audio').count()) === 0 && (await page.evaluate(() => document.querySelectorAll('[data-tubemuse]').length)) === 0, '页面里没有插入任何元素（配音的 <audio> 不放进页面）');
   await page.waitForTimeout(1500);
@@ -785,6 +795,40 @@ export async function dub(t) {
   await waitState((x) => x.playing, '广告结束继续');
   check(Math.abs((await vol()) - 0.4) < 0.005, '广告结束：配音继续、原声再降');
   await panel.screenshot({ path: join(shots, '70-dub-panel.png'), fullPage: true });
+
+  console.log('\n[中文配音：原声降幅可选（DECISIONS §93）——「原声」一行的档位，20%–40%；正开着时立刻生效、文字跟着变、存在设置里]');
+  const duckInfo = () =>
+    panel.evaluate(() => {
+      const g = document.querySelector('[data-testid="dub-duck"]');
+      const options = Array.from(g?.querySelectorAll('[data-testid="dub-duck-option"]') ?? []);
+      return {
+        pct: g?.getAttribute('data-pct'),
+        options: options.map((b) => b.textContent),
+        pressed: options.filter((b) => b.getAttribute('aria-pressed') === 'true').map((b) => b.textContent),
+        inRow: !!g?.closest('dd')?.querySelector('[data-testid="dub-volume"]'),
+      };
+    });
+  const info = await duckInfo();
+  check(
+    info.options.join(' ') === '20% 25% 30% 35% 40%' && info.pressed.join() === '20%' && info.pct === '20' && info.inRow,
+    `「原声」一行里有降幅档位 ${info.options.join(' / ')}，默认选着 ${info.pressed.join()}`,
+  );
+  await pickDuck(30, 0.35);
+  check(Math.abs((await vol()) - 0.35) < 0.005, `正开着配音时选 30%：页面里的原声立刻按新的降幅改（你的音量 0.5 → ${await vol()}）`);
+  check((await volText()).includes('你的音量 50% → 现在 35%（原声降 30%）'), `「原声」一行的文字跟着变：${await volText()}`);
+  check((await storedDuck()) === 30 && (await duckInfo()).pressed.join() === '30%', '选的降幅存进设置（下次打开还在），档位上标出选的是 30%');
+  await pickDuck(40, 0.3);
+  check(Math.abs((await vol()) - 0.3) < 0.005 && (await volText()).includes('你的音量 50% → 现在 30%（原声降 40%）'), `选 40%：原声降到 ${await vol()}，文字：${await volText()}`);
+  await page.evaluate(() => /** @type {HTMLElement} */ (document.getElementById('movie_player')).classList.add('ad-showing'));
+  await waitState((x) => !x.playing && x.status.includes('广告'), '降 40% 时广告暂停');
+  check(Math.abs((await vol()) - 0.5) < 0.005, `降 40% 时进广告：原声照样恢复成你的音量（${await vol()}）`);
+  await page.evaluate(() => /** @type {HTMLElement} */ (document.getElementById('movie_player')).classList.remove('ad-showing'));
+  await waitState((x) => x.playing, '广告结束继续');
+  for (let i = 0; i < 20 && Math.abs((await vol()) - 0.3) > 0.005; i++) await page.waitForTimeout(100);
+  check(Math.abs((await vol()) - 0.3) < 0.005, `广告结束：按选的 40% 再降（${await vol()}）`);
+  await panel.screenshot({ path: join(shots, '70b-dub-duck-40.png'), fullPage: true });
+  await pickDuck(20, 0.4);
+  check(Math.abs((await vol()) - 0.4) < 0.005 && (await volText()).includes('你的音量 50% → 现在 40%（原声降 20%）') && (await storedDuck()) === 20, `调回 20%：原声回到 ${await vol()}`);
 
   console.log('\n[中文配音：视频控制键（DECISIONS §85）——对齐图的图例下面一排：暂停 / 播放，后退 5/10/30/60 秒，前进 5/10/15/30/60 秒；跳完、停下之后配音照现在的对齐跟上]');
   const vt = () => page.evaluate(() => /** @type {HTMLVideoElement} */ (document.querySelector('video')).currentTime);
@@ -1464,15 +1508,20 @@ export async function dub(t) {
   check(withDub.dubNote.includes('录下的片段是双语混音') && withDub.mixingNote.includes('正在录双语混音'), `片段页写明配音开着、录的是双语混音：${withDub.dubNote}`);
   check(withDub.rest > 0.05, `配音开着时录下的片段里有中文配音（去掉原声后响度 ${withDub.rest.toFixed(3)}）：${withDub.name}`);
   check(withDub.record?.dubbed === true && withDub.readyText.includes('双语混音'), '"最近录过的片段"记下这一段是双语混音');
-  // 快速对齐开着时录片段（DECISIONS §82）：录下的同样是双语混音——慢放的中文也录得进去，原声仍按 80%
+  check(withDub.dubNote.includes('原声降 20%') && withDub.mixingNote.includes('降 20%'), '片段页写的降幅是默认的 20%');
+  // 快速对齐开着时录片段（DECISIONS §82）：录下的同样是双语混音——慢放的中文也录得进去。
+  // 这一段同时把原声降幅选成 40%（DECISIONS §93）：录下的原声按 60% 混进去，和听到的一样
   await panel.getByTestId('dub-quick-apply').click();
   await waitStored((x) => x.quickRate === quickWant, '录制前开快速对齐');
   await waitState((x) => x.quickRate === quickWant && x.playing, '快速对齐放着');
+  await pickDuck(40, 0.3);
   const withQuick = await recordClip(2.5);
   check(
-    withQuick.rest > 0.05 && Math.abs(withQuick.tone / withDub.tone - 1) < 0.1 && withQuick.record?.dubbed === true,
-    `快速对齐开着时录片段：慢放的中文也在录音里（去掉原声后响度 ${withQuick.rest.toFixed(3)}），原声照样按 80%（单音振幅 ${withQuick.tone.toFixed(3)}，不开快速对齐时 ${withDub.tone.toFixed(3)}）`,
+    withQuick.rest > 0.05 && Math.abs(withQuick.tone / withDub.tone - 0.75) < 0.08 && withQuick.record?.dubbed === true,
+    `快速对齐开着、原声降幅选 40% 时录片段：慢放的中文也在录音里（去掉原声后响度 ${withQuick.rest.toFixed(3)}），原声按 60% 混进去（单音振幅 ${withQuick.tone.toFixed(3)}，降 20% 时 ${withDub.tone.toFixed(3)}，比值 ${(withQuick.tone / withDub.tone).toFixed(2)}，该是 0.75）`,
   );
+  check(withQuick.dubNote.includes('原声降 40%') && withQuick.mixingNote.includes('降 40%'), `片段页写的降幅跟着选的走：${withQuick.mixingNote}`);
+  await pickDuck(20, 0.4);
   await panel.getByTestId('dub-quick-off').click();
   await waitStored((x) => x.quickRate === undefined, '录完切回手动对齐');
   await waitState((x) => x.quickRate === undefined && x.playing, '切回后照常放');
@@ -1483,6 +1532,9 @@ export async function dub(t) {
   check(without.dubNote === '' && without.rest >= 0 && without.rest < 0.01 && !without.record?.dubbed, `配音关着时录片段和以前一样，只有原声（原声单音振幅 ${without.tone.toFixed(3)}，其余 ${without.rest.toFixed(4)}）`);
   const ratio = withDub.tone / without.tone;
   check(without.tone > 0.1 && Math.abs(ratio - 0.8) < 0.06, `双语混音里原声也在、按 80% 混进去：原声单音振幅 ${withDub.tone.toFixed(3)}（配音开着）÷ ${without.tone.toFixed(3)}（配音关着）= ${ratio.toFixed(2)}`);
+  const ratio40 = withQuick.tone / without.tone;
+  check(Math.abs(ratio40 - 0.6) < 0.06, `原声降幅选 40% 时录下的原声按 60% 混进去：${withQuick.tone.toFixed(3)} ÷ ${without.tone.toFixed(3)} = ${ratio40.toFixed(2)}`);
+  check((await volText()).includes('配音开启后原声降 20%') && (await panel.getByTestId('dub-duck').count()) === 1, `配音关着时「原声」一行和档位也在：${await volText()}`);
 
   console.log('\n[中文配音：移除]');
   await panel.getByTestId('dub-remove').click();

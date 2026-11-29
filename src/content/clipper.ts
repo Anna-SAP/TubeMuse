@@ -33,7 +33,7 @@
 //    链接、标题、作者、正文（或描述）和这一刻的播放位置读一次，交给侧边栏拼成一段文字（咨询包），由你自己粘贴到 Muse。
 //    不暂停视频、不改页面、不发网络请求；读的都是当前这一条：第 4 点里已经在读的那些，外加小红书这篇笔记的作者名和正文；
 //    X 帖子页的作者和正文来自页面标题。别的帖子、评论、弹幕不读。
-// 7. 中文配音（用户 2026-11-13 要求，见 DECISIONS §76）：YouTube 上配音开着时，录下的片段是双语混音——原声按 80%（和你听到的一样）
+// 7. 中文配音（用户 2026-11-13 要求，见 DECISIONS §76）：YouTube 上配音开着时，录下的片段是双语混音——原声按你选的降幅（默认 80%，和你听到的一样）
 //    加中文配音。配音的 <audio> 由同一个隔离环境里的配音脚本交过来（core/dub-mix.ts），这里对它调 captureStream()，
 //    和对视频做的一样；混音后过一道限幅，免得两路声音叠在一起削波。配音关着时录音和以前完全一样。
 // 受版权保护（DRM）的视频浏览器不允许录制或截图，本脚本不绕过。
@@ -153,7 +153,7 @@ interface Recording {
   ac: AudioContext;
   dest: MediaStreamAudioDestinationNode;
   audioNodes: Map<string, MediaStreamAudioSourceNode>;
-  /** 原声进录音前的音量倍数（配音开着时 0.8，和你听到的一样；否则 1） */
+  /** 原声进录音前的音量倍数（配音开着时是你选的降幅对应的倍数，默认 0.8，和你听到的一样；否则 1） */
   origGain: GainNode;
   /** 混进来的中文配音（YouTube 上配音开着时，DECISIONS §76） */
   dub?: { el: HTMLAudioElement; stream: MediaStream; gain: GainNode; node?: MediaStreamAudioSourceNode; trackId?: string };
@@ -732,7 +732,7 @@ function connectAudio(r: Recording): void {
 }
 
 /**
- * 中文配音（DECISIONS §76）：YouTube 上配音开着、已载入时，把配音的声音接进录音，原声按配音脚本此刻的倍数（降着时 0.8）。
+ * 中文配音（DECISIONS §76）：YouTube 上配音开着、已载入时，把配音的声音接进录音，原声按配音脚本此刻的倍数（降着时是你选的降幅，默认 0.8）。
  * 每一轮都看一次：录制中途开 / 关配音、换文件、配音换了音轨都跟着变。配音关着时什么也不接，录音和以前一样
  */
 function connectDub(r: Recording): void {

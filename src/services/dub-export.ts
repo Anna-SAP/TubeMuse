@@ -3,7 +3,7 @@
 //   1. 读出原视频的索引（core/mp4-remux.ts）；画面轨的数据一个字节都不读进来。
 //   2. 原声轨解码成波形；中文配音（扩展自己的 IndexedDB 里那份 m4a）按对齐摊开的每一段解码，
 //      快速对齐时变速不变调，再换到原声的采样率（core/dub-render.ts）。
-//   3. 一秒一秒地混：原声 × 80% + 中文，过软限幅，交给编码器（能编 AAC 就用 AAC，不能时用 Opus）。
+//   3. 一秒一秒地混：原声 × 你选的降幅对应的倍数（默认 80%）+ 中文，过软限幅，交给编码器（能编 AAC 就用 AAC，不能时用 Opus）。
 //   4. 写新文件：索引 + 原文件里的画面数据（直接引用你选的那个文件，不复制进内存）+ 新音轨。
 //   5. 你勾了"带上原声字幕"时（DECISIONS §84）：把交进来的一句句字幕排成一条字幕轨写进去（播放器里可以开关）。
 //      字幕从哪来由调用方定（你选的字幕文件 / 原视频文件里嵌着的 / 取自 YouTube）；这里只负责读嵌着的那种和写。
@@ -13,7 +13,7 @@
 
 import { DUB } from '../config/defaults';
 import { dubAlignment, type DubAlignment } from '../core/dub-align';
-import { trackRates, videoRateFactor, type DubMap } from '../core/dub';
+import { duckRatio, sanitizeDuckPct, trackRates, videoRateFactor, type DubMap } from '../core/dub';
 import { PIECE_FADE_SEC, StreamResampler, TimeStretcher, mixBlock, pieceFade, renderPieces, type RenderPiece } from '../core/dub-render';
 import {
   Mp4Error,
@@ -798,6 +798,8 @@ export interface ExportInput {
   map: DubMap;
   /** 整体倍速（DECISIONS §87）：两条声音和画面一起变速；不写 = 1 */
   overallRate?: number;
+  /** 原声降多少（百分比，DECISIONS §93）：和开着配音时听到的一样；不写 = 默认 */
+  originalDuckPct?: number;
   /** 原声字幕（你勾了"带上原声字幕"时）：写成新文件里一条可以开关的字幕轨 */
   subtitles?: ExportSubtitles;
   signal?: AbortSignal;
@@ -816,6 +818,8 @@ export interface ExportResult {
   speed: number;
   /** 中文按什么倍速放（相对它自己；加快英文、不整体变速时是 1） */
   dubSpeed: number;
+  /** 原声实际降了多少（百分比） */
+  originalDuckPct: number;
   /** 新音轨的编码：AAC（到处都能放）；这个浏览器编不了 AAC 时用 Opus */
   audioLabel: string;
   audioCodec: 'aac' | 'opus';
@@ -849,7 +853,7 @@ function scaleCues(cues: SubCue[], speed: number): SubCue[] {
 }
 
 /**
- * 合成完整的双语视频：画面原样照搬，声音 = 原声 × 80% + 按对齐摆好的中文配音。
+ * 合成完整的双语视频：画面原样照搬，声音 = 原声 × 降完剩下的倍数（默认 80%）+ 按对齐摆好的中文配音。
  * 返回的 Blob 里画面那部分直接引用你选的文件（不占内存）：保存完之前别挪动、别删那个文件
  */
 export async function exportBilingual(input: ExportInput): Promise<ExportResult> {
@@ -872,6 +876,8 @@ async function exportOnce(input: ExportInput, avoidAac: boolean): Promise<Export
   const retime = planRetime(src.video, videoRateFactor(input.map, input.overallRate));
   const speed = retime?.speed ?? 1;
   const outSec = src.durationSec / speed;
+  const duckPct = sanitizeDuckPct(input.originalDuckPct);
+  const origGain = duckRatio(duckPct);
   const orig = new OrigStream(readerOf(input.file), src, signal);
   let timeline: DubTimeline | undefined;
   let encoder: Encoder | undefined;
@@ -890,7 +896,7 @@ async function exportOnce(input: ExportInput, avoidAac: boolean): Promise<Export
       checkAbort(signal);
       const n = Math.min(block, total - at);
       const mixed = await orig.read(n, channels);
-      mixBlock(mixed, await timeline.read(at, n));
+      mixBlock(mixed, await timeline.read(at, n), origGain);
       await encoder.write(mixed, at);
       input.onProgress?.({ phase: 'mixing', done: (at + n) / out.rate, total: outSec });
     }
@@ -925,6 +931,7 @@ async function exportOnce(input: ExportInput, avoidAac: boolean): Promise<Export
       sourceSec: src.durationSec,
       speed,
       dubSpeed: Number(trackRates(input.map, input.overallRate).zh.toFixed(6)),
+      originalDuckPct: duckPct,
       audioLabel: out.enc.label,
       audioCodec: out.enc.codec,
       sampleRate: out.rate,

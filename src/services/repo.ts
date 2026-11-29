@@ -16,7 +16,7 @@ import { emptyBiliState, sanitizeBiliState, sanitizePartsCache, sanitizePubdateC
 import { emptyEmailState, sanitizeEmailState, type EmailScores, type EmailState, type EmailVerdicts } from '../core/email';
 import { emptyXyzSaved, sanitizeXyzSaved, type XyzListen, type XyzSaved, type XyzSnapshotRecord, type XyzTranscript } from '../core/xyz';
 import type { Mp3Scan } from '../core/podcast-audio';
-import { sanitizeDubIndex, type DubIndex } from '../core/dub';
+import { sanitizeDubIndex, sanitizeDuckPct, type DubIndex } from '../core/dub';
 import { dubSubsKey, sanitizeDubSubStyle, sanitizeDubSubsDoc, type DubSubsDoc } from '../core/dub-subs';
 import { dubAsrKey, sanitizeDubAsrDoc, type DubAsrDoc } from '../core/dub-asr';
 import { normalizeZoom } from '../core/zoom';
@@ -130,7 +130,7 @@ export function mergeSettings(stored: unknown): Settings {
     email: { ...d.email, ...(s.email as object) },
     muse: { ...d.muse, ...(s.muse as object) },
     xyz: { ...d.xyz, ...(s.xyz as object) },
-    dub: { ...d.dub, ...(s.dub as object), subtitles: sanitizeDubSubStyle(s.dub?.subtitles) },
+    dub: { ...d.dub, ...(s.dub as object), originalDuckPct: sanitizeDuckPct(s.dub?.originalDuckPct), subtitles: sanitizeDubSubStyle(s.dub?.subtitles) },
     story: { ...d.story, ...(s.story as object) },
     ui: { ...d.ui, ...(s.ui as object), zoom: normalizeZoom(s.ui?.zoom) },
   } as Settings;

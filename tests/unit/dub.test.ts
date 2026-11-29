@@ -1,7 +1,7 @@
 // 中文配音（DECISIONS §74）：文件检查、跟随判定、原声降音量、说法、关联 / 换 / 移除、IndexedDB 里的音频交给页面、导出与清空。
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { DUB } from '../../src/config/defaults';
+import { DEFAULT_SETTINGS, DUB } from '../../src/config/defaults';
 import { ENDPOINTS } from '../../src/config/endpoints';
 import { base64ToBytes, sanitizeClipRecord } from '../../src/core/clips';
 import { dubMix, originalMixGain, publishDubMix, softLimitCurve } from '../../src/core/dub-mix';
@@ -15,9 +15,13 @@ import {
   dubReasonText,
   dubSegmentAt,
   dubStep,
+  duckOptions,
+  duckRatio,
   durationNote,
   misorderedAnchors,
+  originalVolumeText,
   sanitizeAnchors,
+  sanitizeDuckPct,
   segmentOffsetText,
   withAnchor,
   withSegmentOffset,
@@ -36,7 +40,7 @@ import type { AppContext } from '../../src/services/context';
 import { clearAll, exportAll } from '../../src/services/data-service';
 import { addDubAnchor, attachDub, blobReader, checkDubStorage, removeDub, removeDubAnchor, setDubDelay, setDubSegmentOffset, streamDubAudio } from '../../src/services/dub-service';
 import { memoryDubStore } from '../../src/services/dub-store';
-import { stores } from '../../src/services/repo';
+import { mergeSettings, stores } from '../../src/services/repo';
 import { memoryKV, memoryLocker } from '../../src/services/storage';
 
 const M4A = new Uint8Array(readFileSync(new URL('../fixtures/xyz-tones.m4a', import.meta.url)));
@@ -304,6 +308,85 @@ describe('中文配音：原声降 20%', () => {
     d.sync(0.6, 100);
     expect(d.blocked).toBe(false);
     expect(d.target(true)).toBeCloseTo(0.48);
+  });
+});
+
+describe('中文配音：原声降幅可选，20%–40%（DECISIONS §93）', () => {
+  it('能选的档位：20% 到 40%，每 5% 一档；默认 20%', () => {
+    expect(duckOptions()).toEqual([20, 25, 30, 35, 40]);
+    expect(DEFAULT_SETTINGS.dub.originalDuckPct).toBe(20);
+    expect(duckOptions()).toContain(DEFAULT_SETTINGS.dub.originalDuckPct);
+    expect(new VolumeDuck().ratio).toBe(0.8);
+  });
+
+  it('读设置时校验：范围内取最近的一档，超出范围夹到边上，不是数的回到默认', () => {
+    for (const p of duckOptions()) expect(sanitizeDuckPct(p)).toBe(p);
+    expect(sanitizeDuckPct(27)).toBe(25);
+    expect(sanitizeDuckPct(28)).toBe(30);
+    expect(sanitizeDuckPct(0)).toBe(20);
+    expect(sanitizeDuckPct(19.9)).toBe(20);
+    expect(sanitizeDuckPct(41)).toBe(40);
+    expect(sanitizeDuckPct(100)).toBe(40);
+    for (const bad of [undefined, null, '30', NaN, Infinity, {}, true]) expect(sanitizeDuckPct(bad)).toBe(20);
+  });
+
+  it('降幅 → 原声的倍数：降 20% = 0.8，降 40% = 0.6', () => {
+    expect(duckOptions().map(duckRatio)).toEqual([0.8, 0.75, 0.7, 0.65, 0.6]);
+    expect(duckRatio(90)).toBe(0.6);
+    expect(duckRatio(5)).toBe(0.8);
+  });
+
+  it('旧版本存下的设置没有这一项：默认 20%；存了乱七八糟的值也回到范围里；别的配音设置不受影响', () => {
+    expect(mergeSettings(undefined).dub.originalDuckPct).toBe(20);
+    expect(mergeSettings({ dub: { enabled: false } }).dub).toMatchObject({ enabled: false, originalDuckPct: 20 });
+    expect(mergeSettings({ dub: { originalDuckPct: 35 } }).dub).toMatchObject({ enabled: true, prompt: true, originalDuckPct: 35 });
+    expect(mergeSettings({ dub: { originalDuckPct: 80 } }).dub.originalDuckPct).toBe(40);
+    expect(mergeSettings({ dub: { originalDuckPct: 'loud' } }).dub.originalDuckPct).toBe(20);
+  });
+
+  it('正降着时换了降幅：立刻按新的降幅改，你的音量不变；关闭时恢复成你的音量', () => {
+    const d = new VolumeDuck(duckRatio(20));
+    d.sync(1, 0);
+    d.wrote(d.target(true)!);
+    d.sync(0.8, 10);
+    expect(d.target(true)).toBeUndefined();
+    d.setRatio(duckRatio(35));
+    const t = d.target(true)!;
+    expect(t).toBeCloseTo(0.65);
+    d.wrote(t);
+    d.sync(0.65, 20); // 我们自己写的，不算你改的
+    expect(d.userVolume).toBe(1);
+    expect(d.ducked).toBe(true);
+    expect(d.blocked).toBe(false);
+    expect(d.target(true)).toBeUndefined();
+    // 调回 20%：音量回到 80%
+    d.setRatio(duckRatio(20));
+    expect(d.target(true)).toBeCloseTo(0.8);
+    const back = d.target(false)!;
+    expect(back).toBe(1);
+  });
+
+  it('没在降的时候换降幅：不动音量，下次开启按新的降', () => {
+    const d = new VolumeDuck();
+    d.sync(0.5, 0);
+    d.setRatio(duckRatio(40));
+    expect(d.target(false)).toBeUndefined();
+    expect(d.target(true)).toBeCloseTo(0.3);
+    d.setRatio(NaN);
+    d.setRatio(0);
+    d.setRatio(1.5);
+    expect(d.ratio).toBe(0.6);
+  });
+
+  it('「原声」一行的说法跟着所选的降幅', () => {
+    const v = { user: 1, now: 0.7, ducked: true, blocked: false, muted: false };
+    expect(originalVolumeText({ ...v, duckPct: 30 }, 'ready', 20)).toBe('你的音量 100% → 现在 70%（原声降 30%）');
+    // 页面没报降幅（扩展更新之前打开的页面）：用设置里的
+    expect(originalVolumeText(v, 'ready', 30)).toBe('你的音量 100% → 现在 70%（原声降 30%）');
+    expect(originalVolumeText({ ...v, now: 0.6, duckPct: 40, muted: true }, 'ready', 40)).toBe('你的音量 100% → 现在 60%（原声降 40%）；YouTube 正在静音');
+    expect(originalVolumeText({ user: 0.5, now: 0.5, ducked: false, blocked: false, muted: false, duckPct: 25 }, 'loading', 25)).toBe('50%（配音放起来后降 25%）');
+    expect(originalVolumeText({ user: 0.5, now: 0.5, ducked: false, blocked: false, muted: false, duckPct: 25 }, 'ready', 25)).toBe('50%（广告期间恢复原来的音量）');
+    expect(originalVolumeText({ user: 0.5, now: 0.5, ducked: false, blocked: true, muted: false, duckPct: 25 }, 'ready', 25)).toContain('原声没有降低');
   });
 });
 
