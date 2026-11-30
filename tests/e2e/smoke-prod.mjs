@@ -75,8 +75,8 @@ try {
   );
   check(manifest.commands?.['story-read']?.suggested_key?.default === 'Alt+Shift+G', '快捷键 Alt+Shift+G 读当前页面的故事');
   const connect = /connect-src ([^;]+)/.exec(manifest.content_security_policy.extension_pages)?.[1]?.trim().split(/\s+/) ?? [];
-  const expected = ['https://www.googleapis.com', 'https://oauth2.googleapis.com', 'https://api.anthropic.com', 'https://api.openai.com', 'https://api.x.com', 'https://www.douban.com', 'https://media.xyzcdn.net', 'https://api.bilibili.com'];
-  check(JSON.stringify([...connect].sort()) === JSON.stringify([...expected].sort()), `网络出口白名单只有官方 API、豆瓣 RSS、小宇宙的音频 CDN 与 B 站的公开接口（只查发布时间，DECISIONS §92）：${connect.join(' ')}`);
+  const expected = ['https://www.googleapis.com', 'https://oauth2.googleapis.com', 'https://api.anthropic.com', 'https://api.openai.com', 'https://api.x.com', 'https://www.douban.com', 'https://media.xyzcdn.net', 'https://api.bilibili.com', 'https://www.xiaoyuzhoufm.com'];
+  check(JSON.stringify([...connect].sort()) === JSON.stringify([...expected].sort()), `网络出口白名单只有官方 API、豆瓣 RSS、小宇宙的音频 CDN 与公开节目页（只读关注的节目的最新单集，DECISIONS §94）、B 站的公开接口（只查发布时间，DECISIONS §92）：${connect.join(' ')}`);
   check(JSON.stringify([...manifest.host_permissions].sort()) === JSON.stringify(expected.map((o) => `${o}/*`).sort()), 'host_permissions 与 connect-src 一致');
   const img = /img-src ([^;]+)/.exec(manifest.content_security_policy.extension_pages)?.[1]?.trim().split(/\s+/) ?? [];
   const doubanImg = img.filter((o) => o.endsWith('.doubanio.com'));

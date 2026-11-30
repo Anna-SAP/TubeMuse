@@ -18,6 +18,13 @@ export const ENDPOINTS = {
    */
   xyzMedia: 'https://media.xyzcdn.net',
   /**
+   * 小宇宙网站的公开节目页（2026-11-30 新增，用户要求并当天批准，见 DECISIONS §94）：只在侧边栏「小宇宙」页列"关注的节目"的最新单集时，
+   * 读 GET /podcast/<节目 ID> 这一种页面（页面自带最近 15 集的标题和发布时间）。只发节目 ID，不带 Cookie、不带 Referer、不跟随跳转；
+   * 读到的记在本机，XYZ_FOLLOW.cacheMinutes 之内不再读。小宇宙的接口（api.xiaoyuzhoufm.com）要登录，不接。
+   * 注入小宇宙页面的脚本仍然不发任何请求——这个请求由侧边栏发。
+   */
+  xyzWeb: 'https://www.xiaoyuzhoufm.com',
+  /**
    * B 站的公开接口（2026-11-25 新增，用户要求，见 DECISIONS §92）：只在你勾选「B站」页的"显示发布时间"后，查"接下来播放"列表里
    * 那些视频的发布时间（GET /x/article/cards?ids=<BV 号>,…），以及视频页分 P 列表里每一 P 的上传时间（GET /x/player/pagelist?bvid=<BV 号>）。
    * 只发 BV 号，不带 Cookie、不带 Referer；查过的记在本机，不再查。
@@ -113,7 +120,8 @@ export const YOUKU_PAGES: readonly string[] = ['https://v.youku.com/'];
 /**
  * 小宇宙网页版（2026-11-13 新增，见 DECISIONS §72）：小宇宙脚本注入的页面。脚本只认单集页 /episode/<ID>：
  * 读单集的标题、节目名、封面、音频地址、时长和节目简介，看 <audio> 的播放状态，在页面上叠加一层只读字幕（可关闭）。
- * 小宇宙是单页应用，从节目页点进单集不重新加载，所以注入范围是整个站。扩展不向这个站点发任何请求，不在 ENDPOINTS 里。
+ * 小宇宙是单页应用，从节目页点进单集不重新加载，所以注入范围是整个站。注入的脚本不向这个站点发任何请求；
+ * 2026-11-30 起侧边栏读这个站的公开节目页（关注的节目的最新单集，见 ENDPOINTS.xyzWeb、DECISIONS §94）。
  */
 export const XYZ_PAGES: readonly string[] = ['https://www.xiaoyuzhoufm.com/'];
 

@@ -6,6 +6,7 @@
 //   "后退15秒 / 播放 / 前进15秒"三个按钮和一个 <audio>（真实页面的音频在 media.xyzcdn.net，是跨站的；这里同源，但 TubeMuse 一样不从它取声音）。
 // 音频是测试夹具：每 3 秒一段音（0.5 秒起、1.8 秒长），第 k 段是 300 + 20k Hz，mock 转写据此认出"这是第几段"，用来核对字幕的时间。
 // 页面记下自己按钮上的点击次数，用来确认 TubeMuse 从不点小宇宙的按钮。
+// 节目页（/xyz/podcast/<ID>，DECISIONS §94）：侧边栏「小宇宙」页读它列出关注的节目的最新单集，见 xyzPodcastPage。
 import { readFileSync } from 'node:fs';
 
 const MOCK = 'http://127.0.0.1:47321';
@@ -81,8 +82,54 @@ const sync = () => {
 for (const ev of ['timeupdate', 'play', 'pause', 'seeked']) a.addEventListener(ev, sync);
 `;
 
+/** 关注的节目（DECISIONS §94）：这个节目页回 404（节目下架） */
+export const XYZ_POD_MISSING = 'ffffffffffffffffffffffff';
+/** 这个节目页没有页面数据（仿小宇宙改版），只有给搜索引擎看的结构化摘要 */
+export const XYZ_POD_LD_ONLY = 'eeeeeeeeeeeeeeeeeeeeeeee';
+
+/** 仿节目页的内容：节目本名与最近 15 集（每天一集，最新一集在 2026-11-08 23:00 UTC），由节目 ID 决定 @param {string} pid */
+export function xyzPodcast(pid) {
+  const tag = pid.slice(0, 4);
+  return {
+    title: `测试节目${tag}`,
+    episodes: Array.from({ length: 15 }, (_, i) => ({
+      eid: `${pid.slice(0, 8)}${i.toString(16).padStart(16, '0')}`,
+      title: `第 ${15 - i} 期（${tag}）<b>不是标签</b>`,
+      pubDate: new Date(Date.parse('2026-11-08T23:00:00.000Z') - i * 86_400_000).toISOString(),
+    })),
+  };
+}
+
+/**
+ * /xyz/podcast/<节目 ID>：结构照 2026-11-30 实测的真实节目页——页面数据在 script#__NEXT_DATA__（props.pageProps.podcast.episodes，最近 15 集，
+ * 每集有 eid / title / pubDate），给搜索引擎看的摘要在 script[type="application/ld+json"]（workExample：name / datePublished，没有单集 ID）。
+ * @param {string} pid
+ */
+function xyzPodcastPage(pid) {
+  if (pid === XYZ_POD_MISSING) return undefined;
+  const pod = xyzPodcast(pid);
+  const esc = (/** @type {string} */ t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  const json = (/** @type {unknown} */ v) => JSON.stringify(v).replace(/</g, '\\u003c');
+  const next = {
+    props: { pageProps: { podcast: { type: 'PODCAST', pid, title: pod.title, episodeCount: 301, episodes: pod.episodes.map((e) => ({ type: 'EPISODE', eid: e.eid, pid, title: e.title, description: '单集简介（TubeMuse 不读）', pubDate: e.pubDate })) } } },
+    page: '/podcast/[id]',
+    query: { id: pid },
+  };
+  const ld = { '@context': 'http://schema.org', '@type': 'CreativeWork', name: pod.title, workExample: pod.episodes.map((e) => ({ '@type': 'AudioObject', name: e.title, datePublished: e.pubDate })) };
+  return (
+    `<!doctype html><html lang="zh-Hans"><head><meta charset="utf-8"><title>${esc(pod.title)} | 小宇宙 - 听播客，上小宇宙</title>` +
+    `<script name="schema:podcast-show" type="application/ld+json">${json(ld)}</script></head>` +
+    `<body><div id="__next"><main><h1>${esc(pod.title)}</h1><a href="/xyz/episode/${XYZ_EP.eid}">去单集</a>` +
+    `<ul>${pod.episodes.map((e) => `<li><a href="/episode/${e.eid}">${esc(e.title)}</a></li>`).join('')}</ul></main></div>` +
+    (pid === XYZ_POD_LD_ONLY ? '' : `<script id="__NEXT_DATA__" type="application/json">${json(next)}</script>`) +
+    `</body></html>`
+  );
+}
+
 /** @param {string} p */
 export function xyzPage(p) {
+  const pod = /^\/xyz\/podcast\/([0-9a-f]{24})$/.exec(p);
+  if (pod) return xyzPodcastPage(/** @type {string} */ (pod[1]));
   const m = /^\/xyz\/episode\/([0-9a-f]{24})$/.exec(p);
   if (!m) {
     if (p === '/xyz/' || p.startsWith('/xyz/podcast/')) return `<!doctype html><html><head><meta charset="utf-8"><title>小宇宙 - 听播客，上小宇宙</title></head><body><h1>节目页</h1><a href="/xyz/episode/${XYZ_EP.eid}">去单集</a></body></html>`;
