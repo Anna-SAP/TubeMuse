@@ -2,10 +2,12 @@
 // 小宇宙（DECISIONS §72）：在仿小宇宙单集页上——默认不出字幕、开始后读音频段 → 切句 → 转写 → 校对 / 翻译 → 叠在播放器上方（时间对得上）；
 // 显示方式、点一句跳过去、整集生成与下载、片段快照（进度条标记、卡片、导出图片 / 音频、复制链接、试听）、收藏、收听记录；
 // 可变码率 mp3 跳转后，字幕按实际在放的声音对齐；以及这一页的红线（只读小宇宙 CDN、不带 Cookie、不点页面按钮、不改页面元素）。
+// 关注的节目（DECISIONS §94）：当前标签页不是小宇宙也列出名单里每个节目最新 5 集（标题 + 发布日期），内容读自（仿）小宇宙的公开节目页；
+// 缓存、手动刷新、增删、读不到时照实说明、自动更新可关；请求只带节目 ID。
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { check, MOCK, shots } from '../harness.mjs';
-import { XYZ_EP, XYZ_VBR } from '../xyz-pages.mjs';
+import { XYZ_EP, XYZ_POD_LD_ONLY, XYZ_POD_MISSING, XYZ_VBR, xyzPodcast } from '../xyz-pages.mjs';
 
 const OPENAI_KEY = 'e2e-openai-test-key-not-real';
 
@@ -36,6 +38,127 @@ export async function xyz(t) {
   await panel.getByRole('tab', { name: '小宇宙' }).click();
   await panel.getByTestId('xyz-not-episode').waitFor({ timeout: 5000 });
   check(((await panel.getByTestId('xyz-not-episode').textContent()) ?? '').includes('小宇宙'), '当前标签页不是小宇宙：说明怎么开始');
+
+  // ── 关注的节目（DECISIONS §94）──
+  console.log('\n[小宇宙：关注的节目——当前标签页不是小宇宙，也列出每个节目最新 5 集的标题和发布日期]');
+  const FOLLOWED = [
+    ['跨', '670f3da40d2f24f28978736f'],
+    ['津', '5e285480418a84a046275bf2'],
+    ['炖', '5e4243cd418a84a0469573fb'],
+    ['枫', '5e2864f5418a84a04628e249'],
+    ['声动', '60de7c003dd577b40d5a40f3'],
+    ['文化', '5e4515bd418a84a046e2b11a'],
+    ['银河', '665d2080109557d1486237b9'],
+    ['别的', '5e2864f2418a84a04628d5e7'],
+    ['黑水', '5e280faf418a84a0461fba0d'],
+    ['LinkStart', '63ff0da51b1faf8a0b70b337'],
+    ['Talk三联', '61e7b5314675a08411f51319'],
+  ];
+  const podReqs = () => requests.filter((r) => /^\/xyz\/podcast\/[0-9a-f]{24}$/.test(r.path));
+  const episodeCount = () => panel.getByTestId('xyz-follow-episode').count();
+  /** 读名单上每个节目现在显示的内容 */
+  const readFollows = () =>
+    panel.evaluate(() =>
+      [...document.querySelectorAll('[data-testid=xyz-follow]')].map((li) => ({
+        pid: li.getAttribute('data-pid'),
+        name: li.querySelector('[data-testid=xyz-follow-name]')?.textContent ?? '',
+        nameHref: li.querySelector('[data-testid=xyz-follow-name]')?.getAttribute('href') ?? '',
+        title: li.querySelector('.xyz-follow-title')?.textContent ?? '',
+        error: li.querySelector('[data-testid=xyz-follow-error]')?.textContent ?? '',
+        episodes: [...li.querySelectorAll('[data-testid=xyz-follow-episode]')].map((ep) => {
+          const time = /** @type {HTMLTimeElement} */ (ep.querySelector('time'));
+          const d = new Date(time.dateTime);
+          const pad = (/** @type {number} */ n) => String(n).padStart(2, '0');
+          return { date: time.textContent ?? '', localDate: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, iso: time.dateTime, hint: time.title, title: ep.querySelector('a')?.textContent ?? '', href: ep.querySelector('a')?.getAttribute('href') ?? '' };
+        }),
+      })),
+    );
+  const followsStored = () => panel.evaluate(async () => (await /** @type {any} */ (globalThis).chrome.storage.local.get('xyzFollows')).xyzFollows);
+  await panel.getByTestId('xyz-follows').waitFor({ timeout: 5000 });
+  await panel.waitForFunction(() => document.querySelectorAll('[data-testid=xyz-follow-episode]').length === 55, null, { timeout: 20000 });
+  check(await panel.getByTestId('xyz-not-episode').isVisible(), '列表不依赖当前标签页：这时当前标签页并不是小宇宙');
+  let follows = await readFollows();
+  check(JSON.stringify(follows.map((f) => [f.name, f.pid])) === JSON.stringify(FOLLOWED), `你给的 11 个节目按你给的顺序、用你起的名字列出：${follows.map((f) => f.name).join(' ')}`);
+  check(follows.every((f) => f.episodes.length === 5), '每个节目列出最新的 5 集');
+  const jin = follows[1];
+  const jinPage = xyzPodcast(FOLLOWED[1][1]);
+  check(
+    JSON.stringify(jin?.episodes.map((e) => [e.title, e.iso])) === JSON.stringify(jinPage.episodes.slice(0, 5).map((e) => [e.title, e.pubDate])),
+    `是节目页上最新的那 5 集，新的在前：${jin?.episodes.map((e) => e.title).join(' / ')}`,
+  );
+  check(!!jin && jin.episodes.every((e) => /^\d{4}-\d{2}-\d{2}$/.test(e.date) && e.date === e.localDate && e.hint.startsWith('发布于 ')), `每一集前面是发布日期（按本地时区）：${jin?.episodes.map((e) => e.date).join(' ')}`);
+  check(
+    jin?.nameHref === `https://www.xiaoyuzhoufm.com/podcast/${FOLLOWED[1][1]}` && jin.episodes[0]?.href === `https://www.xiaoyuzhoufm.com/episode/${jinPage.episodes[0]?.eid}` && jin.title === jinPage.title,
+    `名称链到节目页、单集链到单集页，旁边写着节目本名（${jin?.title}）`,
+  );
+  check((await panel.getByTestId('xyz-follows').locator('b, img, script').count()) === 0 && (jin?.episodes[0]?.title ?? '').includes('<b>不是标签</b>'), '节目页里的标题只当文字显示，不渲染其中的 HTML');
+  const firstRound = podReqs();
+  check(JSON.stringify(firstRound.map((r) => r.path)) === JSON.stringify(FOLLOWED.map(([, pid]) => `/xyz/podcast/${pid}`)), `每个节目读一次公开节目页，按名单顺序一个一个读（${firstRound.length} 次）`);
+  check(
+    firstRound.every((r) => r.method === 'GET' && !r.headers.cookie && !r.headers.referer && !r.headers.authorization && Object.keys(r.query).length === 0 && !r.body),
+    '请求里只有节目 ID：不带 Cookie、Referer、任何参数或凭据',
+  );
+  check(firstRound.every((r) => !r.headers.origin || String(r.headers.origin).startsWith('chrome-extension://')), '请求由扩展页面（侧边栏）发出，不是注入小宇宙页面的脚本');
+  check(((await panel.getByTestId('xyz-follows-source').textContent()) ?? '').includes('不带 Cookie') && ((await panel.getByTestId('xyz-follows-updated').textContent()) ?? '').includes('更新于'), '界面写明内容从哪来、什么时候更新的');
+  await panel.screenshot({ path: join(shots, '60-xyz-follows.png'), fullPage: true });
+
+  console.log('\n[小宇宙：关注的节目——缓存、手动刷新、增删、读不到时照实说明、自动更新可关]');
+  await panel.getByRole('tab', { name: '找片' }).click();
+  await panel.getByRole('tab', { name: '小宇宙' }).click();
+  await panel.waitForFunction(() => document.querySelectorAll('[data-testid=xyz-follow-episode]').length === 55, null, { timeout: 5000 });
+  await panel.waitForTimeout(1200);
+  check(podReqs().length === 11, '30 分钟内再打开这一页：直接显示记着的，一个请求都不发');
+  await panel.getByTestId('xyz-follows-refresh').click();
+  await panel.getByTestId('xyz-follows-note').filter({ hasText: '已更新 11 个节目' }).waitFor({ timeout: 20000 });
+  check(podReqs().length === 22, '点"刷新"：11 个节目全部重读');
+
+  await panel.getByTestId('xyz-follows-manage').click();
+  await panel.getByTestId('xyz-follow-link').fill(`${MOCK}/xyz/podcast/${XYZ_POD_LD_ONLY}?s=eyJ1IjoiZTJlLXVzZXItaWQifQ%3D%3D`);
+  await panel.getByTestId('xyz-follow-newname').fill('摘要');
+  await panel.getByTestId('xyz-follow-add').click();
+  await panel.waitForFunction(() => document.querySelectorAll('[data-testid=xyz-follow-episode]').length === 60, null, { timeout: 10000 });
+  follows = await readFollows();
+  const ld = follows[11];
+  check(ld?.name === '摘要' && ld.pid === XYZ_POD_LD_ONLY && ld.episodes.length === 5, '粘贴节目页链接、起个名字就加进名单，只读新加的这一个');
+  check(!!ld && ld.episodes.every((e) => e.href === `https://www.xiaoyuzhoufm.com/podcast/${XYZ_POD_LD_ONLY}`) && ld.episodes[0]?.title === xyzPodcast(XYZ_POD_LD_ONLY).episodes[0]?.title, '节目页没有页面数据（改版）时退到结构化摘要：标题和日期照样有，单集没有 ID 就链到节目页');
+  const added = podReqs().slice(22);
+  check(added.length === 1 && added[0].path === `/xyz/podcast/${XYZ_POD_LD_ONLY}` && Object.keys(added[0].query).length === 0 && !JSON.stringify(await followsStored()).includes('eyJ'), '链接里的分享参数（?s=…，里面是分享者的用户 ID）不发出去、不保存');
+  await panel.getByTestId('xyz-follow-link').fill(XYZ_POD_MISSING);
+  await panel.getByTestId('xyz-follow-add').click();
+  await panel.getByTestId('xyz-follow-error').waitFor({ timeout: 10000 });
+  follows = await readFollows();
+  check(follows.length === 13 && (follows[12]?.error ?? '').includes('小宇宙上没有这个节目（HTTP 404）') && follows[12]?.name === '未命名的节目' && follows[12].episodes.length === 0, `读不到的节目照实写原因：${follows[12]?.error}`);
+  await panel.getByTestId('xyz-follow-link').fill(`${MOCK}/xyz/episode/${XYZ_EP.eid}`);
+  await panel.getByTestId('xyz-follow-add').click();
+  await panel.getByTestId('xyz-follows-note').filter({ hasText: '这是单集的链接' }).waitFor({ timeout: 5000 });
+  check((await readFollows()).length === 13, '粘贴的是单集链接：说明要节目页的链接，不加进名单');
+  await panel.getByTestId('xyz-follow').nth(12).getByTestId('xyz-follow-remove').click();
+  await panel.getByTestId('xyz-follow').nth(11).getByTestId('xyz-follow-remove').click();
+  await panel.waitForFunction(() => document.querySelectorAll('[data-testid=xyz-follow]').length === 11, null, { timeout: 5000 });
+  const afterRemove = await followsStored();
+  check(afterRemove.podcasts.length === 11 && !afterRemove.feeds[XYZ_POD_LD_ONLY] && !afterRemove.failures[XYZ_POD_MISSING], '移除：从名单里拿掉，读到的内容和失败记录一起删');
+  await panel.getByTestId('xyz-follows-manage').click();
+
+  // 关掉自动更新 → 记着的过期了，再打开这一页也不读；重新勾上 → 读过期的
+  await panel.getByTestId('xyz-follows-auto').uncheck();
+  await panel.waitForFunction(async () => (await /** @type {any} */ (globalThis).chrome.storage.local.get('settings')).settings?.xyz?.followAutoRefresh === false, null, { timeout: 5000 });
+  await panel.evaluate(async () => {
+    const c = /** @type {any} */ (globalThis).chrome;
+    const { xyzFollows } = await c.storage.local.get('xyzFollows');
+    for (const f of Object.values(xyzFollows.feeds)) /** @type {any} */ (f).fetchedAt = Date.now() - 2 * 3_600_000;
+    await c.storage.local.set({ xyzFollows });
+  });
+  const beforeOff = podReqs().length;
+  await panel.getByRole('tab', { name: '找片' }).click();
+  await panel.getByRole('tab', { name: '小宇宙' }).click();
+  await panel.getByTestId('xyz-follows-updated').filter({ hasText: '2 小时前' }).waitFor({ timeout: 5000 });
+  await panel.waitForTimeout(1200);
+  check(podReqs().length === beforeOff && (await episodeCount()) === 55, '关掉"打开这一页时自动更新"：过期了也不读，之前读到的照样显示');
+  await panel.getByTestId('xyz-follows-auto').check();
+  await panel.getByTestId('xyz-follows-updated').filter({ hasText: '刚刚' }).waitFor({ timeout: 20000 });
+  await panel.waitForFunction(() => !document.querySelector('[data-testid=xyz-follows-updated]')?.textContent?.includes('正在更新'), null, { timeout: 20000 });
+  check(podReqs().length === beforeOff + 11, '重新勾上：过期的 11 个节目各读一次');
+  check(podReqs().every((r) => !r.headers.cookie && !r.headers.referer && Object.keys(r.query).length === 0), '这一段里所有读节目页的请求都不带 Cookie、Referer 和参数');
 
   console.log('\n[小宇宙：单集页 → 侧边栏读到这一集；字幕默认关闭，不读音频、不花钱]');
   const [page] = await Promise.all([context.waitForEvent('page'), panel.evaluate((url) => /** @type {any} */ (globalThis).chrome.tabs.create({ url, active: true }), `${MOCK}/xyz/episode/${XYZ_EP.eid}`)]);

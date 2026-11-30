@@ -515,8 +515,13 @@ for (const bad of [
 ]) {
   if (bad.test(xyzScript)) fail(`小宇宙脚本里出现了不允许的操作（${bad}）：它只能读这一集的信息、看播放状态、叠加字幕层。`);
 }
-// 小宇宙的音频 CDN 是新增的网络出口：只允许这一个，别的小宇宙域名（网站本身、图片 CDN）都不进 connect-src / host_permissions
-if (origins.some((o) => /xiaoyuzhoufm\.com|image\.xyzcdn\.net/i.test(o))) fail('小宇宙网站与图片 CDN 不应出现在网络出口里：扩展只读 media.xyzcdn.net 上的音频。');
+// 小宇宙的网络出口只有两个：音频 CDN（media.xyzcdn.net，DECISIONS §72）和网站的公开节目页（www.xiaoyuzhoufm.com，2026-11-30 用户批准，
+// DECISIONS §94：侧边栏读"关注的节目"的最新单集）。图片 CDN 只作图片加载；小宇宙的接口（api.xiaoyuzhoufm.com，要登录）和别的子域名都不许出现
+if (origins.some((o) => /image\.xyzcdn\.net/i.test(o) || (/xiaoyuzhoufm\.com/i.test(o) && o !== 'https://www.xiaoyuzhoufm.com'))) {
+  fail('小宇宙只有 media.xyzcdn.net（音频）和 www.xiaoyuzhoufm.com（公开节目页）可以出现在网络出口里：图片 CDN 只作图片加载，小宇宙的接口不接。');
+}
+// 读节目页的请求只由扩展页面（侧边栏）发：后台不带这段逻辑（注入小宇宙的脚本里没有 fetch，上面已经查过）
+if (/\/podcast\/\$\{/.test(readFileSync(join(outdir, 'background.js'), 'utf8'))) fail('后台不应带读小宇宙节目页的逻辑：它只在侧边栏「小宇宙」页开着时由侧边栏读。');
 
 // 中文配音（2026-11-13 新增，DECISIONS §74）：注入 YouTube 的配音脚本只播放你为这个视频选的本地音频（由后台从扩展的 IndexedDB 交来）、
 // 改 <video> 的音量（原声降你选的 20%–40%）；2026-11-18 起（DECISIONS §85）还在你点侧边栏的视频控制键时对 <video> 调 pause() / play()、改 currentTime

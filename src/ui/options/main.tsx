@@ -4,7 +4,7 @@ import { requestedOrigins } from '../shared/host-access';
 import { render } from 'preact';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { BROWSER_SPEECH_LANGS, DEFAULT_SETTINGS, GOOGLE_OAUTH, GOOGLE_OAUTH_SCOPE, LLM_TASKS, MULTI_CC, MULTI_CC_LANGS, SUBTITLE_LANGS, type BrowserSpeechLang, type LlmTask, type LlmTier, type SubtitleLang } from '../../config/defaults';
+import { BROWSER_SPEECH_LANGS, DEFAULT_SETTINGS, GOOGLE_OAUTH, GOOGLE_OAUTH_SCOPE, LLM_TASKS, MULTI_CC, MULTI_CC_LANGS, SUBTITLE_LANGS, XYZ_FOLLOW, type BrowserSpeechLang, type LlmTask, type LlmTier, type SubtitleLang } from '../../config/defaults';
 import { ORIGINAL } from '../../core/multi-captions';
 import { asrPrice, formatUsd, hourlyEstimateUsd, llmPrice, localPreparePairs } from '../../core/subtitles';
 import { estimateXyzUsd } from '../../core/xyz';
@@ -784,6 +784,10 @@ function App() {
           字幕要读这一集的公开音频文件（只读 media.xyzcdn.net 上你打开的那一集，分段读，不保存音频），转写与校对 / 翻译的花费记在"字幕 $"里，与"12. 自动字幕"共用每日预算和转写模型、字幕翻译模型。
           收藏和收听记录只存在本机，不会在小宇宙上订阅、收藏或评论。
         </p>
+        <p class="muted small">
+          "小宇宙"页最下面的<b>关注的节目</b>列出名单里每个节目最新的 {XYZ_FOLLOW.episodesShown} 集（标题 + 发布日期），不用先打开小宇宙：内容读自小宇宙的公开节目页（{new URL(ENDPOINTS.xyzWeb).host}/podcast/…），
+          每个节目一次请求，只发节目 ID，不带 Cookie、不用你的小宇宙账号；{XYZ_FOLLOW.cacheMinutes} 分钟内读过的不再读。名单在那一页点"管理"增删，只存在本机，和你在小宇宙 App 里的订阅互不相干。
+        </p>
         <label class="inline">
           <input type="checkbox" data-testid="xyz-enabled" checked={settings.xyz.enabled} onChange={(e) => updateSection('xyz', { enabled: e.currentTarget.checked })} />
           启用小宇宙功能（关掉后页面上不再出现字幕层、不再记收听，已有收藏、记录和字幕保留）
@@ -824,6 +828,10 @@ function App() {
         <label class="inline">
           <input type="checkbox" data-testid="xyz-tracking" checked={settings.xyz.tracking} onChange={(e) => updateSection('xyz', { tracking: e.currentTarget.checked })} />
           记下在小宇宙上听了什么（收听记录，只在本机）
+        </label>
+        <label class="inline">
+          <input type="checkbox" data-testid="xyz-follow-auto" checked={settings.xyz.followAutoRefresh} onChange={(e) => updateSection('xyz', { followAutoRefresh: e.currentTarget.checked })} />
+          打开侧边栏"小宇宙"页时自动更新关注的节目（关掉后一个请求都不发，只在你点"刷新"时读；已经读到的照样显示）
         </label>
       </Section>
 
@@ -936,6 +944,9 @@ function App() {
           </li>
           <li>
             <code>https://image.xyzcdn.net</code>（小宇宙的单集 / 节目封面，只作图片加载，画进快照卡片）
+          </li>
+          <li>
+            <code>{ENDPOINTS.xyzWeb}</code>（小宇宙的公开节目页：只在侧边栏"小宇宙"页列"关注的节目"的最新单集时读 /podcast/&lt;节目 ID&gt;，每个节目一次，只发节目 ID，不带 Cookie、不带 Referer；读到的记在本机，{XYZ_FOLLOW.cacheMinutes} 分钟内不再读）
           </li>
           <li>
             <code>{ENDPOINTS.biliApi}</code>（B 站的公开接口：只在你勾选「B站」页的"显示发布时间"后，查"接下来播放"、合集等列表里那些视频的发布时间，以及分 P 视频每一 P 的上传时间；只发 BV 号，不带 Cookie、不带 Referer，查过的记在本机）

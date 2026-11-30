@@ -12,6 +12,8 @@ export const ENDPOINTS: Endpoints = {
   openai: `${MOCK}/openai/v1`,
   douban: `${MOCK}/douban`,
   xyzMedia: `${MOCK}/xyzmedia`,
+  /** e2e：仿小宇宙的节目页在本机 mock 的 /xyz/podcast/<ID> */
+  xyzWeb: `${MOCK}/xyz`,
   biliApi: `${MOCK}/biliapi`,
 };
 

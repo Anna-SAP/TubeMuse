@@ -15,6 +15,7 @@ import { emptyXhsState, sanitizeXhsState, type XhsState } from '../core/xhs';
 import { emptyBiliState, sanitizeBiliState, sanitizePartsCache, sanitizePubdateCache, type BiliPartsCache, type BiliPubdateCache, type BiliState } from '../core/bili';
 import { emptyEmailState, sanitizeEmailState, type EmailScores, type EmailState, type EmailVerdicts } from '../core/email';
 import { emptyXyzSaved, sanitizeXyzSaved, type XyzListen, type XyzSaved, type XyzSnapshotRecord, type XyzTranscript } from '../core/xyz';
+import { defaultXyzFollows, sanitizeXyzFollows, type XyzFollowState } from '../core/xyz-follow';
 import type { Mp3Scan } from '../core/podcast-audio';
 import { sanitizeDubIndex, sanitizeDuckPct, type DubIndex } from '../core/dub';
 import { dubSubsKey, sanitizeDubSubStyle, sanitizeDubSubsDoc, type DubSubsDoc } from '../core/dub-subs';
@@ -238,6 +239,8 @@ export const stores = {
   xyzSnapshots: new Store<XyzSnapshotRecord[]>('xyzSnapshots', () => []),
   /** 小宇宙：可变码率 mp3 的帧位置索引（音频地址 → 扫描结果；只有帧的位置，没有音频） */
   xyzScans: new Store<Record<string, { scan: Mp3Scan; at: number }>>('xyzScans', () => ({})),
+  /** 小宇宙：关注的节目（名单只在本机，和小宇宙账号里的订阅无关）与各自最近一次从公开节目页读到的最新几集（DECISIONS §94） */
+  xyzFollows: new Store<XyzFollowState>('xyzFollows', defaultXyzFollows, sanitizeXyzFollows),
   /**
    * 中文配音：视频 ID → 关联的本地 .m4a（文件名、大小、时长、偏移；音频本身在 IndexedDB，见 services/dub-store.ts，不进导出）
    */

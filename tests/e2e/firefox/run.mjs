@@ -629,6 +629,23 @@ try {
   await b.screenshot(join(shots, '05-xyz.png'));
   await closeTab(xyzPage);
 
+  console.log('\n[小宇宙：关注的节目——Firefox 的侧边栏读（仿）小宇宙的公开节目页，列出每个节目最新 5 集（DECISIONS §94）]');
+  await b.switchTo(handles.panel);
+  await b.waitFor(`document.querySelectorAll('[data-testid=xyz-follow-episode]').length === 55`, { timeout: 30_000, what: '11 个节目各列出 5 集' });
+  const ffFollows = await b.exec(
+    `return [...document.querySelectorAll('[data-testid=xyz-follow]')].map((li) => ({ name: li.querySelector('[data-testid=xyz-follow-name]').textContent, dates: [...li.querySelectorAll('time')].map((t) => t.textContent), first: li.querySelector('[data-testid=xyz-follow-episode] a').textContent }));`,
+  );
+  check(
+    ffFollows.map((/** @type {any} */ f) => f.name).join(' ') === '跨 津 炖 枫 声动 文化 银河 别的 黑水 LinkStart Talk三联' && ffFollows.every((/** @type {any} */ f) => f.dates.length === 5 && f.dates.every((/** @type {string} */ d) => /^\d{4}-\d{2}-\d{2}$/.test(d))),
+    `Firefox：名单里 11 个节目按顺序列出，每个 5 集、每集前面是发布日期（${ffFollows[1]?.name}：${ffFollows[1]?.dates.join(' ')}）`,
+  );
+  check(String(ffFollows[1]?.first).startsWith('第 15 期（5e28）'), `Firefox：是节目页上最新的那几集（${ffFollows[1]?.first}）`);
+  const ffPods = requests.filter((r) => /^\/xyz\/podcast\/[0-9a-f]{24}$/.test(r.path));
+  check(
+    ffPods.length === 11 && ffPods.every((r) => !r.headers.cookie && !r.headers.referer && Object.keys(r.query).length === 0 && (!r.headers.origin || String(r.headers.origin).startsWith('moz-extension://'))),
+    `Firefox：每个节目一次请求（${ffPods.length} 次），由扩展页面发出，只带节目 ID，不带 Cookie、Referer`,
+  );
+
   console.log('\n[中文配音：侧边栏选 .m4a → 存进扩展的 IndexedDB → 事件页读出来交给页面 → 页面里用 blob 地址播放、跟随、原声降 20%]');
   await b.switchTo(handles.panel);
   await tapText('配音', '[role=tab]');
