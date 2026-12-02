@@ -7,7 +7,7 @@
 //   npm run e2e:firefox        （先构建 dist-firefox-e2e/）
 // 要一个 Firefox（149 或更新）：环境变量 FIREFOX_BIN 指定，或按常见安装位置去找（见 findFirefox）。
 // 网络：Firefox 的代理指向一个不存在的端口，除本机 mock 以外的请求一律出不去（测试中不发出真实网络请求）。
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,6 +32,31 @@ let failures = 0;
 function check(cond, msg) {
   console.log(`${cond ? '  ✔' : '  ✘'} ${msg}`);
   if (!cond) failures++;
+}
+
+/** 设成 1 时不管检查过没过都把现场存下来（拿来和失败时的对照）；平时只在检查失败时存 */
+const KEEP_SCENES = process.env.TUBEMUSE_E2E_KEEP_SCENES === '1';
+/**
+ * 把一项检查的现场存进 test-results/e2e-firefox/：一个 <名字>.json（当时各处的状态），外加要一起留下的文件（例如录下的片段）。
+ * CI 上这个作业失败时整个 test-results/ 会作为 artifact 上传（留 7 天），所以偶尔才失败、本机又重现不了的检查也能事后看。
+ * 存不下来不算测试失败（只说明一声）。返回存下的文件名。
+ * @param {string} name @param {unknown} info @param {Record<string, string>} [files] 存成的文件名 → 原文件的路径
+ */
+function saveScene(name, info, files = {}) {
+  /** @type {string[]} */
+  const saved = [];
+  try {
+    mkdirSync(shots, { recursive: true });
+    for (const [as, from] of Object.entries(files)) {
+      copyFileSync(from, join(shots, as));
+      saved.push(as);
+    }
+    writeFileSync(join(shots, `${name}.json`), `${JSON.stringify(info, null, 2)}\n`);
+    saved.push(`${name}.json`);
+  } catch (e) {
+    console.log(`  （现场没存全：${e instanceof Error ? e.message : String(e)}）`);
+  }
+  return saved;
 }
 
 const binary = findFirefox(root);
@@ -691,8 +716,13 @@ try {
   await b.waitFor(`(document.querySelector('[data-testid=dub-gap-note]')?.textContent ?? '').includes('全片时长差')`, { what: '对齐图' });
   const mapNow = () => b.run(`return document.querySelector('[data-testid=dub-gap-value]').textContent + ' · ' + document.querySelector('[data-testid=dub-gap-note]').textContent;`);
   const ffNowA = await mapNow();
-  await sleep(1500);
-  const ffNowB = await mapNow();
+  // 读数里的位置按整秒写：等到它真的变了再比，不是固定等 1.5 秒——视频起播慢的时候 1.5 秒里可能还停在同一秒上
+  // （2026-12-02 本机 6 遍里碰到一次：两次读到的都是"视频 0:00 ↔ 中文 0:00"）。8 秒还不变才算没跟着走
+  let ffNowB = ffNowA;
+  for (let i = 0; i < 32 && ffNowB === ffNowA; i++) {
+    await sleep(250);
+    ffNowB = await mapNow();
+  }
   const ffOverall = await b.run(`return document.querySelector('[data-testid=dub-map-overall]')?.textContent ?? '';`);
   const ffShapes = await b.run(`return document.querySelectorAll('[data-testid=dub-map-overview] polygon, [data-testid=dub-map-detail] polygon, [data-testid=dub-map-hold]').length;`);
   check(
@@ -734,13 +764,40 @@ try {
   await tapText('片段', '[role=tab]');
   await b.waitFor(`document.querySelector('[data-testid=clip-dub]')?.textContent.includes('双语混音')`, { what: '片段页写明会录双语混音' });
   const dubClipBefore = downloaded();
+  /** 录制脚本的状态（和侧边栏"片段"页问的是同一条消息） */
+  const clipState = () => b.run(`return await browser.tabs.sendMessage(args[0], { type: 'tubemuse:clips:get-state', precise: true });`, [dubTab]);
+  // 开录前把视频拨到 0:06：配音素材每 3 秒里有 1.2 秒是静音，慢放到 0.77 倍就是 1.6 秒；从这里录 3 秒，正好把一整段静音盖在中间。
+  // 这是最不利的情形（听得到配音的只有四成左右），每次都在这里录：2026-12-02 CI 上那次失败就是碰巧录在了这里（见下面量响度的地方）
+  await b.switchTo(dubPage);
+  await b.exec(`document.querySelector('video').currentTime = 6; return true;`);
+  await b.switchTo(handles.panel);
+  await sleep(600);
   await tap('[data-testid=clip-start]');
   await b.waitFor(`document.querySelector('[data-testid=clip-status]')?.textContent.includes('正在录制')`, { what: '正在录制' });
-  await sleep(3000);
+  // 录 3 秒，其间每半秒记一次录制脚本和配音脚本各自的状态：这项检查没过时和录下的片段一起存下来（saveScene），
+  // 分得清是配音当时没在放、录制脚本没接上配音的音轨、接上了但流里是静音，还是只是量法的问题
+  /** @type {{ atMs: number; clip: unknown; dub: unknown }[]} */
+  const dubMixSamples = [];
+  const dubMixStart = Date.now();
+  while (Date.now() - dubMixStart < 3000) {
+    const clip = await clipState().catch((/** @type {unknown} */ e) => `没问到：${e}`);
+    const dub = await dubState().catch((/** @type {unknown} */ e) => `没问到：${e}`);
+    dubMixSamples.push({ atMs: Date.now() - dubMixStart, clip, dub });
+    await sleep(Math.max(50, 500 - ((Date.now() - dubMixStart) % 500)));
+  }
   await tap('[data-testid=clip-stop]');
   const dubClip = await waitDownload(dubClipBefore, /\.webm$/);
+  const dubMixAfter = {
+    clip: await clipState().catch((/** @type {unknown} */ e) => `没问到：${e}`),
+    dub: await dubState().catch((/** @type {unknown} */ e) => `没问到：${e}`),
+    record: await b.run(`return ((await browser.storage.local.get('clipLog')).clipLog ?? [])[0] ?? null;`).catch((/** @type {unknown} */ e) => `没读到：${e}`),
+  };
   await b.switchTo(dubPage);
-  // 原声是 200 Hz、振幅 0.2 的单音：按 0.1 秒一段量它的振幅和其余的响度（= 配音），取中位数
+  // 原声是 200 Hz、振幅 0.2 的单音：按 0.1 秒一段量它的振幅和其余的响度（= 配音）。
+  // 原声是连续的，取中位数。配音不是：素材两句之间有静音，录的这 3 秒里听得到配音的段数可能不到一半——以前这里也取中位数，
+  // 2026-12-02 CI 上有一次比平时快了约 1 秒、正好录在一整段静音上，26 段里只有 11 段有声，中位数是 0.000，检查就红了
+  // （配音其实录进去了；把视频拨到 0:06 再录每次都能重现）。改取上四分位，和 Chromium 那边同一种量法（parts/dub.mjs，2026-11-18 为同一个原因改的）：
+  // 它总落在有声的那些段里；配音真的没录进去时各段都接近 0，上四分位也接近 0
   const dubMixInfo = await b.run(
     `const bytes = Uint8Array.from(atob(args[0]), (c) => c.charCodeAt(0));
      const ac = new AudioContext();
@@ -752,14 +809,53 @@ try {
        for (let i = a; i < a + win; i++) { re += ch[i] * Math.cos(w * i); im -= ch[i] * Math.sin(w * i); sum += ch[i] * ch[i]; }
        const amp = 2 * Math.sqrt(re * re + im * im) / win; tones.push(amp); rests.push(Math.sqrt(Math.max(0, sum / win - amp * amp / 2)));
      }
-     const med = (xs) => xs.sort((x, y) => x - y)[Math.floor(xs.length / 2)];
-     return { tone: med(tones), rest: med(rests) };`,
+     const at = (xs, q) => [...xs].sort((x, y) => x - y)[Math.floor(xs.length * q)] ?? 0;
+     const r3 = (x) => Math.round(x * 1000) / 1000;
+     return { tone: at(tones, 0.5), rest: at(rests, 0.75), seconds: buf.duration, sampleRate: buf.sampleRate, channels: buf.numberOfChannels, tones: tones.map(r3), rests: rests.map(r3) };`,
     [readFileSync(join(downloads, dubClip)).toString('base64')],
   );
   await b.exec(`document.querySelector('video').pause(); return true;`);
   await b.switchTo(handles.panel);
   // 原声的振幅按 200 Hz 量：Firefox 以前把录音的 AudioContext 固定成 48 kHz、设备是 44.1 kHz 时声音录慢、音调降到约 184 Hz，这里就量不到（DECISIONS §76）
-  check(dubMixInfo.rest > 0.05 && Math.abs(dubMixInfo.tone - 0.16) < 0.03, `Firefox：配音开着（快速对齐，中文慢放）时录下双语混音——有中文配音（其余响度 ${dubMixInfo.rest.toFixed(3)}），原声按 80% 混入、音调没变（200 Hz 振幅 ${dubMixInfo.tone.toFixed(3)}，原本 0.2）`);
+  const dubMixOk = dubMixInfo.rest > 0.05 && Math.abs(dubMixInfo.tone - 0.16) < 0.03;
+  // 没过（或设了 TUBEMUSE_E2E_KEEP_SCENES=1）时存现场：录下的片段，加上录的时候和录完以后两边脚本的状态、逐段量到的响度
+  /** @type {string[]} */
+  let dubMixScene = [];
+  if (!dubMixOk || KEEP_SCENES) {
+    const playing = dubMixSamples.filter((x) => /** @type {any} */ (x.dub)?.playing === true).length;
+    const mixing = dubMixSamples.filter((x) => /** @type {any} */ (x.clip)?.dub === 'mixing').length;
+    const dubbed = /** @type {any} */ (dubMixAfter.record)?.dubbed === true;
+    const loud = dubMixInfo.rests.filter((/** @type {number} */ x) => x > 0.05).length;
+    const reading = `录制脚本${dubbed ? '接上过' : '没接上'}配音的音轨；录制期间取样 ${dubMixSamples.length} 次，配音在放 ${playing} 次、录制脚本拿着配音的流 ${mixing} 次；片段 ${dubMixInfo.seconds.toFixed(1)} 秒，按 0.1 秒一段有 ${loud}/${dubMixInfo.rests.length} 段听得到配音`;
+    dubMixScene = saveScene(
+      'dub-mix',
+      {
+        check: 'Firefox：配音开着（快速对齐，中文慢放）时录下双语混音',
+        passed: dubMixOk,
+        firefox: version,
+        reading,
+        howToRead: [
+          'afterStop.record.dubbed 不是 true：录制脚本整段都没接上配音的音轨（connectDub 里 captureStream() 没给出活的音轨，或取流失败）',
+          'dubbed 是 true 而 perWindow.rests 几乎全是 0：音轨接上了，但流里是静音',
+          'duringRecording[].dub.playing 是 false：配音那个 <audio> 当时没在放（看它的 status / reason）',
+          'perWindow.rests 中间一整块是 0、两头有声：录的这几秒盖住了配音素材两句之间的静音（正常：素材每 3 秒里有 1.2 秒静音，慢放到 0.77 倍是 1.6 秒）',
+          'perWindow.rests 有声和没声的段零零碎碎地交替：配音放了又停，或中途才接上（对照 duringRecording 各次的 atMs）',
+        ],
+        expected: { tone: '约 0.16（各段的中位数）：原声 200 Hz、振幅 0.2，按 80% 混入', rest: '大于 0.05（各段的上四分位）：去掉 200 Hz 以后剩下的响度，就是配音' },
+        measured: { tone: dubMixInfo.tone, rest: dubMixInfo.rest, seconds: dubMixInfo.seconds, sampleRate: dubMixInfo.sampleRate, channels: dubMixInfo.channels },
+        perWindow: { note: '录下的片段按 0.1 秒一段量（去掉首尾各 0.3 秒）：tones 是 200 Hz 的振幅，rests 是其余的响度', tones: dubMixInfo.tones, rests: dubMixInfo.rests },
+        duringRecording: dubMixSamples,
+        afterStop: dubMixAfter,
+        firefoxLogTail: log.slice(-40),
+      },
+      { 'dub-mix.webm': join(downloads, dubClip) },
+    );
+    if (!dubMixOk) console.log(`  （现场：${reading}）`);
+  }
+  check(
+    dubMixOk,
+    `Firefox：配音开着（快速对齐，中文慢放）时录下双语混音——有中文配音（盖着一整段静音录的：${dubMixInfo.rests.length} 段里 ${dubMixInfo.rests.filter((/** @type {number} */ x) => x > 0.05).length} 段听得到，其余响度的上四分位 ${dubMixInfo.rest.toFixed(3)}），原声按 80% 混入、音调没变（200 Hz 振幅 ${dubMixInfo.tone.toFixed(3)}，原本 0.2）${!dubMixOk && dubMixScene.length ? `；现场存在 test-results/e2e-firefox/：${dubMixScene.join('、')}` : ''}`,
+  );
   await tapText('配音', '[role=tab]');
   await b.waitFor(`!!document.querySelector('[data-testid=dub-toggle]')`, { what: '回到配音页' });
   for (let i = 0; i < 20 && (await dubState())?.playing; i++) await sleep(150);

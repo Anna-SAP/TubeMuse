@@ -877,10 +877,13 @@ export async function dub(t) {
   await playBtn.click();
   s = await waitState((x) => x.playing && x.videoPlaying === true, '点"播放"后放起来');
   check(!(await vPaused()), '点"播放"：视频接着放，配音跟着放');
-  // 放着的时候后退 10 秒
+  // 放着的时候后退 10 秒。分两步等：视频先退过去，配音再对上、接着出声。以前这两件事写在同一个条件里——
+  // 视频退过去以后接着往前放，2.5 秒就走出"退后的那一小段"了，配音晚一点才出声的话这个条件就永远等不到
+  // （2026-12-02 本机碰到一次：10 秒后视频已经放到退后位置的 11 秒开外，配音好好地跟着）
   before = await vt();
   await seekBtn(-10).click();
-  s = await waitState((x) => x.playing && x.videoTime < before - 8 && x.videoTime > before - 10.5, '放着时后退 10 秒');
+  await waitState((x) => x.videoTime < before - 8 && x.videoTime > before - 10.5, '放着时后退 10 秒');
+  s = await waitState((x) => x.playing && Math.abs(x.dubTime - x.videoTime) < 0.4, '后退 10 秒后配音对上、接着放');
   await page.waitForTimeout(700);
   s = await dubState();
   check(Math.abs(s.dubTime - s.videoTime) < 0.4 && s.playing, `放着时点"« 10 秒"：视频退到 ${s.videoTime.toFixed(2)} 秒接着放，配音跟过去（中文 ${s.dubTime.toFixed(2)}）`);
