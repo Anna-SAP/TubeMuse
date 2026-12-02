@@ -3,7 +3,7 @@
 // 录制本身（画布、MediaRecorder、保存）在 content/clipper.ts；侧边栏"片段"页只经消息控制它。
 
 import { CLIPS } from '../config/defaults';
-import { BILI_PAGES, DOUYIN_PAGES, IG_PAGES, KUBB_PAGES, XHS_PAGES, X_PAGES, YOUKU_PAGES } from '../config/endpoints';
+import { BILI_PAGES, DOUYIN_PAGES, IG_PAGES, KUBB_PAGES, QQ_PAGES, XHS_PAGES, X_PAGES, YOUKU_PAGES } from '../config/endpoints';
 import { videoIdFromUrl } from './watch';
 import { canonicalXhsUrl, isXhsId } from './xhs';
 
@@ -13,9 +13,10 @@ export type ClipMode = 'free' | 'range';
  * 录的是哪个站的视频：YouTube 播放页、小红书网页版的视频笔记（2026-11-04 新增，见 DECISIONS §43）、
  * X 网页版的帖子（2026-11-06 新增，见 DECISIONS §52）、酷播（kubb.tv）的播放页（2026-11-10 新增，见 DECISIONS §54）、
  * Instagram 网页版的首页信息流（2026-11-10 新增，见 DECISIONS §56）、抖音网页版精选页里打开的视频（2026-11-10 新增，见 DECISIONS §57）、
- * B 站网页版主播放器里的视频（2026-11-11 新增，见 DECISIONS §64）、优酷播放页里的视频（2026-11-18 新增，见 DECISIONS §89）
+ * B 站网页版主播放器里的视频（2026-11-11 新增，见 DECISIONS §64）、优酷播放页里的视频（2026-11-18 新增，见 DECISIONS §89）、
+ * 腾讯视频（v.qq.com）播放页里的视频（2026-12-02 新增，见 DECISIONS §95；站点写作 'qq'）
  */
-export type ClipSite = 'youtube' | 'xhs' | 'x' | 'kubb' | 'ig' | 'douyin' | 'bilibili' | 'youku';
+export type ClipSite = 'youtube' | 'xhs' | 'x' | 'kubb' | 'ig' | 'douyin' | 'bilibili' | 'youku' | 'qq';
 
 /** 侧边栏 → 内容脚本、内容脚本 → 侧边栏 / 后台 的消息类型 */
 export const CLIP_MSG = {
@@ -172,8 +173,37 @@ function youkuTitle(title: string): string {
   return t.replace(/\s*-\s*优酷$/, '').trim();
 }
 
+/** 腾讯视频页面标题里夹在标题和结尾那句宣传语之间的频道名：两到四个汉字（电视剧、电影、综艺、动漫、少儿、纪录片……） */
+const QQ_TITLE_CHANNEL = /_[\u4e00-\u9fff]{2,4}$/;
+/** 结尾的宣传语：带频道的是"高清完整版视频在线观看"（少儿是"动画片大全"），不属于哪个专辑的单个视频是"高清1080P在线观看平台"，前面没有频道 */
+const QQ_TITLE_TAIL = /_(?:(高清完整版视频在线观看|动画片大全)|[^_]*在线观看[^_]*)$/;
+
 /**
- * 页面标题 → 视频标题：去掉开头的通知数"(12) "与结尾的" - YouTube"（小红书：" - 小红书" / " - rednote"；X 见 xPostTitle；酷播见 kubbTitle；B 站见 biliTitle；优酷见 youkuTitle）。
+ * 腾讯视频播放页的标题（2026-12-02 实测，电视剧、电影、综艺、动漫、少儿和单个视频各取了几页）：
+ * - 剧集、动漫："《明珠奇谭》_16_电视剧_高清完整版视频在线观看_腾讯视频""灵境行者_01_动漫_高清完整版视频在线观看_腾讯视频"→"《明珠奇谭》 16""灵境行者 01"；
+ * - 电影、综艺："去你的岛_电影_高清完整版视频在线观看_腾讯视频""第3期下：明牌抢人！…_综艺_高清完整版视频在线观看_腾讯视频"→ 片名、这一期的标题；
+ * - 少儿："出现了吸尘器怪物上_01_少儿_动画片大全_腾讯视频"→"出现了吸尘器怪物上 01"；
+ * - 单个视频（/x/page/…）："<标题>_高清1080P在线观看平台_腾讯视频"→ 标题（没有频道那一段，标题里自己带的下划线不动它后面的字）；
+ * - 页面刚打开、换集的一两秒里是"腾讯视频""明珠奇谭_电视剧_高清完整版视频在线观看_腾讯视频""<标题>_腾讯视频"这些还没写全的。
+ * 去掉结尾的"_腾讯视频"、宣传语和它前面的频道，剩下的下划线换成空格。首页、频道页（"腾讯视频-…"开头）和只有"腾讯视频"的返回空；
+ * 认不出的写法只去掉结尾的"_腾讯视频"。
+ */
+function qqTitle(title: string): string {
+  const t = title.replace(/\s+/g, ' ').trim();
+  if (/^腾讯视频(?:\s*-|$)/.test(t)) return '';
+  let body = t.replace(/\s*_\s*腾讯视频$/, '');
+  const tail = QQ_TITLE_TAIL.exec(body);
+  if (tail) {
+    body = body.slice(0, tail.index);
+    // 带频道的写法：频道前面还得有标题（"电影_高清完整版…"这种只有一段的，那一段就是标题）
+    const channel = tail[1] ? QQ_TITLE_CHANNEL.exec(body) : null;
+    if (channel && channel.index > 0) body = body.slice(0, channel.index);
+  }
+  return body.replace(/\s*_\s*/g, ' ').trim();
+}
+
+/**
+ * 页面标题 → 视频标题：去掉开头的通知数"(12) "与结尾的" - YouTube"（小红书：" - 小红书" / " - rednote"；X 见 xPostTitle；酷播见 kubbTitle；B 站见 biliTitle；优酷见 youkuTitle；腾讯视频见 qqTitle）。
  * Instagram 首页的页面标题只是"Instagram"，说明不了是哪条帖子：不用（标题来自帖子本身，见 feedPostTitle）。
  * 抖音的页面标题在划到下一条视频时不更新（2026-11-10 实测），会张冠李戴：也不用，标题来自当前这条视频上的作者和描述。
  */
@@ -184,6 +214,7 @@ export function titleFromDocumentTitle(docTitle: string, site: ClipSite = 'youtu
   if (site === 'kubb') return kubbTitle(title);
   if (site === 'bilibili') return biliTitle(title);
   if (site === 'youku') return youkuTitle(title);
+  if (site === 'qq') return qqTitle(title);
   return title.replace(site === 'xhs' ? /\s*[-–—]\s*(?:小红书|rednote)\s*$/i : /\s*[-–—]\s*YouTube\s*$/i, '').trim();
 }
 
@@ -618,6 +649,67 @@ export function parseYoukuUrl(url: string): { id: string; url: string } | undefi
   return raw && YOUKU_VID.test(raw) ? { id: raw, url: `${prefix}v_show/id_${raw}.html` } : undefined;
 }
 
+// ── 腾讯视频的播放页 ──
+
+/**
+ * 腾讯视频的 ID 都是一串小写字母和数字（2026-12-02 实测）：专辑 ID（cid，一部剧、一档节目、一部电影）15 位（mzc002008uqklqb），
+ * 视频 ID（vid，一集、一期、一个视频）11 位（f4101lkpffa）。长度放宽一些，免得腾讯改了位数就认不出。
+ */
+const QQ_ID = '[A-Za-z0-9]{6,20}';
+const QQ_COVER_PATH = new RegExp(`^x/cover/(${QQ_ID})/(${QQ_ID})(?:\\.html)?$`);
+const QQ_PAGE_PATH = new RegExp(`^x/page/(${QQ_ID})(?:\\.html)?$`);
+
+/** 这个网址是不是腾讯视频网页版（v.qq.com；录制脚本靠它判断自己在哪个站） */
+export function isQqPage(url: string): boolean {
+  return QQ_PAGES.some((p) => url.startsWith(p));
+}
+
+/**
+ * 腾讯视频播放页的网址 → 视频 ID 与规范链接（2026-12-02 实测）：
+ * - /x/cover/<专辑ID>/<视频ID>.html：剧集、电影、综艺、动漫等的播放页；换集、放完自动播下一集时网址换成那一集的（不重新加载页面）；
+ * - /x/page/<视频ID>.html：不属于哪个专辑的单个视频；属于某个专辑的视频用这种网址打开，腾讯会把网址换成上面那种；
+ * - /x/cover/<专辑ID>.html：整部剧、整档节目的链接，打开后网址换成某一集的：网址里没有视频 ID，不认（换过去以后就认得了）。
+ * ID 是视频 ID（专辑 ID 不算在里面：同一个视频两种网址是同一条）。规范链接只留路径：来源标记（ptag、vfm、spm 等）、
+ * 起始时间（start）这些查询参数都去掉。首页、频道页、搜索等别的页面返回 undefined。
+ */
+export function parseQqUrl(url: string): { id: string; url: string } | undefined {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return undefined;
+  }
+  const full = u.origin + u.pathname;
+  const prefix = QQ_PAGES.find((p) => full.startsWith(p));
+  if (!prefix) return undefined;
+  const path = full.slice(prefix.length);
+  const cover = QQ_COVER_PATH.exec(path);
+  if (cover) return { id: cover[2]!, url: `${prefix}x/cover/${cover[1]}/${cover[2]}.html` };
+  const page = QQ_PAGE_PATH.exec(path)?.[1];
+  return page ? { id: page, url: `${prefix}x/page/${page}.html` } : undefined;
+}
+
+/** 腾讯视频播放器里放正片用的一个 <video> 现在的样子：录制脚本从页面量出来，判断逻辑是纯函数 */
+export interface QqVideoView {
+  /** 藏着：visibility 是 hidden，或 display 是 none */
+  hidden: boolean;
+  /** 已经载入了片源（readyState 大于 0） */
+  loaded: boolean;
+}
+
+/**
+ * 腾讯视频的播放器备着两个 <video> 轮换着放正片（2026-12-02 实测）：在放的那个看得见，另一个藏着（visibility: hidden）、没有片源；
+ * 换一集时换到另一个上，原来那个藏起来。取看得见的那个；万一两个都看得见（换集的一瞬间），取已经载入片源的，再一样取前面的。
+ * 都藏着时不拿藏着的顶替。返回下标，没有返回 -1。
+ */
+export function pickQqVideo(videos: readonly QqVideoView[]): number {
+  let best = -1;
+  videos.forEach((v, i) => {
+    if (!v.hidden && (best < 0 || (v.loaded && !videos[best]!.loaded))) best = i;
+  });
+  return best;
+}
+
 // ── 酷播的播放页 ──
 
 const KUBB_ID = /^[A-Za-z0-9_-]{6,24}$/;
@@ -718,6 +810,7 @@ const CLIP_UNAVAILABLE_TEXT: Record<ClipSite, { noPage: string; noVideo: string 
   douyin: { noPage: '这个页面上没有点开的抖音视频：在精选页（www.douyin.com/jingxuan）或搜索结果里点开一条视频再录', noVideo: '没找到这条视频的画面，等它开始播放后再试' },
   bilibili: { noPage: '这个页面上没有 B 站的播放器：打开一个视频、番剧、课程或活动的播放页再录（封面上悬停时的小预览不算）', noVideo: '没找到播放器里的视频，等画面出来后再试' },
   youku: { noPage: '这个页面不是优酷的播放页：点开一集或一部影片再录', noVideo: '没找到播放器里的视频，等画面出来后再试' },
+  qq: { noPage: '这个页面不是腾讯视频的播放页：点开一集、一部影片或一个视频再录', noVideo: '没找到播放器里的视频，等正片的画面出来后再试' },
 };
 
 /** 首页信息流（X、Instagram）上不能录的原因：没有锁定的视频；锁定了视频但认不出它属于哪条帖子（广告没有帖子链接） */
@@ -997,7 +1090,7 @@ export interface ReadyClipInfo {
 
 export interface ClipTabState {
   site: ClipSite;
-  /** YouTube 的视频 ID、小红书的笔记 ID、X 的帖子 ID、酷播的影片 ID（剧集带分集 ID）、Instagram 的帖子短码、抖音的视频 ID、B 站的 BV 号 / ep 号（见 parseBiliUrl），或优酷的视频 ID（见 parseYoukuUrl） */
+  /** YouTube 的视频 ID、小红书的笔记 ID、X 的帖子 ID、酷播的影片 ID（剧集带分集 ID）、Instagram 的帖子短码、抖音的视频 ID、B 站的 BV 号 / ep 号（见 parseBiliUrl）、优酷的视频 ID（见 parseYoukuUrl），或腾讯视频的视频 ID（见 parseQqUrl） */
   videoId: string | null;
   /** 视频标题（来自页面标题；X、Instagram 首页信息流上来自这条帖子的作者名和正文），只用来显示和起文件名 */
   title?: string;
@@ -1031,16 +1124,17 @@ export interface ClipTabState {
 
 export interface ClipRecord {
   id: string;
-  /** 小红书的记录带 'xhs'，X 的带 'x'，酷播的带 'kubb'，Instagram 的带 'ig'，抖音的带 'douyin'，B 站的带 'bilibili'，优酷的带 'youku'；没有这一项的是 YouTube（2026-11-04 之前的记录都是） */
+  /** 小红书的记录带 'xhs'，X 的带 'x'，酷播的带 'kubb'，Instagram 的带 'ig'，抖音的带 'douyin'，B 站的带 'bilibili'，优酷的带 'youku'，腾讯视频的带 'qq'；没有这一项的是 YouTube（2026-11-04 之前的记录都是） */
   site?: ClipSite;
-  /** YouTube 的视频 ID、小红书的笔记 ID、X 的帖子 ID、酷播的影片 ID（剧集是"影片ID.分集ID"）、Instagram 的帖子短码、抖音的视频 ID、B 站的 BV 号 / ep 号（见 parseBiliUrl），或优酷的视频 ID（见 parseYoukuUrl） */
+  /** YouTube 的视频 ID、小红书的笔记 ID、X 的帖子 ID、酷播的影片 ID（剧集是"影片ID.分集ID"）、Instagram 的帖子短码、抖音的视频 ID、B 站的 BV 号 / ep 号（见 parseBiliUrl）、优酷的视频 ID（见 parseYoukuUrl），或腾讯视频的视频 ID（见 parseQqUrl） */
   videoId: string;
   /**
    * 小红书：笔记链接（只留站点、路径与 xsec_token / xsec_source，从外面打开笔记要带 xsec_token）；
    * X：帖子链接（parseXStatusUrl 的规范链接）；酷播：播放页链接（parseKubbPlayUrl 的规范链接）；
    * Instagram：帖子链接（parseIgPostUrl 的规范链接）；抖音：精选页里这条视频的链接（parseDouyinUrl 的规范链接；在搜索结果里录的也记成精选页的链接）；
    * B 站：视频页、番剧页或课程页的链接（parseBiliUrl 的规范链接；在播放列表里录的记成视频页的链接）；
-   * 优酷：播放页链接（parseYoukuUrl 的规范链接，不带节目 ID 和来源标记）
+   * 优酷：播放页链接（parseYoukuUrl 的规范链接，不带节目 ID 和来源标记）；
+   * 腾讯视频：播放页链接（parseQqUrl 的规范链接，不带查询参数）
    */
   url?: string;
   title?: string;
@@ -1059,12 +1153,12 @@ export interface ClipRecord {
 
 const VIDEO_ID = /^[A-Za-z0-9_-]{6,20}$/;
 
-/** 除 YouTube 以外的站（小红书、X、酷播、Instagram、抖音、B 站、优酷）的记录要带回到原处的链接：规范化后的链接；与这条记录的 ID 对不上时 null。YouTube 不带（undefined） */
+/** 除 YouTube 以外的站（小红书、X、酷播、Instagram、抖音、B 站、优酷、腾讯视频）的记录要带回到原处的链接：规范化后的链接；与这条记录的 ID 对不上时 null。YouTube 不带（undefined） */
 function clipSourceUrl(site: ClipSite, raw: unknown, id: string | null): string | null | undefined {
   if (site === 'youtube') return undefined;
   if (typeof raw !== 'string') return null;
   if (site !== 'xhs') {
-    const page = { x: parseXStatusUrl, kubb: parseKubbPlayUrl, ig: parseIgPostUrl, douyin: parseDouyinUrl, bilibili: parseBiliUrl, youku: parseYoukuUrl }[site](raw);
+    const page = { x: parseXStatusUrl, kubb: parseKubbPlayUrl, ig: parseIgPostUrl, douyin: parseDouyinUrl, bilibili: parseBiliUrl, youku: parseYoukuUrl, qq: parseQqUrl }[site](raw);
     return page?.id === id ? page.url : null;
   }
   const note = canonicalXhsUrl(raw);
@@ -1081,7 +1175,7 @@ export function sanitizeClipRecord(raw: unknown, site: ClipSite = 'youtube'): Cl
   const num = (v: unknown, max: number) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= max ? v : null);
   const str = (v: unknown, max: number) => (typeof v === 'string' && v.length > 0 ? v.slice(0, max) : null);
   const id = str(r.id, 64);
-  // X 的帖子 ID、酷播的影片 ID、Instagram 的帖子短码、抖音的视频 ID、B 站的 BV 号 / ep 号、优酷的视频 ID 由下面的链接核对（只能是从链接里解析出来的那个）
+  // X 的帖子 ID、酷播的影片 ID、Instagram 的帖子短码、抖音的视频 ID、B 站的 BV 号 / ep 号、优酷的视频 ID、腾讯视频的视频 ID 由下面的链接核对（只能是从链接里解析出来的那个）
   const idFromUrl = site !== 'youtube' && site !== 'xhs';
   const videoId = typeof r.videoId === 'string' && (site === 'xhs' ? isXhsId(r.videoId) : idFromUrl || VIDEO_ID.test(r.videoId)) ? r.videoId : null;
   const sourceUrl = clipSourceUrl(site, r.url, videoId);
@@ -1120,7 +1214,7 @@ export function addClipRecord(log: ClipRecord[], rec: ClipRecord, max: number = 
   return [rec, ...log.filter((r) => r.id !== rec.id)].slice(0, max);
 }
 
-/** 回到视频里这一段的地址；小红书、X、酷播、Instagram、抖音、B 站、优酷的记录不带时间，回到这篇笔记、这条帖子、这部影片（这一集）或这个视频 */
+/** 回到视频里这一段的地址；小红书、X、酷播、Instagram、抖音、B 站、优酷、腾讯视频的记录不带时间，回到这篇笔记、这条帖子、这部影片（这一集）或这个视频 */
 export function clipWatchUrl(r: Pick<ClipRecord, 'videoId' | 'start' | 'site' | 'url'>): string {
   if (r.site === 'xhs') return r.url ?? `${XHS_PAGES[0]}explore/${encodeURIComponent(r.videoId)}`;
   if (r.site === 'x') return r.url ?? `${X_PAGES[0]}i/status/${encodeURIComponent(r.videoId)}`;
@@ -1130,6 +1224,8 @@ export function clipWatchUrl(r: Pick<ClipRecord, 'videoId' | 'start' | 'site' | 
   if (r.site === 'bilibili') return r.url ?? BILI_PAGES[0]!;
   // 优酷的视频 ID 结尾的 = 原样留着（网址里本来就是这样写的）
   if (r.site === 'youku') return r.url ?? `${YOUKU_PAGES[0]}v_show/id_${encodeURIComponent(r.videoId).replace(/%3D/g, '=')}.html`;
+  // 腾讯视频的记录都带着链接；万一没有，用单个视频的那种网址（属于某个专辑的视频，腾讯自己会换成专辑里的网址）
+  if (r.site === 'qq') return r.url ?? `${QQ_PAGES[0]}x/page/${encodeURIComponent(r.videoId)}.html`;
   if (r.site === 'kubb') {
     const [show = '', episode] = r.videoId.split('.');
     return r.url ?? `${KUBB_PAGES[0]}play/${encodeURIComponent(show)}${episode ? `?id=${encodeURIComponent(episode)}` : ''}`;

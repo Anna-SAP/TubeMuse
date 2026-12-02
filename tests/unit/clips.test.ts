@@ -27,6 +27,7 @@ import {
   isIgPage,
   isKubbAd,
   isKubbPage,
+  isQqPage,
   isXHomeUrl,
   isXPage,
   isYoukuPage,
@@ -38,11 +39,13 @@ import {
   parseDouyinUrl,
   parseIgPostUrl,
   parseKubbPlayUrl,
+  parseQqUrl,
   parseTimecode,
   parseXStatusUrl,
   parseYoukuUrl,
   pickClipFormat,
   pickFeedVideo,
+  pickQqVideo,
   pickXVideo,
   safeFileTitle,
   sanitizeClipRecord,
@@ -59,6 +62,7 @@ import {
   type ClipStartContext,
   type MeasureText,
   type FeedVideoView,
+  type QqVideoView,
   type XVideoView,
 } from '../../src/core/clips';
 import { mergeSettings, stores } from '../../src/services/repo';
@@ -1558,6 +1562,197 @@ describe('优酷（v.youku.com）', () => {
     const saved = await recordSavedClip(ctx, { ...record, url: `${PAGE}?spm=a2hkn.playlist.myhome.d_3&s=aace2910c3784944a0ad` }, 'youku');
     expect(saved).toMatchObject({ site: 'youku', videoId: VID, url: PAGE });
     expect((await stores.clipLog.read(ctx.kv)).map((x) => x.id)).toEqual(['clip_youku']);
+  });
+});
+
+describe('腾讯视频（v.qq.com）', () => {
+  // 2026-12-02 实测的 ID：用户举的例子（《明珠奇谭》第 16 集）、同一部剧的第 1、2 集、一个不属于哪个专辑的单个视频
+  const CID = 'mzc002008uqklqb';
+  const VID = 'f4101lkpffa';
+  const VID1 = 'j41015mn386';
+  const VID2 = 't4101qqhqux';
+  const SOLO = 'l337688rq29';
+  const PAGE = `https://v.qq.com/x/cover/${CID}/${VID}.html`;
+  const SOLO_PAGE = `https://v.qq.com/x/page/${SOLO}.html`;
+  const record = {
+    id: 'clip_qq',
+    videoId: VID,
+    title: '《明珠奇谭》 16',
+    mode: 'free',
+    start: 40,
+    end: 70,
+    durationSec: 30,
+    bytes: 3_800_000,
+    format: 'MP4（H.264 + AAC）',
+    fileName: '《明珠奇谭》 16_00m40s-01m10s.mp4',
+    burned: false,
+    savedAt: 1_700_000_000_000,
+  };
+
+  it('判断站点：只认 v.qq.com 本身；别的 qq.com 域名不算', () => {
+    expect(isQqPage(PAGE)).toBe(true);
+    expect(isQqPage('https://v.qq.com/')).toBe(true);
+    expect(isQqPage('https://v.qq.com/channel/tv')).toBe(true);
+    expect(isQqPage(`https://m.v.qq.com/x/cover/${CID}/${VID}.html`)).toBe(false);
+    expect(isQqPage('https://film.qq.com/')).toBe(false);
+    expect(isQqPage(`https://qq.com/x/cover/${CID}/${VID}.html`)).toBe(false);
+    expect(isQqPage(`https://v.qq.com.evil.example/x/cover/${CID}/${VID}.html`)).toBe(false);
+    expect(isYoukuPage(PAGE)).toBe(false);
+    expect(isBiliPage(PAGE)).toBe(false);
+  });
+
+  it('播放页（用户举的例子）：ID 是视频 ID，链接只留 /x/cover/<专辑ID>/<视频ID>.html，查询参数去掉', () => {
+    expect(parseQqUrl(PAGE)).toEqual({ id: VID, url: PAGE });
+    expect(parseQqUrl(`${PAGE}?ptag=abc&start=60`)).toEqual({ id: VID, url: PAGE });
+    expect(parseQqUrl(`${PAGE}#comment`)?.url).toBe(PAGE);
+    // 实测：在选集里点第 2 集后，网址换成 /x/cover/<同一个专辑>/<第 2 集>.html（不重新加载页面）
+    expect(parseQqUrl(`https://v.qq.com/x/cover/${CID}/${VID2}.html`)).toEqual({ id: VID2, url: `https://v.qq.com/x/cover/${CID}/${VID2}.html` });
+    expect(parseQqUrl(`https://v.qq.com/x/cover/${CID}/${VID}`)?.url).toBe(PAGE);
+  });
+  it('不属于哪个专辑的单个视频 /x/page/<视频ID>.html：一样认；整部剧的 /x/cover/<专辑ID>.html 网址里没有视频 ID，不认', () => {
+    expect(parseQqUrl(SOLO_PAGE)).toEqual({ id: SOLO, url: SOLO_PAGE });
+    expect(parseQqUrl(`${SOLO_PAGE}?vfm=bdvtx&frp=v.baidu.com`)).toEqual({ id: SOLO, url: SOLO_PAGE });
+    // 属于某个专辑的视频用 /x/page/ 打开时（腾讯随后把网址换成专辑里的那种）：ID 一样，是同一条
+    expect(parseQqUrl(`https://v.qq.com/x/page/${VID}.html`)?.id).toBe(VID);
+    expect(parseQqUrl(`https://v.qq.com/x/cover/${CID}.html`)).toBeUndefined();
+  });
+  it('不是播放页、ID 写得不对、不是腾讯视频的网址：不认', () => {
+    for (const url of [
+      'https://v.qq.com/',
+      'https://v.qq.com/channel/tv',
+      'https://v.qq.com/x/search/?q=%E6%98%8E%E7%8F%A0',
+      'https://v.qq.com/x/cover/',
+      'https://v.qq.com/x/cover/.html',
+      `https://v.qq.com/x/cover/${CID}/.html`,
+      `https://v.qq.com/x/cover/${CID}/abc.html`,
+      `https://v.qq.com/x/cover/${CID}/${VID}.html/extra`,
+      `https://v.qq.com/x/cover/${CID}/${VID}/more.html`,
+      `https://v.qq.com/x/cover/${CID}/f4101-kpffa.html`,
+      `https://v.qq.com/x/cover/${CID}/..%2F..%2Fx.html`,
+      'https://v.qq.com/x/page/.html',
+      `https://v.qq.com/x/other/${VID}.html`,
+      `https://v.qq.com/txp/iframe/player.html?vid=${VID}`,
+      `https://m.v.qq.com/x/cover/${CID}/${VID}.html`,
+      `http://v.qq.com/x/cover/${CID}/${VID}.html`,
+      `https://v.qq.com.evil.example/x/cover/${CID}/${VID}.html`,
+      `https://v.qq.com@evil.example/x/cover/${CID}/${VID}.html`,
+      'not a url',
+    ]) {
+      expect(parseQqUrl(url)).toBeUndefined();
+    }
+  });
+
+  it('页面标题（2026-12-02 真实页面的写法）→ 视频标题：去掉结尾的"_频道_高清完整版视频在线观看_腾讯视频"，下划线换成空格', () => {
+    expect(titleFromDocumentTitle('《明珠奇谭》_16_电视剧_高清完整版视频在线观看_腾讯视频', 'qq')).toBe('《明珠奇谭》 16');
+    expect(titleFromDocumentTitle('灵境行者_01_动漫_高清完整版视频在线观看_腾讯视频', 'qq')).toBe('灵境行者 01');
+    expect(titleFromDocumentTitle('去你的岛_电影_高清完整版视频在线观看_腾讯视频', 'qq')).toBe('去你的岛');
+    expect(titleFromDocumentTitle('第3期下：明牌抢人！2女争1男火药味浓_综艺_高清完整版视频在线观看_腾讯视频', 'qq')).toBe('第3期下：明牌抢人！2女争1男火药味浓');
+    expect(titleFromDocumentTitle('第11期：姚晓棠释放心绪，吉克隽逸秀高音_综艺_高清完整版视频在线观看_腾讯视频', 'qq')).toBe('第11期：姚晓棠释放心绪，吉克隽逸秀高音');
+    // 少儿：结尾的宣传语不一样
+    expect(titleFromDocumentTitle('出现了吸尘器怪物上_01_少儿_动画片大全_腾讯视频', 'qq')).toBe('出现了吸尘器怪物上 01');
+    // 单个视频：没有频道那一段
+    expect(titleFromDocumentTitle('荣耀700系列：live拍出鲜活！背多纷怎么玩？「白问」_高清1080P在线观看平台_腾讯视频', 'qq')).toBe('荣耀700系列：live拍出鲜活！背多纷怎么玩？「白问」');
+  });
+  it('页面标题：刚打开、换集的一两秒里还没写全的也认；首页、频道页不当标题；认不出的写法只去掉"_腾讯视频"', () => {
+    // 实测：换集后约 1 秒里标题是不带集数的；综艺刚打开时只有"<标题>_腾讯视频"
+    expect(titleFromDocumentTitle('明珠奇谭_电视剧_高清完整版视频在线观看_腾讯视频', 'qq')).toBe('明珠奇谭');
+    expect(titleFromDocumentTitle('第3期下：明牌抢人！2女争1男火药味浓_腾讯视频', 'qq')).toBe('第3期下：明牌抢人！2女争1男火药味浓');
+    expect(titleFromDocumentTitle('腾讯视频', 'qq')).toBe('');
+    expect(titleFromDocumentTitle('腾讯视频-中国领先的在线视频媒体平台，海量高清视频在线观看', 'qq')).toBe('');
+    expect(titleFromDocumentTitle('腾讯视频-电视剧频道-最新热门电视剧大全-高清正版在线观看', 'qq')).toBe('');
+    // 单个视频的标题里自己带下划线、最后一段又像频道名：没有"高清完整版…"那句就不当频道去掉
+    expect(titleFromDocumentTitle('周末去哪_露营_高清1080P在线观看平台_腾讯视频', 'qq')).toBe('周末去哪 露营');
+    // 只有一段、那一段又像频道名：它就是标题
+    expect(titleFromDocumentTitle('电影_高清完整版视频在线观看_腾讯视频', 'qq')).toBe('电影');
+    // 频道那一段不是两到四个汉字：不动
+    expect(titleFromDocumentTitle('某剧_12_高清完整版视频在线观看_腾讯视频', 'qq')).toBe('某剧 12');
+    expect(titleFromDocumentTitle('没有站名的标题', 'qq')).toBe('没有站名的标题');
+    // 同一个标题按别的站的规则不动：各站的规则不串
+    expect(titleFromDocumentTitle('去你的岛_电影_高清完整版视频在线观看_腾讯视频')).toBe('去你的岛_电影_高清完整版视频在线观看_腾讯视频');
+    expect(titleFromDocumentTitle('去你的岛_电影_高清完整版视频在线观看_腾讯视频', 'youku')).toBe('去你的岛_电影_高清完整版视频在线观看_腾讯视频');
+  });
+  it('文件名：标题_起点-终点；没有标题时用 qq-ID', () => {
+    expect(clipFileName('《明珠奇谭》 16', VID, 40, 70, 'mp4', 'qq')).toBe('《明珠奇谭》 16_00m40s-01m10s.mp4');
+    expect(clipFileName(undefined, VID, 5, 15, 'webm', 'qq')).toBe(`qq-${VID}_00m05s-00m15s.webm`);
+    expect(captureFileName('《明珠奇谭》 16', VID, 30.804, 12, 'qq')).toBe('《明珠奇谭》 16_00-00-30-804_original_00012.png');
+  });
+
+  describe('正片的两个 <video> 取哪个', () => {
+    const v = (hidden: boolean, loaded: boolean): QqVideoView => ({ hidden, loaded });
+    it('实测的样子：在放的那个看得见，另一个藏着、没有片源；换一集后反过来', () => {
+      expect(pickQqVideo([v(false, true), v(true, false)])).toBe(0);
+      expect(pickQqVideo([v(true, false), v(false, true)])).toBe(1);
+    });
+    it('只有一个、或一个都没有（片头广告时正片还没放进页面）', () => {
+      expect(pickQqVideo([v(false, true)])).toBe(0);
+      expect(pickQqVideo([v(false, false)])).toBe(0);
+      expect(pickQqVideo([])).toBe(-1);
+    });
+    it('两个都看得见（换集的一瞬间）：取已经载入片源的，都一样取前面的', () => {
+      expect(pickQqVideo([v(false, false), v(false, true)])).toBe(1);
+      expect(pickQqVideo([v(false, true), v(false, true)])).toBe(0);
+      expect(pickQqVideo([v(false, false), v(false, false)])).toBe(0);
+    });
+    it('都藏着：不拿藏着的顶替', () => {
+      expect(pickQqVideo([v(true, true), v(true, false)])).toBe(-1);
+    });
+  });
+
+  it('不能录的原因用人话说：不是播放页 / 没找到视频', () => {
+    expect(clipUnavailable('qq', { enabled: true, videoId: null, hasVideo: false })).toContain('不是腾讯视频的播放页');
+    expect(clipUnavailable('qq', { enabled: true, videoId: VID, hasVideo: false })).toContain('没找到播放器里的视频');
+    expect(clipUnavailable('qq', { enabled: true, videoId: VID, hasVideo: true })).toBeUndefined();
+    expect(clipUnavailable('qq', { enabled: false, videoId: VID, hasVideo: true })).toContain('已在设置中关闭');
+  });
+  it('开始录制：播放页上自由录制、按时间段截取都能开始（广告时不让按时间段截取在录制脚本里，e2e 覆盖）；不是播放页时说明原因', () => {
+    const c: ClipStartContext = { site: 'qq', enabled: true, videoId: VID, hasVideo: true, busy: false, duration: 1026.4, currentTime: 31, ended: false, maxSec: 600 };
+    expect(checkClipStart({ mode: 'free' }, c)).toBeUndefined();
+    expect(checkClipStart({ mode: 'range', start: 60, end: 90 }, c)).toBeUndefined();
+    expect(checkClipStart({ mode: 'free' }, { ...c, videoId: null })).toContain('不是腾讯视频的播放页');
+  });
+  it('Capture：广告时不截；受保护、画面没准备好、不是播放页时说明原因', () => {
+    const ctx: ClipCaptureContext = { site: 'qq', enabled: true, videoId: VID, hasVideo: true, ad: false, drm: false, ready: true };
+    expect(checkCapture(ctx)).toBeUndefined();
+    expect(checkCapture({ ...ctx, ad: true })).toContain('广告');
+    expect(checkCapture({ ...ctx, drm: true })).toContain('DRM');
+    expect(checkCapture({ ...ctx, ready: false })).toContain('画面还没准备好');
+    expect(checkCapture({ ...ctx, videoId: null })).toContain('不是腾讯视频的播放页');
+  });
+  it('片头广告（另用 <video> 放，正片停着）：录制等着，放完接着录；换一集或自动播下一集时这一段结束', () => {
+    const control: ClipControl = { mode: 'free', videoId: VID1, recordedSec: 0, bytes: 0, maxSec: 600, maxBytes: CLIPS.maxBytes, userPaused: false };
+    const sample: ClipSample = { videoId: VID1, currentTime: 32, paused: true, ended: false, seeking: false, ready: true, ad: true, visible: true, duration: 1151.2 };
+    expect(decideClip(control, sample)).toEqual({ kind: 'wait', why: 'ad' });
+    expect(decideClip(control, { ...sample, paused: false, currentTime: 33, ad: false })).toEqual({ kind: 'record' });
+    const recording = { ...control, recordedSec: 4, bytes: 1000 };
+    // 换一集：网址里的视频 ID 变了（正片也换到了另一个 <video> 上，录制脚本看到的 ID 是 null）
+    expect(decideClip(recording, { ...sample, paused: false, ad: false, videoId: VID2 })).toEqual({ kind: 'stop', reason: 'video-changed' });
+    expect(decideClip(recording, { ...sample, paused: false, ad: false, videoId: null })).toEqual({ kind: 'stop', reason: 'video-changed' });
+    expect(decideClip(recording, { ...sample, ad: false, ended: true })).toEqual({ kind: 'stop', reason: 'ended' });
+  });
+
+  it('录制记录：ID 与链接对得上才收，链接规范化；站点由后台定，不信记录自己写的', () => {
+    const raw = { ...record, url: `${PAGE}?ptag=abc&start=60`, site: 'youtube' };
+    expect(sanitizeClipRecord(raw, 'qq')).toEqual({ ...record, site: 'qq', url: PAGE });
+    expect(sanitizeClipRecord({ ...raw, videoId: SOLO, url: `${SOLO_PAGE}?vfm=x` }, 'qq')).toMatchObject({ videoId: SOLO, url: SOLO_PAGE });
+    // 对不上：别的集、别的域名、整部剧的链接、没有链接、ID 不是字符串
+    expect(sanitizeClipRecord({ ...raw, url: `https://v.qq.com/x/cover/${CID}/${VID1}.html` }, 'qq')).toBeNull();
+    expect(sanitizeClipRecord({ ...raw, url: `https://evil.example/x/cover/${CID}/${VID}.html` }, 'qq')).toBeNull();
+    expect(sanitizeClipRecord({ ...raw, url: `https://v.qq.com/x/cover/${CID}.html` }, 'qq')).toBeNull();
+    expect(sanitizeClipRecord({ ...raw, url: undefined }, 'qq')).toBeNull();
+    expect(sanitizeClipRecord({ ...raw, videoId: 12345 }, 'qq')).toBeNull();
+    // 同样的记录从优酷页面、B 站页面送来：链接对不上，不收
+    expect(sanitizeClipRecord(raw, 'youku')).toBeNull();
+    expect(sanitizeClipRecord(raw, 'bilibili')).toBeNull();
+  });
+  it('回到这个视频：用记录里的链接；万一没有链接，按 ID 拼出单个视频的那种网址', () => {
+    expect(clipWatchUrl({ site: 'qq', videoId: VID, url: PAGE, start: 40 })).toBe(PAGE);
+    expect(clipWatchUrl({ site: 'qq', videoId: VID, start: 40 })).toBe(`https://v.qq.com/x/page/${VID}.html`);
+  });
+  it('后台：腾讯视频的片段存进本地，带上站点和链接', async () => {
+    const ctx = { kv: memoryKV(), locker: memoryLocker() } as unknown as AppContext;
+    const saved = await recordSavedClip(ctx, { ...record, url: `${PAGE}?ptag=abc` }, 'qq');
+    expect(saved).toMatchObject({ site: 'qq', videoId: VID, url: PAGE });
+    expect((await stores.clipLog.read(ctx.kv)).map((x) => x.id)).toEqual(['clip_qq']);
   });
 });
 

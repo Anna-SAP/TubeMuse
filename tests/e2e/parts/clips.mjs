@@ -9,6 +9,7 @@ import { DOUYIN_NEXT, DOUYIN_SEARCH_TITLE, DOUYIN_VIDEO } from '../douyin-pages.
 import { IG_FEED_POST, IG_PLAIN_POST } from '../ig-pages.mjs';
 import { KUBB_AD_SECONDS, KUBB_EPISODE, KUBB_MOVIE, KUBB_SHOW } from '../kubb-pages.mjs';
 import { YOUKU_EP1, YOUKU_EP4, YOUKU_SHOW } from '../youku-pages.mjs';
+import { QQ_AD_SECONDS, QQ_COVER, QQ_EP16, QQ_EP2, QQ_PREVIEW_SECONDS } from '../qq-pages.mjs';
 import { SHORT_A, SHORT_B, SHORTS_STALE_WATCH_SECONDS } from '../shorts-pages.mjs';
 import { X_FEED_POST, X_GIF_POST, X_POST, X_TEXT_POST } from '../x-pages.mjs';
 import { XHS_N1, XHS_N2, XHS_N3, XHS_N4, XHS_UID, XHS_V1 } from '../xhs-pages.mjs';
@@ -1657,6 +1658,168 @@ export async function clips(t) {
     `优酷页面上 TubeMuse 没有发出任何请求（只有页面自己取的视频）${ykPageReqs.length ? `：${[...new Set(ykPageReqs.map((r) => r.path))].join(', ')}` : ''}`,
   );
   await yk.close();
+  await panel.bringToFront();
+
+  // ───────────────────────── 腾讯视频：片段录制 ─────────────────────────
+  console.log('\n[腾讯视频：整部剧的链接网址还没换成某一集时说明要打开播放页；网址换过去（不重新加载）后不用刷新就能录；片头广告时不截图、不让按时间段截取、录制先等着]');
+  const qqReqStart = requests.length;
+  const [qq] = await Promise.all([context.waitForEvent('page'), panel.evaluate((url) => /** @type {any} */ (globalThis).chrome.tabs.create({ url, active: true }), `${MOCK}/qq/x/cover/${QQ_COVER}.html`)]);
+  qq.on('pageerror', (e) => consoleErrors.push(`qq pageerror: ${e.message}`));
+  await qq.waitForLoadState('domcontentloaded');
+  await panel.bringToFront();
+  await panel.getByRole('tab', { name: '片段', exact: true }).click();
+  // 把侧边栏拿到前台时，当前标签页变成了侧边栏自己：切回腾讯视频那个标签页（就像你点回它）
+  await panel.evaluate(async () => {
+    const c = /** @type {any} */ (globalThis).chrome;
+    const [t] = (await c.tabs.query({})).filter((/** @type {any} */ x) => String(x.url).includes('/qq/'));
+    await c.tabs.update(t.id, { active: true });
+  });
+  await clipStatus.filter({ hasText: '不是腾讯视频的播放页' }).waitFor({ timeout: 10000 });
+  check((await panel.getByTestId('clip-unsupported').count()) === 0, '腾讯视频上网址还没换成某一集时：侧边栏不说"当前标签页不是…"，而是说明要打开播放页');
+  // 页面自己把网址换成第 16 集的、放进播放器：没有重新加载，录制脚本还是原来那个
+  await qq.evaluate(() => {
+    /** @type {any} */ (window).__sameDocument = true;
+    /** @type {any} */ (window).__go();
+  });
+  await qq.evaluate(() => /** @type {any} */ (window).__ready);
+  await qq.evaluate(() => /** @type {any} */ (window).__previewReady);
+  const qqMains = '#player-component > .txp_videos_container > video';
+  const qqAd = '#player-component .txp_ad video';
+  /** 对正在放正片的那个 <video>（v）做点什么 */
+  const onQqMain = (/** @type {string} */ code) => qq.evaluate(`(() => { const v = window.__main(); ${code} })()`);
+  /** 侧边栏"当前位置"里的总时长是这么多秒（选成广告的、藏着的、右下角小播放器的 <video> 会超时） */
+  const qqShowsDuration = (/** @type {number} */ seconds) =>
+    panel.getByTestId('clip-position').filter({ hasText: new RegExp(` 0:(${seconds - 1}|${seconds})$`) }).waitFor({ timeout: 5000 });
+  await panel.getByTestId('clip-title').filter({ hasText: QQ_EP16.title }).waitFor({ timeout: 10000 });
+  check(
+    (await qq.evaluate(() => /** @type {any} */ (window).__sameDocument === true)) &&
+      (await panel.getByTestId('clip-burn').count()) === 0 &&
+      (await panel.getByTestId('clip-capture').count()) === 1 &&
+      (await panel.getByTestId('clip-unsupported').count()) === 0,
+    `用户举的播放页（/x/cover/${QQ_COVER}/${QQ_EP16.id}.html）认得出，页面没有重新加载：标题来自页面标题（去掉"_电视剧_高清完整版视频在线观看_腾讯视频"），不提供字幕烧录，有 Capture`,
+  );
+  const qqNote = (await panel.getByTestId('clip-no-burn').textContent()) ?? '';
+  check(
+    qqNote.includes('弹幕') && qqNote.includes('片头广告认得出') && qqNote.includes('别的广告认不出来') && qqNote.includes('DRM') && qqNote.includes('没有核实'),
+    '界面写明弹幕不会录进去，认得出片头广告，别的广告认不出来；受版权保护的片子录不了，登录后更高的清晰度没有核实',
+  );
+  await qqShowsDuration(QQ_EP16.seconds);
+  const qqAdState = /** @type {{ mains: { hidden: boolean, paused: boolean }[], ads: { hidden: boolean, paused: boolean }[], preview: boolean }} */ (
+    await qq.evaluate(
+      ([m, a]) => {
+        const view = (/** @type {Element} */ v) => ({ hidden: getComputedStyle(v).visibility === 'hidden', paused: /** @type {HTMLVideoElement} */ (v).paused });
+        return { mains: [...document.querySelectorAll(m)].map(view), ads: [...document.querySelectorAll(a)].map(view), preview: !(/** @type {HTMLVideoElement} */ (document.querySelector('.preview-mini-player video')).paused) };
+      },
+      [qqMains, qqAd],
+    )
+  );
+  check(
+    qqAdState.mains.length === 2 && !qqAdState.mains[0].hidden && qqAdState.mains[0].paused && qqAdState.mains[1].hidden && qqAdState.ads.length === 2 && !qqAdState.ads[0].paused && qqAdState.preview,
+    `选中的是正片在用的那个 <video>（${QQ_EP16.seconds} 秒，停着等广告）：不是备着的那个、不是广告层里在放的（${QQ_AD_SECONDS} 秒）、也不是右下角在放的小播放器（${QQ_PREVIEW_SECONDS} 秒）`,
+  );
+  const qqSeqAtAd = await captureSeq();
+  await panel.getByTestId('clip-capture').click();
+  await panel.getByRole('alert').filter({ hasText: '正在播广告' }).waitFor({ timeout: 5000 });
+  check((await captureSeq()) === qqSeqAtAd && (await panel.getByTestId('clip-capture-saved').count()) === 0, '片头广告时点 Capture：不截，说明原因，不占序号');
+  await panel.getByTestId('clip-mode-range').click();
+  await panel.getByTestId('clip-start-at').fill('0:02');
+  await panel.getByTestId('clip-end-at').fill('0:08');
+  await panel.getByTestId('clip-start').click();
+  await panel.getByRole('alert').filter({ hasText: '广告结束后再开始截取' }).waitFor({ timeout: 5000 });
+  check(
+    (await panel.getByTestId('clip-live').count()) === 0 && (await onQqMain('return v.paused && v.currentTime === 0;')) === true,
+    '片头广告时不让按时间段截取，也没去动正片（没有跳进度、没有让它在广告底下放起来）',
+  );
+  await panel.getByRole('radio', { name: '自由录制' }).click();
+  await panel.getByTestId('clip-start').click();
+  await clipStatus.filter({ hasText: '广告中' }).waitFor({ timeout: 10000 });
+  const qqBadge = await sw2.evaluate(async () => {
+    const c = /** @type {any} */ (globalThis).chrome;
+    const [t] = (await c.tabs.query({})).filter((/** @type {any} */ x) => String(x.url).includes('/qq/'));
+    return c.action.getBadgeText({ tabId: t.id });
+  });
+  check(qqBadge === 'REC', `腾讯视频上录制中，工具栏图标也显示 REC（实际："${qqBadge}"）`);
+  await qq.waitForTimeout(1500);
+  check((await recordedSec()) === 0 && ((await clipStatus.textContent()) ?? '').includes('广告中'), '片头广告期间录制等着、不计时');
+
+  console.log('\n[腾讯视频：片头广告放完正片开始 → 接着录；成片有声音；记录里的链接只留播放页]');
+  await qq.evaluate(() => /** @type {any} */ (window).__endPreroll());
+  await clipStatus.filter({ hasText: '正在录制' }).waitFor({ timeout: 10000 });
+  // 正片的 <video> 一时藏起来、又没有换到另一个上：不算换了视频，这一段不结束
+  await qq.evaluate(() => /** @type {any} */ (window).__hideMain());
+  await qq.waitForTimeout(1000);
+  check(
+    (await panel.getByTestId('clip-live').count()) === 1 && (await panel.getByTestId('clip-ready').count()) === 0 && !((await clipStatus.textContent()) ?? '').includes('没找到'),
+    `正片的 <video> 一时藏起来（没有换到另一个上）时这一段没有结束：${(await clipStatus.textContent()) ?? ''}`,
+  );
+  await qq.evaluate(() => /** @type {any} */ (window).__showMain());
+  const qqAppHtml = () => qq.evaluate(() => /** @type {HTMLElement} */ (document.getElementById('app')).outerHTML);
+  const qqAppBefore = await qqAppHtml();
+  await qq.waitForTimeout(3000);
+  const [qqDl] = await Promise.all([qq.waitForEvent('download', { timeout: 15000 }), panel.getByTestId('clip-stop').click()]);
+  const qqName = qqDl.suggestedFilename();
+  check(qqName.startsWith(`${QQ_EP16.title}_00m0`) && /_00m\d\ds-00m\d\ds\.(mp4|webm)$/.test(qqName), `停止后保存，文件名用标题与起止时间：${qqName}`);
+  const qqClip = await analyzeClip(qq, /** @type {string} */ (await qqDl.path()));
+  await panel.getByTestId('clip-log').filter({ hasText: qqName }).waitFor({ timeout: 5000 });
+  const qqLog = (await clipLog())[0];
+  check(
+    container(qqClip.head) === qqName.split('.').pop() && qqClip.duration > 3 && qqClip.duration < 8 && qqClip.rms > 0.02,
+    `录到了正片的画面和声音，广告那一段没有录进去（成片 ${qqClip.duration.toFixed(1)} 秒，响度 ${qqClip.rms.toFixed(3)}）`,
+  );
+  check(
+    qqLog?.site === 'qq' && qqLog.videoId === QQ_EP16.id && qqLog.title === QQ_EP16.title && qqLog.url === `${MOCK}/qq/x/cover/${QQ_COVER}/${QQ_EP16.id}.html` && qqLog.fileName === qqName,
+    `"最近录过的片段"记下这是腾讯视频的视频；链接只留播放页，查询参数（来源标记、起始时间）去掉：${qqLog?.url}`,
+  );
+  check(((await panel.getByTestId('clip-log').textContent()) ?? '').includes('腾讯视频 · '), '侧边栏的片段清单标出腾讯视频');
+  check((await qqAppHtml()) === qqAppBefore && (await qq.evaluate(() => /** @type {any} */ (window).__nativeClicks)) === 0, '录制没有往腾讯视频页面里加任何元素，没有点到腾讯视频自己的任何东西');
+
+  console.log('\n[腾讯视频：换一集（网址换成那一集的，正片换到另一个 <video> 上）时这一段自动结束并保存，接下来录的是新的一集]');
+  await panel.getByTestId('clip-start').click();
+  await clipStatus.filter({ hasText: '正在录制' }).waitFor({ timeout: 10000 });
+  await qq.waitForTimeout(1500);
+  const [qqSwitchDl] = await Promise.all([qq.waitForEvent('download', { timeout: 10000 }), qq.evaluate(() => /** @type {any} */ (window).__nextEpisode())]);
+  check(qqSwitchDl.suggestedFilename().startsWith(`${QQ_EP16.title}_`), `换集时自动结束这一段并保存，文件名是开录时那一集的：${qqSwitchDl.suggestedFilename()}`);
+  await panel.getByTestId('clip-ready').filter({ hasText: '切到了别的视频' }).waitFor({ timeout: 5000 });
+  await panel.getByTestId('clip-log').filter({ hasText: qqSwitchDl.suggestedFilename() }).waitFor({ timeout: 5000 });
+  check((await clipLog())[0]?.videoId === QQ_EP16.id, '这一段记在开录时的那一集名下');
+  await panel.getByTestId('clip-title').filter({ hasText: QQ_EP2.title }).waitFor({ timeout: 10000 });
+  await qqShowsDuration(QQ_EP2.seconds);
+  const qqAfterSwitch = /** @type {boolean[]} */ (await qq.evaluate((m) => [...document.querySelectorAll(m)].map((v) => getComputedStyle(v).visibility === 'hidden'), qqMains));
+  check(
+    qqAfterSwitch[0] === true && qqAfterSwitch[1] === false,
+    `换集后侧边栏跟上新的一集，认的是换上来的那个 <video>（${QQ_EP2.seconds} 秒），原来那个藏起来了：${(await panel.getByTestId('clip-title').textContent()) ?? ''}`,
+  );
+  await clipStatus.filter({ hasText: /可以开始录制|已保存/ }).waitFor({ timeout: 5000 });
+  await panel.getByRole('button', { name: '释放内存' }).click();
+
+  console.log('\n[腾讯视频：暂停时弹出的全屏暂停广告（里面另有一个在放的广告视频）不挡截图：暂停下来照样能 Capture，截的是正片这一帧]');
+  await useFramedVideo(qq, `${qqMains}[data-idx="1"]`);
+  await qq.evaluate(() => /** @type {any} */ (window).__pauseWithAd());
+  await clipStatus.filter({ hasText: '可以开始录制' }).waitFor({ timeout: 5000 });
+  const qqPauseState = /** @type {{ adPlaying: boolean, mainWidth: number }} */ (
+    await qq.evaluate(() => ({
+      adPlaying: !(/** @type {HTMLVideoElement} */ (document.querySelector('.txp_full_screen_pause-active video')).paused),
+      mainWidth: Math.round(/** @type {any} */ (window).__main().getBoundingClientRect().width),
+    }))
+  );
+  const qqSeqBefore = await captureSeq();
+  const qqShot = await capture();
+  const qqShotName = qqShot.suggestedFilename();
+  const qqPng = await readPng(/** @type {string} */ (await qqShot.path()), qq);
+  check(
+    qqShotName.startsWith(`${QQ_EP2.title}_00-00-0`) && qqShotName.endsWith(`_original_${String(qqSeqBefore + 1).padStart(5, '0')}.png`) && qqPng.width === 720 && qqPng.height === 1280 && qqPng.left[0] > 150 && qqPng.right[2] > 150,
+    `Capture：截的是正片这一帧，按视频的真实尺寸存（暂停广告把正片缩到了 ${qqPauseState.mainWidth} 像素宽），不带弹幕、台标和暂停广告：${qqShotName}（${qqPng.width}×${qqPng.height}）`,
+  );
+  check(qqPauseState.adPlaying && qqPauseState.mainWidth === 269, '暂停广告里的广告视频在放、正片被缩小时：没有被当成"正在播广告"，选中的还是正片的 <video>',
+  );
+  await qq.evaluate(() => /** @type {any} */ (window).__closePauseAd());
+  check((await qq.evaluate(() => /** @type {any} */ (window).__nativeClicks)) === 0, '全程没有点到腾讯视频自己的任何东西');
+  const qqPageReqs = requests.slice(qqReqStart).filter((r) => String(r.headers.referer ?? '').startsWith(`${MOCK}/qq/`));
+  check(
+    qqPageReqs.every((r) => r.method === 'GET' && (r.path.startsWith('/qq/') || r.path === '/favicon.ico')),
+    `腾讯视频页面上 TubeMuse 没有发出任何请求（只有页面自己取的视频）${qqPageReqs.length ? `：${[...new Set(qqPageReqs.map((r) => r.path))].join(', ')}` : ''}`,
+  );
+  await qq.close();
   await panel.bringToFront();
 
   // ───────────────────────── YouTube Shorts：片段录制 ─────────────────────────

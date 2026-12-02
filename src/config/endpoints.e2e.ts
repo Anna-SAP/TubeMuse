@@ -61,6 +61,9 @@ export const BILI_PAGES: readonly string[] = ['https://www.bilibili.com/', `${MO
 /** e2e：本机 mock 的 /youku/ 下是仿优酷网页版的页面（播放页是 /youku/v_show/id_<视频ID>.html） */
 export const YOUKU_PAGES: readonly string[] = ['https://v.youku.com/', `${MOCK}/youku/`];
 
+/** e2e：本机 mock 的 /qq/ 下是仿腾讯视频网页版的页面（播放页是 /qq/x/cover/<专辑ID>/<视频ID>.html 和 /qq/x/page/<视频ID>.html） */
+export const QQ_PAGES: readonly string[] = ['https://v.qq.com/', `${MOCK}/qq/`];
+
 /** e2e：故事不读的站，加上本机 mock 里仿这些站的路径（仿 YouTube 播放页是 /watch 与 /shorts/；仿新闻页在 /news/，不在这里） */
 export const STORY_SKIP_PAGES: readonly string[] = [
   'https://www.youtube.com/',
@@ -75,6 +78,7 @@ export const STORY_SKIP_PAGES: readonly string[] = [
   ...DOUYIN_PAGES,
   ...BILI_PAGES,
   ...YOUKU_PAGES,
+  ...QQ_PAGES,
   ...XYZ_PAGES,
 ];
 
