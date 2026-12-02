@@ -74,6 +74,8 @@ describe('时间与链接', () => {
       ['bilibili', 'https://www.bilibili.com/bangumi/play/ep733317'],
       ['bilibili', 'https://www.bilibili.com/video/BV1Kb411W75N/?p=5'],
       ['youku', 'https://v.youku.com/v_show/id_XNjU4MjM4NjQxNg==.html'],
+      ['qq', 'https://v.qq.com/x/cover/mzc002008uqklqb/f4101lkpffa.html'],
+      ['qq', 'https://v.qq.com/x/page/l337688rq29.html'],
     ];
     for (const [site, url] of links) {
       const link = museLink({ site, videoId: 'x', url, position: 42 });
@@ -121,6 +123,17 @@ describe('这条视频 / 帖子的规范链接', () => {
     expect(museItem('youku', 'https://v.youku.com/video?s=aace2910c3784944a0ad')).toBeUndefined();
     expect(museItem('youku', 'https://www.youku.com/ku/webhome')).toBeUndefined();
   });
+
+  it('腾讯视频：沿用片段录制的规范链接——查询参数（来源标记、起始时间）去掉；整部剧的链接认不出是哪一集', () => {
+    expect(museItem('qq', 'https://v.qq.com/x/cover/mzc002008uqklqb/f4101lkpffa.html?ptag=abc&start=60')).toEqual({
+      id: 'f4101lkpffa',
+      url: 'https://v.qq.com/x/cover/mzc002008uqklqb/f4101lkpffa.html',
+    });
+    expect(museItem('qq', 'https://v.qq.com/x/page/l337688rq29.html?vfm=bdvtx')?.url).toBe('https://v.qq.com/x/page/l337688rq29.html');
+    expect(museItem('qq', 'https://v.qq.com/x/cover/mzc002008uqklqb.html')).toBeUndefined();
+    expect(museItem('qq', 'https://v.qq.com/channel/tv')).toBeUndefined();
+    expect(museItem('qq', 'https://film.qq.com/')).toBeUndefined();
+  });
 });
 
 describe('认不出当前这条视频时说明原因', () => {
@@ -134,6 +147,8 @@ describe('认不出当前这条视频时说明原因', () => {
     expect(museUnavailable('bilibili', { videoId: 'ss28747', feed: false, hasVideo: false })).toBeUndefined();
     expect(museUnavailable('youku', { videoId: null, feed: false, hasVideo: false })).toContain('不是优酷的播放页');
     expect(museUnavailable('youku', { videoId: 'XNjU4MjM4NjQxNg==', feed: false, hasVideo: true })).toBeUndefined();
+    expect(museUnavailable('qq', { videoId: null, feed: false, hasVideo: false })).toContain('不是腾讯视频的播放页');
+    expect(museUnavailable('qq', { videoId: 'f4101lkpffa', feed: false, hasVideo: true })).toBeUndefined();
   });
 
   it('首页信息流：没有开着声音在播的视频、或认不出帖子（广告）', () => {
@@ -412,6 +427,13 @@ describe('咨询包', () => {
     });
     expect(youku.text).toContain('平台：优酷\n页面链接：https://v.youku.com/v_show/id_XNjU4MjM4NjQxNg==.html\n标题：生死制暴\n作者：无\n播放位置：01:01 / 1:30:00\n章节：无\n简介：无\n上下文：只有上面的标题');
     expect(youku.context).toBe('title');
+    // 腾讯视频也一样：简介、作者不读页面；链接不带起始时间这类参数
+    const qq = buildMusePackage({
+      snapshot: { site: 'qq', videoId: 'f4101lkpffa', url: 'https://v.qq.com/x/cover/mzc002008uqklqb/f4101lkpffa.html', title: '《明珠奇谭》 16', position: 61, duration: 1026 },
+      question: '',
+    });
+    expect(qq.text).toContain('平台：腾讯视频\n页面链接：https://v.qq.com/x/cover/mzc002008uqklqb/f4101lkpffa.html\n标题：《明珠奇谭》 16\n作者：无\n播放位置：01:01 / 17:06\n章节：无\n简介：无\n上下文：只有上面的标题');
+    expect(qq.context).toBe('title');
     const none = buildMusePackage({ snapshot: { site: 'ig', videoId: 'Dfch523M0ca', url: 'https://www.instagram.com/p/Dfch523M0ca/', author: 'plain.user', position: 3, duration: 30 }, question: '' });
     expect(none.text).toContain('平台：Instagram\n');
     expect(none.text).toContain('上下文：无\n我的问题：无\n\n');
@@ -510,6 +532,9 @@ describe('咨询包里不出现 Key / 令牌', () => {
       // 优酷的视频 ID 是一串 base64、结尾带 =：不是令牌
       'https://v.youku.com/v_show/id_XNjU4MjM4NjQxNg==.html',
       'https://v.youku.com/v_show/id_XOTEwODkzODA=.html',
+      // 腾讯视频的专辑 ID、视频 ID 是十几位的小写字母数字：不是令牌
+      'https://v.qq.com/x/cover/mzc002008uqklqb/f4101lkpffa.html',
+      'https://v.qq.com/x/page/l337688rq29.html',
       '用 sk-learn 做聚类',
     ];
     for (const text of plain) expect(redactMuse(text)).toEqual({ text, changed: false });

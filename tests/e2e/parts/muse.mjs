@@ -7,6 +7,7 @@ import { DOUYIN_NEXT, DOUYIN_VIDEO } from '../douyin-pages.mjs';
 import { IG_FEED_POST } from '../ig-pages.mjs';
 import { BILI_EPISODE } from '../bili-pages.mjs';
 import { YOUKU_EP4, YOUKU_SHOW } from '../youku-pages.mjs';
+import { QQ_COVER, QQ_EP16 } from '../qq-pages.mjs';
 import { KUBB_AD_SECONDS, KUBB_MOVIE } from '../kubb-pages.mjs';
 import { X_FEED_POST, X_POST, X_TEXT_POST } from '../x-pages.mjs';
 import { XHS_N1, XHS_V1 } from '../xhs-pages.mjs';
@@ -441,6 +442,25 @@ export async function muse(t) {
   check((await museYk.evaluate(() => /** @type {HTMLElement} */ (document.getElementById('app')).outerHTML.replace(/ src="blob:[^"]*"/, ''))) === ykHtmlBefore && (await nativeClicks(museYk)) === 0, '没有改动页面，没有点任何东西');
   await museYk.close();
 
+  console.log('\n[问 muse：腾讯视频——只有页面标题和播放位置；链接只留播放页；片头广告时不给播放位置]');
+  const museQq = await museTab(`${MOCK}/qq/x/cover/${QQ_COVER}.html`);
+  check(await askMuseFails('不是腾讯视频的播放页'), '腾讯视频整部剧的链接、网址还没换成某一集时（网址里没有视频 ID）：说明要先打开播放页');
+  await museQq.evaluate(() => /** @type {any} */ (window).__go());
+  await museQq.evaluate(() => /** @type {any} */ (window).__ready);
+  const qqAdPkg = await askMuse();
+  check(museField(qqAdPkg, '平台') === '腾讯视频' && museField(qqAdPkg, '播放位置') === '未知' && (await museNotes()).includes('正在播广告'), '片头广告期间：播放位置写「未知」并说明');
+  await museQq.evaluate(() => /** @type {any} */ (window).__endPreroll());
+  await museQq.waitForFunction(() => /** @type {any} */ (window).__main().currentTime > 1, null, { timeout: 15000 });
+  const qqHtmlBefore = await museQq.evaluate(() => /** @type {HTMLElement} */ (document.getElementById('app')).outerHTML.replace(/ src="blob:[^"]*"/, ''));
+  const qqPkg = await askMuse();
+  check(
+    museField(qqPkg, '页面链接') === `${MOCK}/qq/x/cover/${QQ_COVER}/${QQ_EP16.id}.html` && museField(qqPkg, '标题') === QQ_EP16.title && museField(qqPkg, '作者') === '无' && /^00:0\d \/ 00:30$/.test(museField(qqPkg, '播放位置')),
+    `标题来自页面标题，链接去掉来源标记和起始时间，作者不读（写「无」），位置读的是正片在用的那个 <video>：${museField(qqPkg, '页面链接')} / ${museField(qqPkg, '标题')} / ${museField(qqPkg, '播放位置')}`,
+  );
+  check(qqPkg.includes('\n上下文：只有上面的标题（没有字幕 / 转写，也没有正文 / 描述）\n') && !qqPkg.includes('弹幕弹幕') && !qqPkg.includes('VIP可关闭该广告'), '弹幕、广告层不读');
+  check((await museQq.evaluate(() => /** @type {HTMLElement} */ (document.getElementById('app')).outerHTML.replace(/ src="blob:[^"]*"/, ''))) === qqHtmlBefore && (await nativeClicks(museQq)) === 0, '没有改动页面，没有点任何东西');
+  await museQq.close();
+
   // 2026-11-11 用户要求「问 muse」也支持 Shorts（DECISIONS §68）。仿 Shorts 页面同多语字幕那一段：假播放器挂在 #shorts-player 上，
   // 页面上藏着一个播放页的 #movie_player（另一个视频，被调用会记下来）
   console.log('\n[问 muse：YouTube Shorts——位置读的是 Shorts 播放器；自己取这条 Short 的字幕；链接是 Shorts 的网址；藏着的播放页播放器不碰]');
@@ -478,7 +498,7 @@ export async function muse(t) {
   console.log('\n[问 muse：红线]');
   const museReqs = requests.slice(museReqStart);
   check(llmCount() === museLlmStart && museReqs.every((r) => !r.path.startsWith('/openai') && !r.path.startsWith('/x/')), '全程没有调大模型（也没有语音转写、没有读 X）：不产生任何费用');
-  const musePagePaths = ['/watch', '/shorts/', '/media/', '/api/timedtext', '/xhs/', '/xpage/', '/igpage/', '/douyin/', '/kubb/', '/bili/', '/youku/', '/muse/', '/favicon.ico'];
+  const musePagePaths = ['/watch', '/shorts/', '/media/', '/api/timedtext', '/xhs/', '/xpage/', '/igpage/', '/douyin/', '/kubb/', '/bili/', '/youku/', '/qq/', '/muse/', '/favicon.ico'];
   const fromPages = museReqs.filter((r) => String(r.headers.referer ?? '').startsWith(MOCK));
   const pageLeaks = fromPages.filter((r) => r.method !== 'GET' || !musePagePaths.some((p) => r.path === p || r.path.startsWith(p)));
   const museTt = fromPages.filter((r) => r.path === '/api/timedtext');
