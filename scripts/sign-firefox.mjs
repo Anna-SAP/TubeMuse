@@ -24,6 +24,8 @@ import { listZipEntries, readZipEntry } from './zip.mjs';
 export const APPROVAL_TIMEOUT_MS = 25 * 60_000;
 /** AMO 的开发者中心：等不到签名、或这个版本已经提交过时，签好的文件在这里下载 */
 export const AMO_DEVELOPER_HUB = 'https://addons.mozilla.org/developers/addons';
+/** 拿 API 凭据的那一页：Mozilla 更新分发协议后，也是在这里用同一个账号重新接受 */
+export const AMO_API_KEY_PAGE = 'https://addons.mozilla.org/developers/addon/api/key/';
 
 /**
  * 给 Mozilla 审核员的说明：怎样从源码包构建出一模一样的 .xpi。
@@ -114,7 +116,7 @@ function main() {
   if (!issuer || !secret) {
     fail(
       `仓库还没有配置 ${!issuer ? 'AMO_JWT_ISSUER' : ''}${!issuer && !secret ? ' 和 ' : ''}${!secret ? 'AMO_JWT_SECRET' : ''}：` +
-        '到 https://addons.mozilla.org/developers/addon/api/key/ 拿 JWT issuer 和 JWT secret，' +
+        `到 ${AMO_API_KEY_PAGE} 拿 JWT issuer 和 JWT secret，` +
         '填进 GitHub 仓库 Settings → Secrets and variables → Actions（名字分别是 AMO_JWT_ISSUER、AMO_JWT_SECRET）。这一版的 Chrome 包和未签名的 .xpi 已经照常发布。',
     );
   }
@@ -170,7 +172,10 @@ function main() {
         `web-ext sign 没有成功（退出码 ${run.status}），原因见上面的输出。常见情况：` +
           `① 等签名超时——Mozilla 签完后到 ${AMO_DEVELOPER_HUB} 找到 TubeMuse 的 ${version} 版下载签好的文件，手动上传到这一版的 Release，或者等下一次合并出的新版本；` +
           '② 这个版本号已经提交过（同一版本号在 Mozilla 那边只能提交一次，例如重新运行了这一步）——同样去开发者中心下载；' +
-          '③ 校验没通过——按输出里列的问题改，下一版会重新提交；④ 凭据不对——检查 AMO_JWT_ISSUER / AMO_JWT_SECRET。' +
+          '③ 校验没通过——按输出里列的问题改，下一版会重新提交；④ 凭据不对——检查 AMO_JWT_ISSUER / AMO_JWT_SECRET；' +
+          // 2026-12-02 真的碰到过（v0.1.0.80）：上传被拒（403 Forbidden），不是代码的问题，只有账号的主人能处理
+          `⑤ 输出里写着 "Please read and accept our Firefox Add-on Distribution Agreement"——Mozilla 要求（重新）接受分发协议：用拿这组凭据的那个账号登录 ${AMO_API_KEY_PAGE} 接受协议，` +
+          '再重新运行这一步（这个版本号还没被 Mozilla 收下，可以重交），或者等下一次合并出的新版本。' +
           '这一版的 Chrome 包和未签名的 .xpi 已经照常发布。',
       );
     }

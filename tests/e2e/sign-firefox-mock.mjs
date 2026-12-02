@@ -3,7 +3,7 @@
 // 让 scripts/sign-firefox.mjs 带着真的 web-ext（tools/amo）把整条路走一遍：
 //   上传 → 等校验 → 提交版本（带给审核员的说明）→ 上传源码包 → 等签名 → 下载签好的文件 → 核对 → 存成 -signed.xpi
 // 并核对：每个请求都带着用 AMO_JWT_SECRET 签的 JWT（iss = AMO_JWT_ISSUER）；凭据不出现在命令行和输出里；
-// 交上去的是 dist-firefox/ 的内容和这个提交的源码；校验不过、签好的文件被改过、缺凭据时都会失败并说明原因。
+// 交上去的是 dist-firefox/ 的内容和这个提交的源码；校验不过、签好的文件被改过、缺凭据、Mozilla 要求先接受分发协议时都会失败并说明原因。
 // 需要 npm ci --prefix tools/amo。会构建一次 Firefox 版（dist-firefox/ 与 release/ 下一个测试版本号的 .xpi，结束时删掉）。
 import { spawn, spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
@@ -21,6 +21,10 @@ const ISSUER = 'user:12345:67';
 const SECRET = 'mock-amo-secret-0123456789abcdef0123456789abcdef0123456789abcdef';
 const unsignedPath = join(root, 'release', `tubemuse-${VERSION}-firefox.xpi`);
 const signedOut = join(root, 'release', `tubemuse-${VERSION}-firefox-signed.xpi`);
+
+/** Mozilla 要求（重新）接受分发协议时，上传接口回的 403 里的原话（2026-12-02 真实应答） */
+const AGREEMENT_DETAIL =
+  'Please read and accept our Firefox Add-on Distribution Agreement as well as our Review Policies and Rules by visiting https://addons.mozilla.org/en-US/developers/addon/api/key/';
 
 let failures = 0;
 /** @param {boolean} cond @param {string} msg */
@@ -55,7 +59,7 @@ function jwtOk(header) {
 
 /**
  * 一次运行：起假 AMO，跑 sign-firefox.mjs，返回结果。
- * @param {{ valid?: boolean; tamper?: boolean; manifestChange?: boolean; env?: Record<string, string> }} mode
+ * @param {{ valid?: boolean; tamper?: boolean; manifestChange?: boolean; agreement?: boolean; env?: Record<string, string> }} mode
  */
 async function runOnce(mode) {
   /** @type {{ method: string; path: string; authOk: boolean }[]} */
@@ -80,6 +84,8 @@ async function runOnce(mode) {
     const form = () => new Request('http://x', { method: 'POST', headers: { 'content-type': String(req.headers['content-type']) }, body }).formData();
     const base = '/api/v5/addons/';
     if (req.method === 'POST' && path === `${base}upload/`) {
+      // Mozilla 更新分发协议后、账号还没重新接受时：上传直接被拒（2026-12-02 v0.1.0.80 真实碰到的应答）
+      if (mode.agreement) return json(403, { detail: AGREEMENT_DETAIL });
       const fd = await form();
       const file = /** @type {File} */ (fd.get('upload'));
       got.upload = Buffer.from(await file.arrayBuffer());
@@ -208,6 +214,14 @@ try {
   const invalid = await runOnce({ valid: false });
   check(invalid.run.status !== 0 && /mock validation error/.test(invalid.output) && /校验没通过/.test(invalid.output), '失败，输出里有 Mozilla 列出的问题和下一步怎么办');
   check(invalid.summary.includes('Firefox 版没有签名成功'), '运行摘要里写明没有签名成功');
+
+  console.log('\n[Mozilla 要求先接受分发协议：上传被拒]');
+  const agree = await runOnce({ agreement: true });
+  check(
+    agree.run.status !== 0 && agree.output.includes('Distribution Agreement') && /接受分发协议/.test(agree.output) && agree.output.includes('addons.mozilla.org/developers/addon/api/key/'),
+    '失败，输出里有 Mozilla 的原话，也写明要用同一个账号去哪一页接受协议',
+  );
+  check(agree.summary.includes('Firefox 版没有签名成功') && !existsSync(signedOut) && agree.requests.every((r) => r.path.endsWith('/upload/')), '运行摘要里写明没有签名成功；没有往下提交版本，也没有存下文件');
 
   console.log('\n[没配凭据]');
   const nocred = await runOnce({ env: { AMO_JWT_SECRET: '' } });
