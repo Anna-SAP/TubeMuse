@@ -4,7 +4,7 @@ import { requestedOrigins } from '../shared/host-access';
 import { render } from 'preact';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { BROWSER_SPEECH_LANGS, DEFAULT_SETTINGS, GOOGLE_OAUTH, GOOGLE_OAUTH_SCOPE, LLM_TASKS, MULTI_CC, MULTI_CC_LANGS, SUBTITLE_LANGS, XYZ_FOLLOW, type BrowserSpeechLang, type LlmTask, type LlmTier, type SubtitleLang } from '../../config/defaults';
+import { BROWSER_SPEECH_LANGS, DEFAULT_SETTINGS, GOOGLE_OAUTH, GOOGLE_OAUTH_SCOPE, LLM_TASKS, MULTI_CC, MULTI_CC_LANGS, SUBTITLE_LANGS, XHS, XYZ_FOLLOW, type BrowserSpeechLang, type LlmTask, type LlmTier, type SubtitleLang } from '../../config/defaults';
 import { ORIGINAL } from '../../core/multi-captions';
 import { asrPrice, formatUsd, hourlyEstimateUsd, llmPrice, localPreparePairs } from '../../core/subtitles';
 import { estimateXyzUsd } from '../../core/xyz';
@@ -696,6 +696,10 @@ function App() {
         <label class="inline">
           <input type="checkbox" data-testid="xhs-show-save" checked={settings.xhs.showSave} onChange={(e) => updateSection('xhs', { showSave: e.currentTarget.checked })} />
           显示"收藏"按钮
+        </label>
+        <label class="inline">
+          <input type="checkbox" data-testid="xhs-record-latest" checked={settings.xhs.recordLatest} onChange={(e) => updateSection('xhs', { recordLatest: e.currentTarget.checked })} />
+          收藏的博主：打开 TA 的主页时记下 TA 最新 {XHS.latestShown} 条笔记，列在侧边栏的博主卡片下（只用那一页已有的数据，不另外发请求；关掉后不再记，也不显示）
         </label>
       </Section>
 

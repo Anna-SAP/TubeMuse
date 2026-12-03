@@ -2151,7 +2151,8 @@ a.bili-up:hover {
   align-items: flex-start;
 }
 
-/* 小宇宙：关注的节目（DECISIONS §94）——每个节目一小块：名称一行，下面是最新几集（日期 + 标题） */
+/* 小宇宙：关注的节目（DECISIONS §94）——每个节目一小块：名称一行，下面是最新几集（日期 + 标题）。
+   小红书收藏的博主卡片下的最新笔记（DECISIONS §97）用同一套样式 */
 .xyz-follows-head {
   display: flex;
   align-items: center;
@@ -2210,32 +2211,43 @@ a.bili-up:hover {
 .xyz-follow p {
   margin: 3px 0 0;
 }
-.xyz-follow-eps {
+.xyz-follow-eps,
+.xhs-latest {
   list-style: none;
   margin: 3px 0 0;
   padding: 0;
 }
-.xyz-follow-eps li {
+.xyz-follow-eps li,
+.xhs-latest li {
   display: flex;
   align-items: baseline;
   gap: 8px;
   padding: 1px 0;
 }
-.xyz-follow-date {
+.xyz-follow-date,
+.xhs-latest-date {
   flex: none;
   font-size: 12px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
-.xyz-follow-ep {
+.xyz-follow-ep,
+.xhs-latest-title {
   min-width: 0;
   color: var(--text);
   text-decoration: none;
   overflow-wrap: anywhere;
 }
-.xyz-follow-ep:hover {
+.xyz-follow-ep:hover,
+.xhs-latest-title:hover {
   color: var(--accent);
   text-decoration: underline;
+}
+.xhs-latest {
+  margin-top: 6px;
+}
+.xhs-latest-empty {
+  margin: 6px 0 0;
 }
 .xyz-follows-auto {
   margin-top: 8px;

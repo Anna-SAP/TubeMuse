@@ -18,6 +18,24 @@ export const XHS_N2 = { time: Date.parse('2026-10-25T12:00:00Z'), title: '再也
 export const XHS_N3 = { id: '6ae12de4000000003401f5b2', idTime: Date.parse('2026-10-27T23:04:04Z'), title: '上海富民路咖啡 巨好喝！', token: 'ABtoken3=' };
 /** 虚拟列表把一张卡片换成这一篇 */
 export const XHS_N4 = { id: '6a6a0e23000000001b01db99', idTime: Date.parse('2026-07-29T14:28:51Z'), title: '换上来的新卡片' };
+/** 笔记 ID：前 8 位是创建时刻（与真实的一样），后面随便 */
+const idAt = (/** @type {number} */ ms, /** @type {string} */ tail) => Math.floor(ms / 1000).toString(16).padStart(8, '0') + tail;
+/** 只在页面数据里、卡片还没滚出来的几篇（收藏的博主的最新笔记，DECISIONS §97）：令牌在 noteCard 上 / 在列表项上 / 没有 */
+const L1_TIME = Date.parse('2026-11-30T10:00:00Z');
+export const XHS_L1 = { id: idAt(L1_TIME, '000000001d000101'), time: L1_TIME, title: '新书单：十二月读什么', token: 'ABl1=' };
+const L2_TIME = Date.parse('2026-11-20T10:00:00Z');
+export const XHS_L2 = { id: idAt(L2_TIME, '000000001d000102'), time: L2_TIME, title: '直播回放｜聊聊喜剧', token: 'ABl2=' };
+const L3_TIME = Date.parse('2026-11-10T10:00:00Z');
+export const XHS_L3 = { id: idAt(L3_TIME, '000000001d000103'), time: L3_TIME, title: '页面数据里没有令牌的一篇' };
+/** 置顶的旧笔记：排在列表最前，但不是最新的 */
+const PIN_TIME = Date.parse('2024-12-01T02:00:00Z');
+export const XHS_PINNED = { id: idAt(PIN_TIME, '000000001d000104'), time: PIN_TIME, title: '置顶：小卖部开张啦' };
+/** "收藏"页签里别人的笔记：比谁都新，但不是这位博主的 */
+const THEIRS_TIME = Date.parse('2026-12-01T10:00:00Z');
+export const XHS_THEIRS = { id: idAt(THEIRS_TIME, '000000001d000105'), time: THEIRS_TIME, title: '别人的笔记（博主收藏的）', uid: '5c8347c70000000012001dde' };
+/** 收藏这位博主后记下的最新 5 条：从新到旧 */
+export const XHS_LATEST = [XHS_L1, XHS_L2, XHS_L3, XHS_N2, XHS_N1];
+
 /** 视频笔记：片段录制（视频是 /xhs/media/ 下的一段有声音的 WAV） */
 export const XHS_V1 = {
   id: '6ae9a4e000000000140281c6',
@@ -98,11 +116,20 @@ window.__recycle = function (index, noteId, title) {
 
 function profilePage() {
   const ref = (/** @type {unknown} */ v) => ({ __v_isRef: true, _rawValue: v, _value: v, dep: { circular: null } });
+  const me = { userId: XHS_UID, nickname: '李诞小卖部' };
+  // 页面数据里 N1 的令牌和卡片上的不一样：最新笔记的链接以卡片上的为准（和你在页面上点的是同一个）
   const notes = [
-    { id: XHS_N1.id, index: 0, noteCard: { noteId: XHS_N1.id, displayTitle: XHS_N1.title, time: XHS_N1.time, type: 'video', user: { userId: XHS_UID, nickname: '李诞小卖部' }, interactInfo: { likedCount: '2387' } } },
-    { id: '', index: 1, noteCard: { noteId: '', displayTitle: XHS_N2.title, time: XHS_N2.time, type: 'normal', user: { userId: XHS_UID, nickname: '李诞小卖部' }, interactInfo: { likedCount: '3' } } },
+    { id: XHS_N1.id, index: 0, noteCard: { noteId: XHS_N1.id, displayTitle: XHS_N1.title, time: XHS_N1.time, type: 'video', user: me, interactInfo: { likedCount: '2387' }, xsecToken: 'ABstale=' } },
+    { id: '', index: 1, noteCard: { noteId: '', displayTitle: XHS_N2.title, time: XHS_N2.time, type: 'normal', user: me, interactInfo: { likedCount: '3' } } },
+    { id: XHS_PINNED.id, index: 3, noteCard: { noteId: XHS_PINNED.id, displayTitle: XHS_PINNED.title, time: XHS_PINNED.time, type: 'normal', user: me, interactInfo: { likedCount: '99', sticky: true }, xsecToken: 'ABpin=' } },
+    { id: XHS_L1.id, index: 4, noteCard: { noteId: XHS_L1.id, displayTitle: XHS_L1.title, time: XHS_L1.time, type: 'normal', user: me, interactInfo: { likedCount: '12' }, xsecToken: XHS_L1.token } },
+    { id: XHS_L2.id, index: 5, xsecToken: XHS_L2.token, noteCard: { noteId: XHS_L2.id, displayTitle: XHS_L2.title, time: XHS_L2.time, type: 'video', user: me, interactInfo: { likedCount: '8' } } },
+    { id: XHS_L3.id, index: 6, noteCard: { noteId: XHS_L3.id, displayTitle: XHS_L3.title, time: XHS_L3.time, type: 'normal', user: me, interactInfo: { likedCount: '1' } } },
   ];
-  const state = { user: { loggedIn: ref(true), userPageData: ref({ basicInfo: { nickname: '李诞小卖部' } }), notes: ref([notes, [], [], [], []]) } };
+  const collected = [
+    { id: XHS_THEIRS.id, index: 0, noteCard: { noteId: XHS_THEIRS.id, displayTitle: XHS_THEIRS.title, time: XHS_THEIRS.time, type: 'normal', user: { userId: XHS_THEIRS.uid, nickname: '自如签' }, xsecToken: 'ABtheirs=' } },
+  ];
+  const state = { user: { loggedIn: ref(true), userPageData: ref({ basicInfo: { nickname: '李诞小卖部' } }), notes: ref([notes, collected, [], [], []]) } };
   /** 页面数据里有循环引用（Vue 的依赖表、父子对象互指）：页面内助手不能因此卡住 */
   const circular = `window.__INITIAL_STATE__ = ${JSON.stringify(state)}; window.__INITIAL_STATE__.user.notes.dep.circular = window.__INITIAL_STATE__; window.__INITIAL_STATE__.user.userPageData._rawValue.back = window.__INITIAL_STATE__.user;`;
   return (

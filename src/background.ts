@@ -196,7 +196,8 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: Au
     void recordSavedClip(ctx, (m as { record?: unknown }).record, site).catch(() => undefined);
     return false;
   }
-  // 小红书：页面上点了收藏 / 移出 / 加减标签。页面内容不可信，校验后写入本机；不向小红书发任何请求
+  // 小红书：页面上点了收藏 / 移出 / 加减标签，或收藏的博主的主页上读到了 TA 最新的几条笔记（DECISIONS §97）。
+  // 页面内容不可信，校验后写入本机；不向小红书发任何请求
   if (m?.type === XHS_MSG.op) {
     if (!fromXhsPage(sender)) return false;
     applyXhsFromPage(ctx, (m as { op?: unknown }).op).then(sendResponse, () => sendResponse({ ok: false, error: '没有保存：本机存储出错，稍后再试' }));

@@ -56,7 +56,15 @@ export interface XhsTimeEntry {
   index?: number;
   title?: string;
   time: number;
+  /** 作者的用户 ID：博主主页的"收藏""赞过"页签里是别人的笔记，靠它分开（DECISIONS §97） */
+  userId?: string;
+  /** 打开这篇笔记要带的 xsec_token（页面数据里有的话） */
+  xsecToken?: string;
 }
+
+/** xsec_token：小红书链接里的令牌，base64 一类的字符 */
+const XSEC = /^[A-Za-z0-9+/=_-]{1,200}$/;
+export const isXsecToken = (x: unknown): x is string => typeof x === 'string' && XSEC.test(x);
 
 /** 助手的回答是不可信输入（页面能伪造 postMessage）：逐项校验、截断 */
 export function sanitizeTimeEntries(raw: unknown, now: number): XhsTimeEntry[] {
@@ -70,6 +78,8 @@ export function sanitizeTimeEntries(raw: unknown, now: number): XhsTimeEntry[] {
     if (isXhsId(r.id)) entry.id = r.id;
     if (typeof r.index === 'number' && Number.isInteger(r.index) && r.index >= 0) entry.index = r.index;
     if (typeof r.title === 'string') entry.title = clip(r.title, XHS.titleMaxChars);
+    if (isXhsId(r.userId)) entry.userId = r.userId;
+    if (isXsecToken(r.xsecToken)) entry.xsecToken = r.xsecToken;
     out.push(entry);
   }
   return out;
@@ -199,6 +209,26 @@ export interface XhsSavedUser {
   url: string;
   savedAt: number;
   tags: string[];
+  /** 上次打开 TA 的主页时记下的最新几条笔记（DECISIONS §97）；还没打开过时没有 */
+  latest?: XhsLatest;
+}
+
+/** 收藏的博主卡片下列出的一条笔记（DECISIONS §97） */
+export interface XhsLatestNote {
+  /** 未登录时页面数据里没有笔记 ID */
+  id?: string;
+  title: string;
+  /** 页面数据里小红书自己的发布时间（毫秒） */
+  time: number;
+  /** 打开这篇笔记的链接（带 xsec_token）；没有笔记 ID 或令牌时没有，界面链到博主主页 */
+  url?: string;
+}
+
+export interface XhsLatest {
+  /** 记下的时刻：后台写入时的时间（不信页面给的） */
+  at: number;
+  /** 从新到旧，最多 XHS.latestShown 条 */
+  notes: XhsLatestNote[];
 }
 
 export interface XhsState {
@@ -229,6 +259,8 @@ export type XhsOp =
   | { op: 'saveUser'; user: XhsUserInput; tags: string[] }
   | { op: 'remove'; kind: XhsKind; id: string }
   | { op: 'tags'; kind: XhsKind; id: string; add: string[]; remove: string[] }
+  /** 收藏的博主的主页上读到的最新几条笔记（页面脚本发；博主不在收藏里时不记） */
+  | { op: 'latest'; userId: string; notes: XhsLatestNote[] }
   /** 以下只在侧边栏用：改名（新名字已存在时合并）、删除标签、撤销移出 */
   | { op: 'renameTag'; from: string; to: string }
   | { op: 'deleteTag'; tag: string }
@@ -236,7 +268,7 @@ export type XhsOp =
   | { op: 'restore'; kind: 'user'; item: XhsSavedUser };
 
 /** 页面脚本只能发这几种（改名、删除标签、撤销只在侧边栏） */
-const PAGE_OPS = new Set(['saveNote', 'saveUser', 'remove', 'tags']);
+const PAGE_OPS = new Set(['saveNote', 'saveUser', 'remove', 'tags', 'latest']);
 
 function sanitizeNoteInput(raw: unknown, now: number): XhsNoteInput | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
@@ -265,6 +297,76 @@ function sanitizeUserInput(raw: unknown): XhsUserInput | undefined {
 
 const isKind = (x: unknown): x is XhsKind => x === 'note' || x === 'user';
 
+/**
+ * 最新笔记（不可信输入，来自页面或存储）：逐条校验——时间要合理；笔记 ID 是 24 位十六进制；链接必须是小红书网页版上
+ * 这篇笔记（且是这位博主）的，只留 xsec_token / xsec_source；标题去控制字符、限长。按发布时间从新到旧、同一篇只留一条、
+ * 最多 XHS.latestShown 条。
+ */
+export function sanitizeLatestNotes(raw: unknown, userId: string, now: number): XhsLatestNote[] {
+  if (!Array.isArray(raw)) return [];
+  const out: XhsLatestNote[] = [];
+  for (const v of raw.slice(0, XHS.latestShown * 4)) {
+    if (!v || typeof v !== 'object') continue;
+    const r = v as Record<string, unknown>;
+    if (!isPlausibleTime(r.time, now)) continue;
+    const note: XhsLatestNote = { title: cleanText(r.title, XHS.titleMaxChars), time: r.time };
+    if (isXhsId(r.id)) {
+      note.id = r.id;
+      const canon = typeof r.url === 'string' ? canonicalXhsUrl(r.url) : undefined;
+      if (canon?.link.kind === 'note' && canon.link.noteId === r.id && (!canon.link.userId || canon.link.userId === userId)) note.url = canon.url;
+    }
+    out.push(note);
+  }
+  return newestFirst(out);
+}
+
+/** 从新到旧；同一篇（同一个 ID，没有 ID 的按标题 + 时间）只留第一次出现的；最多 n 条 */
+function newestFirst(notes: XhsLatestNote[], n: number = XHS.latestShown): XhsLatestNote[] {
+  const seen = new Set<string>();
+  return notes
+    .map((note, i) => ({ note, i }))
+    .sort((a, b) => b.note.time - a.note.time || a.i - b.i)
+    .map((x) => x.note)
+    .filter((note) => {
+      const k = note.id ?? `${note.time}\u0000${note.title}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    })
+    .slice(0, n);
+}
+
+/**
+ * 博主主页上 TA 最新的几条笔记（DECISIONS §97）：页面数据里作者是这位博主的、带发布时间的笔记（"收藏""赞过"页签里别人的笔记、
+ * 认不出作者的都不算）；置顶的旧笔记按时间排，自然落在后面。
+ * 链接：卡片上带 xsec_token 的那条链接（cardUrls，笔记 ID → 链接）> 用页面数据里的 xsec_token 拼出的主页笔记链接 > 没有。
+ * prefix：当前页面的站点前缀（www.xiaohongshu.com 或 www.rednote.com）。
+ */
+export function latestNotesFrom(entries: readonly XhsTimeEntry[], userId: string, prefix: string, cardUrls: ReadonlyMap<string, string>): XhsLatestNote[] {
+  const notes: XhsLatestNote[] = [];
+  for (const e of entries) {
+    if (e.userId !== userId) continue;
+    const note: XhsLatestNote = { title: e.title?.replace(/\s+/g, ' ').trim() ?? '', time: e.time };
+    if (e.id) {
+      note.id = e.id;
+      const card = cardUrls.get(e.id);
+      const url = card ?? (e.xsecToken ? `${prefix}user/profile/${userId}/${e.id}?${new URLSearchParams({ xsec_token: e.xsecToken, xsec_source: 'pc_user' })}` : undefined);
+      const canon = url ? canonicalXhsUrl(url) : undefined;
+      if (canon?.link.kind === 'note' && canon.link.noteId === e.id) note.url = canon.url;
+    }
+    notes.push(note);
+  }
+  return newestFirst(notes);
+}
+
+function sanitizeLatest(raw: unknown, userId: string, now: number): XhsLatest | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.at !== 'number' || !Number.isFinite(r.at)) return undefined;
+  const notes = sanitizeLatestNotes(r.notes, userId, now);
+  return notes.length ? { at: r.at, notes } : undefined;
+}
+
 function sanitizeSavedNote(raw: unknown, now: number): XhsSavedNote | undefined {
   const base = sanitizeNoteInput(raw, now);
   const r = raw as Record<string, unknown> | undefined;
@@ -272,11 +374,12 @@ function sanitizeSavedNote(raw: unknown, now: number): XhsSavedNote | undefined 
   return { ...base, savedAt: r.savedAt, tags: mergeTags([], tagList(r.tags)).slice(0, XHS.maxTagsPerItem) };
 }
 
-function sanitizeSavedUser(raw: unknown): XhsSavedUser | undefined {
+function sanitizeSavedUser(raw: unknown, now: number): XhsSavedUser | undefined {
   const base = sanitizeUserInput(raw);
   const r = raw as Record<string, unknown> | undefined;
   if (!base || !r || typeof r.savedAt !== 'number' || !Number.isFinite(r.savedAt)) return undefined;
-  return { ...base, savedAt: r.savedAt, tags: mergeTags([], tagList(r.tags)).slice(0, XHS.maxTagsPerItem) };
+  const latest = sanitizeLatest(r.latest, base.id, now);
+  return { ...base, savedAt: r.savedAt, tags: mergeTags([], tagList(r.tags)).slice(0, XHS.maxTagsPerItem), ...(latest ? { latest } : {}) };
 }
 
 /**
@@ -300,6 +403,11 @@ export function parseXhsOp(raw: unknown, now: number, fromPage: boolean): XhsOp 
       return isKind(r.kind) && isXhsId(r.id) ? { op: 'remove', kind: r.kind, id: r.id } : undefined;
     case 'tags':
       return isKind(r.kind) && isXhsId(r.id) ? { op: 'tags', kind: r.kind, id: r.id, add: tagList(r.add), remove: tagList(r.remove) } : undefined;
+    case 'latest': {
+      if (!isXhsId(r.userId)) return undefined;
+      const notes = sanitizeLatestNotes(r.notes, r.userId, now);
+      return notes.length ? { op: 'latest', userId: r.userId, notes } : undefined;
+    }
     case 'renameTag': {
       const from = normalizeTag(r.from);
       const to = normalizeTag(r.to);
@@ -315,7 +423,7 @@ export function parseXhsOp(raw: unknown, now: number, fromPage: boolean): XhsOp 
         return item && { op: 'restore', kind: 'note', item };
       }
       if (r.kind === 'user') {
-        const item = sanitizeSavedUser(r.item);
+        const item = sanitizeSavedUser(r.item, now);
         return item && { op: 'restore', kind: 'user', item };
       }
       return undefined;
@@ -368,6 +476,12 @@ export function applyXhsOp(state: XhsState, op: XhsOp, now: number): { state: Xh
         ? { state: { ...state, notes: { ...state.notes, [op.id]: r.item as XhsSavedNote } } }
         : { state: { ...state, users: { ...state.users, [op.id]: r.item as XhsSavedUser } } };
     }
+    case 'latest': {
+      const user = state.users[op.userId];
+      // 主页上读到的最新笔记只给收藏了的博主记；记下的整份换成这次读到的（主页上的才是准的）
+      if (!user) return { state, error: '这位博主不在收藏里：先收藏，再打开 TA 的主页' };
+      return { state: { ...state, users: { ...state.users, [op.userId]: { ...user, latest: { at: now, notes: op.notes } } } } };
+    }
     case 'renameTag':
     case 'deleteTag': {
       const from = op.op === 'renameTag' ? op.from : op.tag;
@@ -391,7 +505,7 @@ export function sanitizeXhsState(raw: unknown, now: number): XhsState {
     if (n) notes[n.id] = n;
   }
   for (const v of Object.values(r.users && typeof r.users === 'object' ? r.users : {})) {
-    const u = sanitizeSavedUser(v);
+    const u = sanitizeSavedUser(v, now);
     if (u) users[u.id] = u;
   }
   return { notes, users };
@@ -445,4 +559,12 @@ export interface XhsTabState {
   unknown: number;
   /** 页面内助手：读到了页面数据 / 页面数据里没有发布时间 / 助手没有应答 */
   pageData: 'ok' | 'none' | 'unavailable';
+  /** 博主主页（"记下最新笔记"开着时）：这位博主的最新笔记记下了没有（DECISIONS §97）；别的页面没有 */
+  latest?: XhsLatestStatus;
 }
+
+/**
+ * 博主主页上"最新笔记"的情况：没收藏这位博主；还在读页面数据；记下了几条；页面数据里没有 TA 自己的（带发布时间的）笔记；
+ * 交给后台时出错了
+ */
+export type XhsLatestStatus = { kind: 'unsaved' } | { kind: 'reading' } | { kind: 'recorded'; count: number } | { kind: 'none' } | { kind: 'error'; message: string };

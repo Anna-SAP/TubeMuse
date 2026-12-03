@@ -8,10 +8,12 @@ import {
   filterXhs,
   formatXhsTime,
   indexTimes,
+  latestNotesFrom,
   normalizeTag,
   parseXhsOp,
   parseXhsPath,
   parseXhsUrl,
+  sanitizeLatestNotes,
   sanitizeTimeEntries,
   sanitizeXhsState,
   splitTags,
@@ -21,6 +23,7 @@ import {
   xhsPageKind,
   type XhsOp,
   type XhsState,
+  type XhsTimeEntry,
 } from '../../src/core/xhs';
 import { applyXhs, applyXhsFromPage } from '../../src/services/xhs-service';
 import { stores } from '../../src/services/repo';
@@ -284,6 +287,113 @@ describe('小红书：收藏与标签操作', () => {
   });
 });
 
+describe('小红书：收藏的博主的最新笔记（DECISIONS §97）', () => {
+  const SITE = 'https://www.xiaohongshu.com/';
+  const OTHER = '5c8347c70000000012001dde';
+  /** 笔记 ID：前 8 位是创建时刻（与真实的一样），后面随便 */
+  const idAt = (iso: string, tail: string) => Math.floor(Date.parse(iso) / 1000).toString(16).padStart(8, '0') + tail;
+  const n = (iso: string, tail: string, title: string, extra: Partial<XhsTimeEntry> = {}): XhsTimeEntry => ({ id: idAt(iso, tail), time: Date.parse(iso), title, userId: UID, ...extra });
+  // 博主主页的页面数据：置顶的旧笔记在最前，后面从新到旧；"收藏"页签里是别人的笔记
+  const PINNED = n('2024-12-01T02:00:00Z', '000000001d000001', '置顶：我的书单', { xsecToken: 'ABpin=' });
+  const A = n('2026-11-02T10:00:00Z', '000000001d000002', '最新一篇', { xsecToken: 'ABa_-+/=' });
+  const B = n('2026-10-30T10:00:00Z', '000000001d000003', '  第二篇\n换行  ', { xsecToken: 'ABb=' });
+  const C = n('2026-10-20T10:00:00Z', '000000001d000004', '第三篇（页面数据里没有令牌）');
+  const D = n('2026-10-10T10:00:00Z', '000000001d000005', '第四篇', { xsecToken: 'ABd=' });
+  const E = n('2026-10-01T10:00:00Z', '000000001d000006', '第五篇', { xsecToken: 'ABe=' });
+  const F = n('2026-09-01T10:00:00Z', '000000001d000007', '第六篇：排不进前 5', { xsecToken: 'ABf=' });
+  const THEIRS = { ...n('2026-11-03T07:00:00Z', '000000001d000008', '别人的笔记（我收藏的）', { xsecToken: 'ABo=' }), userId: OTHER };
+  const ENTRIES = [PINNED, A, B, C, D, E, F, THEIRS];
+
+  it('页面内助手交回的作者 ID 与 xsec_token 也逐项校验', () => {
+    const entries = sanitizeTimeEntries(
+      [
+        { id: A.id, time: A.time, userId: UID, xsecToken: 'ABa_-+/=' },
+        { id: B.id, time: B.time, userId: 'not-an-id', xsecToken: 'has space' },
+        { id: C.id, time: C.time, xsecToken: 'x'.repeat(201) },
+      ],
+      NOW,
+    );
+    expect(entries).toEqual([{ id: A.id, time: A.time, userId: UID, xsecToken: 'ABa_-+/=' }, { id: B.id, time: B.time }, { id: C.id, time: C.time }]);
+  });
+
+  it('只算这位博主自己的笔记，从新到旧取前 5 条；置顶的旧笔记、别人的笔记不算', () => {
+    const notes = latestNotesFrom(ENTRIES, UID, SITE, new Map());
+    expect(notes.map((x) => x.id)).toEqual([A.id, B.id, C.id, D.id, E.id]);
+    expect(notes.length).toBe(XHS.latestShown);
+    expect(notes[1]!.title).toBe('第二篇 换行');
+    // 收藏页签里那篇更新，但不是 TA 的
+    expect(notes.some((x) => x.id === THEIRS.id)).toBe(false);
+    // 认不出作者的不算（宁可少列也不列错）
+    expect(latestNotesFrom([{ ...A, userId: undefined }], UID, SITE, new Map())).toEqual([]);
+  });
+
+  it('链接：卡片上带令牌的链接 > 页面数据里的令牌拼出的链接 > 没有（界面链到主页）；同一篇只列一次', () => {
+    const card = `${SITE}user/profile/${UID}/${A.id}?xsec_token=ABcard%3D&xsec_source=pc_user&channel_type=x`;
+    const notes = latestNotesFrom([...ENTRIES, { ...A, title: '详情里的同一篇' }], UID, SITE, new Map([[A.id!, card]]));
+    expect(notes[0]).toEqual({ id: A.id, title: '最新一篇', time: A.time, url: `${SITE}user/profile/${UID}/${A.id}?xsec_token=ABcard%3D&xsec_source=pc_user` });
+    expect(notes[1]!.url).toBe(`${SITE}user/profile/${UID}/${B.id}?xsec_token=ABb%3D&xsec_source=pc_user`);
+    expect(notes[2]).toEqual({ id: C.id, title: C.title, time: C.time });
+    // 国际域名上读到的，链接也在国际域名上
+    expect(latestNotesFrom([B], UID, 'https://www.rednote.com/', new Map())[0]!.url).toBe(`https://www.rednote.com/user/profile/${UID}/${B.id}?xsec_token=ABb%3D&xsec_source=pc_user`);
+    // 没登录时页面数据里没有笔记 ID：只有标题和时间
+    expect(latestNotesFrom([{ time: B.time, title: '没有 ID', userId: UID }], UID, SITE, new Map())).toEqual([{ title: '没有 ID', time: B.time }]);
+  });
+
+  it('页面脚本发来的最新笔记当不可信输入校验', () => {
+    const good = latestNotesFrom(ENTRIES, UID, SITE, new Map());
+    expect(op({ op: 'latest', userId: UID, notes: good })).toEqual({ op: 'latest', userId: UID, notes: good });
+    expect(parseXhsOp({ op: 'latest', userId: 'x', notes: good }, NOW, true)).toBeUndefined();
+    expect(parseXhsOp({ op: 'latest', userId: UID, notes: [] }, NOW, true)).toBeUndefined();
+    expect(parseXhsOp({ op: 'latest', userId: UID, notes: 'x' }, NOW, true)).toBeUndefined();
+    const notes = sanitizeLatestNotes(
+      [
+        ...[F, E, D, C, B, A].map((x) => ({ id: x.id, title: x.title, time: x.time })), // 乱序、多于 5 条
+        { id: A.id, title: '链接不是这篇', time: A.time + 1, url: `${SITE}explore/${B.id}?xsec_token=AB` },
+        { id: B.id, title: '链接是别人主页下的', time: B.time + 1, url: `${SITE}user/profile/${OTHER}/${B.id}?xsec_token=AB` },
+        { id: C.id, title: '链接不是小红书的', time: C.time + 1, url: `https://evil.example/explore/${C.id}` },
+        { id: 'bad', title: `控制\u0000字符${'长'.repeat(300)}`, time: NOW + 1 },
+        { title: '时间不对', time: NOW + 30 * 24 * 3_600_000 },
+        null,
+      ],
+      UID,
+      NOW,
+    );
+    expect(notes.length).toBe(XHS.latestShown);
+    expect(notes[0]!).toEqual({ title: notes[0]!.title, time: NOW + 1 });
+    expect(notes[0]!.title.startsWith('控制 字符')).toBe(true);
+    expect(notes[0]!.title.length).toBe(XHS.titleMaxChars);
+    expect(notes.slice(1).every((x) => !x.url)).toBe(true);
+    expect(notes.map((x) => x.title)).not.toContain('时间不对');
+  });
+
+  it('只给收藏了的博主记；整份换成这次读到的，记下的时刻用后台的时间；再收藏、改标签、撤销移出都不丢', () => {
+    const notes = latestNotesFrom(ENTRIES, UID, SITE, new Map());
+    const latest = op({ op: 'latest', userId: UID, notes });
+    const r0 = applyXhsOp(emptyXhsState(), latest, NOW);
+    expect(r0.error).toContain('不在收藏里');
+    expect(r0.state).toEqual(emptyXhsState());
+
+    let s = run(emptyXhsState(), saveUser(['AI']));
+    s = applyXhsOp(s, latest, NOW + 5).state;
+    expect(s.users[UID]!.latest).toEqual({ at: NOW + 5, notes });
+    s = applyXhsOp(s, op({ op: 'latest', userId: UID, notes: notes.slice(0, 2) }), NOW + 9).state;
+    expect(s.users[UID]!.latest).toEqual({ at: NOW + 9, notes: notes.slice(0, 2) });
+
+    s = run(s, saveUser(), { op: 'tags', kind: 'user', id: UID, add: ['书单'], remove: [] });
+    expect(s.users[UID]!.latest?.notes.length).toBe(2);
+    const item = s.users[UID]!;
+    const gone = run(s, { op: 'remove', kind: 'user', id: UID });
+    expect(gone.users[UID]).toBeUndefined();
+    expect(run(gone, { op: 'restore', kind: 'user', item }).users[UID]).toEqual(item);
+    // 存储里读出来照常；坏的最新笔记丢掉，博主照留
+    expect(sanitizeXhsState(s, NOW)).toEqual(s);
+    const bad = sanitizeXhsState({ users: { [UID]: { ...item, latest: { at: 'x', notes } } } }, NOW);
+    const { latest: _dropped, ...withoutLatest } = item;
+    expect(bad.users[UID]).toEqual(withoutLatest);
+    expect(sanitizeXhsState({ users: { [UID]: { ...item, latest: { at: NOW, notes: [{ title: 'x', time: -1 }] } } } }, NOW).users[UID]!.latest).toBeUndefined();
+  });
+});
+
 describe('小红书：写入服务', () => {
   const ctx = (): AppContext => ({ kv: memoryKV(), locker: memoryLocker(), now: () => NOW }) as unknown as AppContext;
 
@@ -301,6 +411,17 @@ describe('小红书：写入服务', () => {
     await applyXhs(c, op(saveNote(SAME.id)));
     await Promise.all(['a', 'b', 'c', 'd'].map((t) => applyXhsFromPage(c, { op: 'tags', kind: 'note', id: SAME.id, add: [t], remove: [] })));
     expect((await stores.xhs.read(c.kv)).notes[SAME.id]!.tags.sort()).toEqual(['a', 'b', 'c', 'd']);
+  });
+
+  it('收藏的博主的主页上读到的最新笔记经后台写入；没收藏时不写并说明', async () => {
+    const c = ctx();
+    const notes = [{ id: SAME.id, title: '最新一篇', time: SAME.time, url: `https://www.xiaohongshu.com/user/profile/${UID}/${SAME.id}?xsec_token=AB%3D&xsec_source=pc_user` }];
+    const r = await applyXhsFromPage(c, { op: 'latest', userId: UID, notes });
+    expect(r.ok).toBe(false);
+    expect((await stores.xhs.read(c.kv)).users[UID]).toBeUndefined();
+    await applyXhsFromPage(c, saveUser());
+    expect(await applyXhsFromPage(c, { op: 'latest', userId: UID, notes })).toEqual({ ok: true });
+    expect((await stores.xhs.read(c.kv)).users[UID]!.latest).toEqual({ at: NOW, notes });
   });
 
   it('收藏随导出、随清空（与其他本地数据同一个存储）', async () => {
