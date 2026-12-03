@@ -12,7 +12,7 @@ import { YOUKU_EP1, YOUKU_EP4, YOUKU_SHOW } from '../youku-pages.mjs';
 import { QQ_AD_SECONDS, QQ_COVER, QQ_EP16, QQ_EP2, QQ_PREVIEW_SECONDS } from '../qq-pages.mjs';
 import { SHORT_A, SHORT_B, SHORTS_STALE_WATCH_SECONDS } from '../shorts-pages.mjs';
 import { X_FEED_POST, X_GIF_POST, X_POST, X_TEXT_POST } from '../x-pages.mjs';
-import { XHS_N1, XHS_N2, XHS_N3, XHS_N4, XHS_UID, XHS_V1 } from '../xhs-pages.mjs';
+import { XHS_L1, XHS_L2, XHS_L3, XHS_LATEST, XHS_N1, XHS_N2, XHS_N3, XHS_N4, XHS_PINNED, XHS_THEIRS, XHS_UID, XHS_V1 } from '../xhs-pages.mjs';
 
 /** @param {import('../harness.mjs').Harness} t */
 export async function clips(t) {
@@ -27,8 +27,12 @@ export async function clips(t) {
   check(((await options.locator('#clips').textContent()) ?? '').includes('14. 片段录制') && (await options.getByTestId('clips-enabled').isChecked()), '设置页有"片段录制"一节（多语字幕之后顺延为 14），默认启用');
   const xhsSection = (await options.locator('#xhs').textContent()) ?? '';
   check(
-    xhsSection.includes('15. 小红书') && (await options.getByTestId('xhs-enabled').isChecked()) && (await options.getByTestId('xhs-show-time').isChecked()) && (await options.getByTestId('xhs-show-save').isChecked()),
-    '设置页有"小红书"一节（片段录制之后为 15），默认启用、显示时间与收藏按钮',
+    xhsSection.includes('15. 小红书') &&
+      (await options.getByTestId('xhs-enabled').isChecked()) &&
+      (await options.getByTestId('xhs-show-time').isChecked()) &&
+      (await options.getByTestId('xhs-show-save').isChecked()) &&
+      (await options.getByTestId('xhs-record-latest').isChecked()),
+    '设置页有"小红书"一节（片段录制之后为 15），默认启用、显示时间与收藏按钮、记下收藏的博主的最新笔记',
   );
   check(((await options.locator('#data').textContent()) ?? '').includes('17. 数据'), '"数据"一节顺延为 17');
   check(((await options.locator('#email').textContent()) ?? '').includes('16. eMails') && (await options.getByTestId('email-enabled').isChecked()), '设置页有"eMails"一节（小红书之后为 16），默认启用');
@@ -517,6 +521,7 @@ export async function clips(t) {
   await panel.getByTestId('xhs-tab-status').filter({ hasText: '找到 3 张笔记卡片' }).waitFor({ timeout: 5000 });
   const xhsStatus = (await panel.getByTestId('xhs-tab-status').textContent()) ?? '';
   check(xhsStatus.includes('博主主页') && xhsStatus.includes('2 张显示页面数据里的发布时间') && xhsStatus.includes('1 张由笔记 ID 推算'), `侧边栏说明当前页的情况：${xhsStatus}`);
+  check(((await panel.getByTestId('xhs-latest-status').textContent()) ?? '').includes('收藏这位博主后'), '还没收藏这位博主：说明收藏后会记下 TA 最新 5 条笔记');
   await xhs.screenshot({ path: join(shots, '25-xhs-profile.png') });
 
   console.log('\n[小红书：卡片上点"收藏" → 弹窗加标签 → 存在本机；不打开笔记、不点小红书自己的元素]');
@@ -558,6 +563,32 @@ export async function clips(t) {
   await xhs.locator('[data-tubemuse="xhs-save-inline"][data-for="profile"] button').filter({ hasText: '已收藏博主' }).waitFor({ timeout: 5000 });
   const st2 = await xhsStored();
   check(st2.users[XHS_UID]?.name === '李诞小卖部' && st2.users[XHS_UID]?.url === `${MOCK}/xhs/user/profile/${XHS_UID}?xsec_source=pc_note`, '弹窗里一键收藏这位博主；博主主页名字旁的按钮随之变成"已收藏博主"');
+
+  // 收藏的博主的最新笔记（DECISIONS §97）：就在 TA 的主页上，收藏之后立即从页面数据里记下，不发请求
+  const xhsLatest = async () => {
+    for (let i = 0; i < 50; i++) {
+      const l = (await xhsStored()).users[XHS_UID]?.latest;
+      if (l) return l;
+      await panel.waitForTimeout(100);
+    }
+    return undefined;
+  };
+  const latest = await xhsLatest();
+  const profileNote = (/** @type {string} */ id, /** @type {string} */ token) => `${MOCK}/xhs/user/profile/${XHS_UID}/${id}?xsec_token=${encodeURIComponent(token)}&xsec_source=pc_user`;
+  check(
+    !!latest &&
+      JSON.stringify(latest.notes.map((/** @type {any} */ n) => n.title)) === JSON.stringify(XHS_LATEST.map((n) => n.title)) &&
+      JSON.stringify(latest.notes.map((/** @type {any} */ n) => n.time)) === JSON.stringify(XHS_LATEST.map((n) => n.time)),
+    `收藏这位博主后记下 TA 最新 5 条笔记，从新到旧（置顶的旧笔记、"收藏"页签里别人的笔记不算）：${latest?.notes.map((/** @type {any} */ n) => n.title).join(' / ')}`,
+  );
+  const [l1, l2, l3, ln2, ln1] = latest?.notes ?? [];
+  check(
+    l1?.url === profileNote(XHS_L1.id, XHS_L1.token) && l2?.url === profileNote(XHS_L2.id, XHS_L2.token) && ln1?.url === profileNote(XHS_N1.id, XHS_N1.token) && !l3?.url && !ln2?.url && !ln2?.id,
+    '链接：卡片上的链接优先（N1 用卡片上的令牌，不用页面数据里的），没有卡片的用页面数据里的令牌拼主页笔记链接；没有令牌、没有 ID 的不存链接',
+  );
+  check(!JSON.stringify(latest).includes(XHS_PINNED.title) && !JSON.stringify(latest).includes(XHS_THEIRS.title), '置顶的旧笔记、别人的笔记都不在里面');
+  await panel.getByTestId('xhs-latest-status').filter({ hasText: '已记下 TA 最新 5 条笔记' }).waitFor({ timeout: 5000 });
+  check(true, '侧边栏顶部说明：已记下 TA 最新 5 条笔记');
   await xhsPop.getByRole('button', { name: '去掉标签 AI' }).click();
   await xhsCard(0).locator('[data-tubemuse="xhs-save"] button').filter({ hasText: '已收藏 · 1' }).waitFor({ timeout: 5000 });
   check(JSON.stringify((await xhsStored()).notes[XHS_N1.id].tags) === JSON.stringify(['书单']), '在弹窗里去掉一个标签');
@@ -639,10 +670,34 @@ export async function clips(t) {
   check((await xhs.evaluate(() => /** @type {any} */ (window).__nativeClicks)) === 0, '弹窗里同时有笔记和作者；没有点到"关注"');
   await xhs.keyboard.press('Escape');
 
-  console.log('\n[小红书：侧边栏 → 筛选、改名标签、移出与撤销]');
+  console.log('\n[小红书：侧边栏 → 博主卡片下的最新笔记；筛选、改名标签、移出与撤销]');
   await panel.bringToFront();
   await panel.getByTestId('xhs-list').waitFor({ timeout: 5000 });
   check((await panel.getByTestId('xhs-item').count()) === 3, '侧边栏列出收藏的 2 篇笔记与 1 位博主');
+  const blogger = panel.locator('[data-testid="xhs-item"][data-kind="user"]');
+  const latestRows = await blogger.getByTestId('xhs-latest-note').evaluateAll((lis) =>
+    lis.map((li) => {
+      const t = /** @type {HTMLTimeElement} */ (li.querySelector('time'));
+      const a = /** @type {HTMLAnchorElement} */ (li.querySelector('a'));
+      return { date: t.textContent, iso: t.dateTime, hint: t.title, title: a.textContent, href: a.href, target: a.target };
+    }),
+  );
+  check(
+    latestRows.length === 5 &&
+      latestRows.every((r, i) => r.iso === new Date(XHS_LATEST[i].time).toISOString() && /^\d{4}-\d{2}-\d{2}$/.test(r.date ?? '') && r.title === XHS_LATEST[i].title && r.hint.startsWith('发布于 ') && r.target === '_blank'),
+    `博主卡片下列出 TA 最新 5 条笔记，每行是发布日期 + 标题，从新到旧：${latestRows.map((r) => `${r.date} ${r.title}`).join(' / ')}`,
+  );
+  check(
+    latestRows[0]?.href === profileNote(XHS_L1.id, XHS_L1.token) && latestRows[2]?.href === `${MOCK}/xhs/user/profile/${XHS_UID}?xsec_source=pc_note` && latestRows[4]?.href === profileNote(XHS_N1.id, XHS_N1.token),
+    '点标题在新标签页打开那篇笔记；没有链接的那几篇打开博主主页',
+  );
+  check(((await blogger.getByTestId('xhs-latest-at').textContent()) ?? '').includes('更新') && (await blogger.getByTestId('xhs-remove').count()) === 1 && (await blogger.locator('.xhs-tags input').count()) === 1, '卡片上写着最新笔记什么时候更新的；标签、移出收藏照旧');
+  await setXhs({ recordLatest: false });
+  await blogger.getByTestId('xhs-latest').waitFor({ state: 'detached', timeout: 5000 });
+  check((await panel.getByTestId('xhs-latest-note').count()) === 0, '设置里关掉"记下最新笔记"：博主卡片下不再显示');
+  await setXhs({ recordLatest: true });
+  await blogger.getByTestId('xhs-latest').waitFor({ timeout: 5000 });
+  check(true, '重新打开后照旧显示（记下的没有丢）');
   check(((await panel.getByTestId('xhs-item').filter({ hasText: XHS_N1.title }).getByTestId('xhs-item-time').textContent()) ?? '').startsWith('发布 '), '笔记显示发布时间');
   await panel.getByTestId('xhs-tag-filter').getByRole('button', { name: /#书单/ }).click();
   check((await panel.getByTestId('xhs-item').count()) === 2, '按标签 #书单 筛选');

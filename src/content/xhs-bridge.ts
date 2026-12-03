@@ -1,7 +1,8 @@
 // 小红书的页面内助手（2026-11-03 新增，见 DECISIONS §40）。
 // 运行在小红书页面自己的环境里（manifest 的 world: MAIN）：笔记的发布时间只在页面数据（window.__INITIAL_STATE__，
 // 个人主页的笔记列表、笔记详情）里，普通内容脚本（隔离环境）看不到。
-// 它只应答一种请求：把页面数据里每条笔记的 ID、在列表里的位置、标题、发布时间交给本扩展的小红书脚本。
+// 它只应答一种请求：把页面数据里每条笔记的 ID、在列表里的位置、标题、发布时间交给本扩展的小红书脚本；
+// 另带作者的用户 ID 和打开笔记要用的 xsec_token（收藏的博主的最新笔记要分清是不是 TA 自己的、要能点开，DECISIONS §97）。
 // 不发网络请求、不碰页面元素、不读写 Cookie / 本地存储、不用任何扩展接口（构建时检查）。
 
 import { XHS_BRIDGE_LIMITS, XHS_BRIDGE_OP, XHS_BRIDGE_TAG } from '../core/xhs-protocol';
@@ -21,12 +22,20 @@ interface Entry {
   index?: number;
   title?: string;
   time: number;
+  userId?: string;
+  xsecToken?: string;
+}
+
+/** 笔记的作者 ID：{ user: { userId } } */
+function authorId(x: Obj): string | undefined {
+  const user = unwrap(x.user);
+  return isObj(user) ? str(user.userId) : undefined;
 }
 
 /**
  * 在页面数据里找带发布时间的笔记，认两种形状：
- * - 列表项 { id, index, noteCard: { noteId, displayTitle, time } }（个人主页）
- * - 笔记本身 { noteId, title, time }（笔记详情）
+ * - 列表项 { id, index, xsecToken?, noteCard: { noteId, displayTitle, time, user: { userId }, xsecToken? } }（个人主页）
+ * - 笔记本身 { noteId, title, time, user: { userId }, xsecToken? }（笔记详情）
  */
 function collect(): Entry[] {
   const out: Entry[] = [];
@@ -43,9 +52,16 @@ function collect(): Entry[] {
     }
     const card = unwrap(x.noteCard);
     if (isObj(card) && typeof card.time === 'number') {
-      out.push({ id: str(card.noteId) ?? str(x.id), index: typeof x.index === 'number' ? x.index : undefined, title: str(card.displayTitle) ?? str(card.title), time: card.time });
+      out.push({
+        id: str(card.noteId) ?? str(x.id),
+        index: typeof x.index === 'number' ? x.index : undefined,
+        title: str(card.displayTitle) ?? str(card.title),
+        time: card.time,
+        userId: authorId(card),
+        xsecToken: str(card.xsecToken) ?? str(x.xsecToken),
+      });
     } else if (typeof x.time === 'number' && typeof x.noteId === 'string') {
-      out.push({ id: str(x.noteId), title: str(x.title) ?? str(x.displayTitle), time: x.time });
+      out.push({ id: str(x.noteId), title: str(x.title) ?? str(x.displayTitle), time: x.time, userId: authorId(x), xsecToken: str(x.xsecToken) });
     }
     for (const k of Object.keys(x)) {
       // 不进 DOM 节点与函数；Vue 内部的依赖表也不走；已经读过的 noteCard 不再进去（免得同一条记两次）

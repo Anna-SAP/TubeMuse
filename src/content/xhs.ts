@@ -3,6 +3,8 @@
 //    小红书的瀑布流按预先算好的高度摆放卡片（2026-11-03 实测），卡片变高就会压住下面那张。
 // 2. 收藏与标签：卡片封面左下角（悬停时出现，收藏后常驻）、博主主页名字旁、笔记详情"关注"旁各一个按钮，
 //    点开后收藏笔记 / 博主、加减标签。写入经扩展后台校验；收藏只存在本机。
+// 3. 收藏的博主的最新笔记（2026-12-03，见 DECISIONS §97）：打开收藏了的博主的主页时，把页面数据里 TA 最新的几条笔记
+//    （标题、发布时间、链接）交给后台记下，侧边栏的博主卡片下列出来。只用页面里已有的数据，不为此发请求。
 // 红线：不发任何网络请求、不读写 Cookie、不点击小红书自己的任何按钮（不会替你收藏、点赞、关注），
 // 写页面只用 createElement + textContent（构建时检查）。发布时间来自页面数据（经页面内助手 xhs-bridge）或笔记 ID。
 
@@ -14,6 +16,7 @@ import {
   emptyXhsState,
   formatXhsTime,
   indexTimes,
+  latestNotesFrom,
   parseXhsUrl,
   sanitizeTimeEntries,
   sanitizeXhsState,
@@ -23,9 +26,11 @@ import {
   xhsPath,
   type XhsCardInfo,
   type XhsKind,
+  type XhsLatestStatus,
   type XhsPageTimes,
   type XhsState,
   type XhsTabState,
+  type XhsTimeEntry,
   type XhsTimeSource,
 } from '../core/xhs';
 
@@ -39,6 +44,9 @@ const UNKNOWN_HINT = '读不到这篇笔记的发布时间（未登录时卡片�
 let settings: XhsSettings = { ...DEFAULT_SETTINGS.xhs };
 let saved: XhsState = emptyXhsState();
 let times: XhsPageTimes = indexTimes([]);
+/** 上次从页面数据里读到的条目，以及是在哪个网址上读的（站内跳转后、重读之前，它们还是上一页的） */
+let entries: XhsTimeEntry[] = [];
+let entriesHref = '';
 let pageData: XhsTabState['pageData'] = 'none';
 let timesAt = 0;
 let askedKeys = new Set<string>();
@@ -86,13 +94,15 @@ async function refreshTimes(keys: string[]): Promise<void> {
   refreshing = true;
   timesAt = Date.now();
   for (const k of keys) askedKeys.add(k);
+  const href = location.href;
   try {
     const data = (await askBridge()) as { hasState?: unknown; entries?: unknown } | undefined;
     if (!data) {
       pageData = 'unavailable';
       return;
     }
-    const entries = sanitizeTimeEntries(data.entries, Date.now());
+    entries = sanitizeTimeEntries(data.entries, Date.now());
+    entriesHref = href;
     times = indexTimes(entries);
     pageData = entries.length ? 'ok' : 'none';
   } finally {
@@ -328,20 +338,24 @@ function scan(): void {
     lastHref = location.href;
     askedKeys = new Set();
     timesAt = 0;
+    latestSent = undefined;
   }
   if (!settings.enabled) {
     removeAll();
-    return report({ cards: 0, exact: 0, approx: 0, unknown: 0 });
+    return report({ cards: 0, exact: 0, approx: 0, unknown: 0 }, undefined);
   }
   ensureGlobalStyle();
   const now = Date.now();
   const counts = { cards: 0, exact: 0, approx: 0, unknown: 0 };
   const missing: string[] = [];
+  /** 卡片上带 xsec_token 的笔记链接（最新笔记的链接优先用它：和你在页面上点的是同一个） */
+  const cardUrls = new Map<string, string>();
   for (const card of document.querySelectorAll<HTMLElement>('section.note-item')) {
     const footer = card.querySelector('.footer');
     const row = footer?.querySelector('.author-wrapper');
     if (!footer || !row) continue;
     const { info, note } = readCard(card);
+    if (note.id && note.url?.includes('xsec_token=')) cardUrls.set(note.id, note.url);
     const t = cardTime(info, times, now);
     if (t) note.time = t;
     counts.cards++;
@@ -355,12 +369,15 @@ function scan(): void {
     else footer.querySelector(`:scope > [${ATTR}="xhs-save"]`)?.remove();
   }
   scanProfile();
+  const latest = scanLatest(cardUrls);
+  // 收藏了的博主的主页，页面数据还是上一页读的：要重读（卡片都已有时间时不会因为卡片去读）
+  if (latest?.kind === 'reading') missing.push(location.href);
   const detailMissing = scanDetail(now);
   if (detailMissing) missing.push(detailMissing);
   // 有还没在页面数据里找过的卡片：重读页面数据（虚拟列表滚动、加载下一页、打开笔记详情时）
   if (missing.length && now - timesAt >= XHS.timesRefreshMs) void refreshTimes(missing);
   else if (missing.length) schedule();
-  report(counts);
+  report(counts, latest);
 }
 
 /** 博主主页：名字旁一个"收藏博主" */
@@ -379,6 +396,47 @@ function scanProfile(): void {
   b.target = { user: { id: link.userId, name: text(nameEl), url: location.href } };
   paintButton(b);
   if (pop?.anchor === b.host) pop.target = b.target;
+}
+
+// ── 收藏的博主的最新笔记（DECISIONS §97） ──
+
+/** 上次交给后台的：哪个网址、哪位博主、哪几条；结果（出错时的原因）。同一次打开主页、内容没变就不再交 */
+type LatestSent = { key: string; error?: string };
+let latestSent: LatestSent | undefined;
+
+/**
+ * 博主主页：这位博主收藏了的话，把页面数据里 TA 最新的几条笔记交给后台记下（每次打开主页记一次，读到的变了再记）。
+ * 没收藏、没开这一项、不是博主主页时什么都不做。
+ */
+function scanLatest(cardUrls: ReadonlyMap<string, string>): XhsLatestStatus | undefined {
+  const link = parseXhsUrl(location.href);
+  if (link?.kind !== 'user' || !settings.recordLatest) return undefined;
+  if (!saved.users[link.userId]) return { kind: 'unsaved' };
+  if (pageData === 'unavailable') return { kind: 'none' };
+  if (entriesHref !== location.href) return { kind: 'reading' };
+  const prefix = xhsPath(location.href)?.prefix;
+  const notes = prefix ? latestNotesFrom(entries, link.userId, prefix, cardUrls) : [];
+  if (!notes.length) return { kind: 'none' };
+  const key = JSON.stringify([location.href, link.userId, notes]);
+  if (latestSent?.key !== key) {
+    const sent: LatestSent = { key };
+    latestSent = sent;
+    void sendLatest(link.userId, notes).then((error) => {
+      if (latestSent !== sent || !error) return;
+      sent.error = error;
+      schedule();
+    });
+  }
+  return latestSent.error ? { kind: 'error', message: latestSent.error } : { kind: 'recorded', count: notes.length };
+}
+
+async function sendLatest(userId: string, notes: unknown[]): Promise<string | undefined> {
+  try {
+    const r = (await chrome.runtime.sendMessage({ type: XHS_MSG.op, op: { op: 'latest', userId, notes } })) as { ok?: boolean; error?: string } | undefined;
+    return r?.ok ? undefined : (r?.error ?? '后台没有应答，最新笔记没有记下：刷新这个页面再试');
+  } catch {
+    return 'TubeMuse 刚更新或重新加载过，最新笔记没有记下：刷新这个页面再试';
+  }
 }
 
 const shown = (e: Element): boolean => e.getClientRects().length > 0;
@@ -442,14 +500,16 @@ function scanDetail(now: number): string | undefined {
 
 // ── 状态报给侧边栏 ──
 
-function status(counts: Pick<XhsTabState, 'cards' | 'exact' | 'approx' | 'unknown'>): XhsTabState {
-  return { page: xhsPageKind(location.href), enabled: settings.enabled, ...counts, pageData };
+function status(counts: Pick<XhsTabState, 'cards' | 'exact' | 'approx' | 'unknown'>, latest: XhsLatestStatus | undefined): XhsTabState {
+  return { page: xhsPageKind(location.href), enabled: settings.enabled, ...counts, pageData, ...(latest ? { latest } : {}) };
 }
 
 let lastCounts = { cards: 0, exact: 0, approx: 0, unknown: 0 };
-function report(counts: typeof lastCounts): void {
+let lastLatest: XhsLatestStatus | undefined;
+function report(counts: typeof lastCounts, latest: XhsLatestStatus | undefined): void {
   lastCounts = counts;
-  const s = status(counts);
+  lastLatest = latest;
+  const s = status(counts, latest);
   const json = JSON.stringify(s);
   if (json === lastStatus) return;
   lastStatus = json;
@@ -724,7 +784,7 @@ function teardown(): void {
 
 chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse: (s: XhsTabState) => void) => {
   if ((msg as { type?: string } | undefined)?.type !== XHS_MSG.getState) return false;
-  sendResponse(status(lastCounts));
+  sendResponse(status(lastCounts, lastLatest));
   return false;
 });
 

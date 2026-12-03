@@ -211,6 +211,11 @@ export const DEFAULT_SETTINGS = {
     showTime: true,
     /** 笔记卡片封面、博主主页名字旁、笔记详情"关注"旁显示"收藏"按钮 */
     showSave: true,
+    /**
+     * 收藏的博主：打开 TA 的主页时，把页面数据里 TA 最新的几条笔记（标题、发布时间、链接）记在本机，列在侧边栏的博主卡片下
+     * （用户 2026-12-03 要求，见 DECISIONS §97）。不向小红书发请求；关掉后不再记录，侧边栏也不显示
+     */
+    recordLatest: true,
   },
   /**
    * B 站（用户 2026-11-25 要求，见 DECISIONS §92）：视频页右侧"接下来播放"列表里每条视频显示发布时间；把视频收进 TubeMuse 并打标签。
@@ -554,6 +559,8 @@ export const XHS = {
   scanDelayMs: 120,
   /** 有新卡片时最多多久重读一次页面数据（页面内助手每次最多读多少条见 core/xhs-protocol.ts） */
   timesRefreshMs: 800,
+  /** 收藏的博主卡片下列出 TA 最新的几条笔记（DECISIONS §97） */
+  latestShown: 5,
 } as const;
 
 /** B 站：推荐列表的发布时间与收藏 / 标签（见 DECISIONS §92） */
