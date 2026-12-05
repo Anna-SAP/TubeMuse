@@ -64,6 +64,12 @@ export const YOUKU_PAGES: readonly string[] = ['https://v.youku.com/', `${MOCK}/
 /** e2e：本机 mock 的 /qq/ 下是仿腾讯视频网页版的页面（播放页是 /qq/x/cover/<专辑ID>/<视频ID>.html 和 /qq/x/page/<视频ID>.html） */
 export const QQ_PAGES: readonly string[] = ['https://v.qq.com/', `${MOCK}/qq/`];
 
+/** e2e：本机 mock 的 /suno/ 下是仿 Suno 网页版的页面（底部播放条照 2026-12-05 实测的结构写；歌曲页是 /suno/song/<歌曲 ID>） */
+export const SUNO_PAGES: readonly string[] = ['https://suno.com/', `${MOCK}/suno/`];
+export const SUNO_SONG_BASE = `${MOCK}/suno/song/`;
+/** e2e：仿 Suno 页面的封面放在本机 mock 的 /sunoimg/ 下，测试不出网 */
+export const SUNO_IMAGE_ORIGINS: readonly string[] = ['https://cdn2.suno.ai', MOCK];
+
 /** e2e：故事不读的站，加上本机 mock 里仿这些站的路径（仿 YouTube 播放页是 /watch 与 /shorts/；仿新闻页在 /news/，不在这里） */
 export const STORY_SKIP_PAGES: readonly string[] = [
   'https://www.youtube.com/',
@@ -80,6 +86,7 @@ export const STORY_SKIP_PAGES: readonly string[] = [
   ...YOUKU_PAGES,
   ...QQ_PAGES,
   ...XYZ_PAGES,
+  ...SUNO_PAGES,
 ];
 
 /** e2e："打开 muse.ai"打开的是本机 mock 的一个空页面，测试不出网 */

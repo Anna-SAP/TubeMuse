@@ -127,6 +127,23 @@ export const YOUKU_PAGES: readonly string[] = ['https://v.youku.com/'];
 export const QQ_PAGES: readonly string[] = ['https://v.qq.com/'];
 
 /**
+ * Suno（2026-12-05 新增，见 DECISIONS §98）：「Suno」页的页面脚本注入的站点。脚本只读页面底部播放条上的这首歌（歌曲 ID、标题、
+ * 作者、封面地址）和 Suno 播放器 <audio> 的时长、播放 / 暂停，供侧边栏一键收藏。Suno 是单页应用，在站内换页不重新加载，
+ * 播放条一直在，所以注入范围是整个站，脚本自己只看播放条。
+ * 只用于内容脚本的 matches 与拼歌曲页的链接（「在 Suno 打开」在新标签页里打开 /song/<歌曲 ID>）：扩展不向这个站点发任何请求，
+ * 所以不在 ENDPOINTS（connect-src / host_permissions）里。
+ */
+export const SUNO_PAGES: readonly string[] = ['https://suno.com/'];
+/** Suno 的歌曲页：/song/<歌曲 ID> */
+export const SUNO_SONG_BASE = 'https://suno.com/song/';
+
+/**
+ * Suno 的封面图片 CDN（2026-12-05 新增，见 DECISIONS §98）：只进 CSP img-src，侧边栏用 <img> 显示收藏的歌的封面
+ * （同名的几个版本封面不一样，一眼分得开）。不进 connect-src / host_permissions。
+ */
+export const SUNO_IMAGE_ORIGINS: readonly string[] = ['https://cdn2.suno.ai'];
+
+/**
  * 小宇宙网页版（2026-11-13 新增，见 DECISIONS §72）：小宇宙脚本注入的页面。脚本只认单集页 /episode/<ID>：
  * 读单集的标题、节目名、封面、音频地址、时长和节目简介，看 <audio> 的播放状态，在页面上叠加一层只读字幕（可关闭）。
  * 小宇宙是单页应用，从节目页点进单集不重新加载，所以注入范围是整个站。注入的脚本不向这个站点发任何请求；
@@ -136,7 +153,7 @@ export const XYZ_PAGES: readonly string[] = ['https://www.xiaoyuzhoufm.com/'];
 
 /**
  * 故事（2026-11-18 新增，见 DECISIONS §88）：这些站各有自己的约定（YouTube 只走官方接口；小红书、Gmail、Instagram、抖音、B 站、
- * 小宇宙、酷播、优酷（2026-11-18 起，DECISIONS §89）、腾讯视频（2026-12-02 起，DECISIONS §95）的脚本各读什么都写死了），故事的页面读取函数在这些网址上一个字都不读，直接说"这个站不读"。X 帖子页单独处理（只读那一条帖子）。
+ * 小宇宙、酷播、优酷（2026-11-18 起，DECISIONS §89）、腾讯视频（2026-12-02 起，DECISIONS §95）、Suno（2026-12-05 起，DECISIONS §98）的脚本各读什么都写死了），故事的页面读取函数在这些网址上一个字都不读，直接说"这个站不读"。X 帖子页单独处理（只读那一条帖子）。
  */
 export const STORY_SKIP_PAGES: readonly string[] = [
   'https://www.youtube.com/',
@@ -151,6 +168,7 @@ export const STORY_SKIP_PAGES: readonly string[] = [
   ...YOUKU_PAGES,
   ...QQ_PAGES,
   ...XYZ_PAGES,
+  ...SUNO_PAGES,
 ];
 
 /**

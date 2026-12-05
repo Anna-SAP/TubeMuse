@@ -1764,6 +1764,48 @@ a.bili-up:hover {
   color: var(--accent);
 }
 
+/* ── Suno ── */
+.suno-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.suno-body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.suno-cover {
+  flex: none;
+  width: 48px;
+  height: 48px;
+  border-radius: 6px;
+  object-fit: cover;
+  background: var(--surface-2);
+}
+.suno-cover-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 20px;
+}
+.suno-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+.suno-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.suno .xhs-actions {
+  gap: 6px;
+}
+.suno a.btn {
+  text-decoration: none;
+}
+
 /* ── eMails ── */
 .email-mail {
   margin: 4px 0 8px;

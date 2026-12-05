@@ -56,7 +56,7 @@ if (!e2e && existsSync(configPath)) {
 // ── 读取网络出口（把 endpoints.ts 临时编译成 JS 再导入）──
 const endpointsFile = join(root, 'src', 'config', e2e ? 'endpoints.e2e.ts' : 'endpoints.ts');
 const compiled = await esbuild.build({ entryPoints: [endpointsFile], bundle: true, write: false, format: 'esm', platform: 'neutral' });
-const { ENDPOINTS, TRACKED_SITES, DOUBAN_IMAGE_ORIGINS, XYZ_IMAGE_ORIGINS, XHS_PAGES, EMAIL_PAGES, X_PAGES, KUBB_PAGES, IG_PAGES, DOUYIN_PAGES, BILI_PAGES, YOUKU_PAGES, QQ_PAGES, XYZ_PAGES } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`);
+const { ENDPOINTS, TRACKED_SITES, DOUBAN_IMAGE_ORIGINS, XYZ_IMAGE_ORIGINS, SUNO_IMAGE_ORIGINS, XHS_PAGES, EMAIL_PAGES, X_PAGES, KUBB_PAGES, IG_PAGES, DOUYIN_PAGES, BILI_PAGES, YOUKU_PAGES, QQ_PAGES, XYZ_PAGES, SUNO_PAGES } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`);
 /** @type {string[]} */
 const origins = [...new Set(Object.values(ENDPOINTS).map((u) => new URL(String(u)).origin))];
 /**
@@ -66,7 +66,7 @@ const origins = [...new Set(Object.values(ENDPOINTS).map((u) => new URL(String(u
  * @param {string} pattern
  */
 const match = (pattern) => (firefox ? pattern.replace(/^(\w+:\/\/[^/:]+):\d+\//, '$1/') : pattern);
-const imgOrigins = ['https://i.ytimg.com', ...DOUBAN_IMAGE_ORIGINS, ...XYZ_IMAGE_ORIGINS, ...(e2e ? origins.filter((o) => o.startsWith('http://127.0.0.1')) : [])];
+const imgOrigins = [...new Set(['https://i.ytimg.com', ...DOUBAN_IMAGE_ORIGINS, ...XYZ_IMAGE_ORIGINS, ...SUNO_IMAGE_ORIGINS, ...(e2e ? origins.filter((o) => o.startsWith('http://127.0.0.1')) : [])])];
 
 // ── 打包 ──
 rmSync(outdir, { recursive: true, force: true });
@@ -130,6 +130,7 @@ await esbuild.build({
     'content-xyz': join(root, 'src', 'content', 'xyz.ts'),
     'content-dub': join(root, 'src', 'content', 'dub.ts'),
     'content-dub-subs': join(root, 'src', 'content', 'dub-subtitles.ts'),
+    'content-suno': join(root, 'src', 'content', 'suno.ts'),
   },
   outdir,
   bundle: true,
@@ -227,6 +228,8 @@ const manifest = {
   // 小宇宙（DECISIONS §72）：只认单集页；读这一集的信息、看 <audio> 的播放状态，向后台要音频段、送切好的句子，在页面上叠一层只读字幕。不发网络请求
   // 中文配音（DECISIONS §74）：你开启后，把后台从扩展 IndexedDB 交来的本地 .m4a 交给一个不放进页面的 <audio>，跟着视频播放、暂停、拖动；
   // 配音开着时原声降 20%–40%（你选的降幅）。不发网络请求，不往页面插元素
+  // Suno（DECISIONS §98）：只读页面底部播放条上的这首歌（歌曲 ID、标题、作者、封面地址）和播放器的时长、在不在放，供侧边栏收藏。
+  // 不发网络请求、不往页面写任何东西、不点击 Suno 的任何按钮、不碰播放器和登录状态
   // 问 muse（DECISIONS §60、§63）：没有新脚本。片段录制脚本在你点「问 muse」时把当前这条视频 / 帖子读一次交给侧边栏；
   // 多语字幕脚本交出位置前后的字幕——已经读到的，或为这一次提问取一种语言（仍是下面检查的那唯一一处同源 /api/timedtext 请求）
   content_scripts: [
@@ -242,6 +245,7 @@ const manifest = {
     { matches: XYZ_PAGES.map((/** @type {string} */ p) => match(`${p}*`)), js: ['content-xyz.js'], run_at: 'document_idle' },
     { matches: [...TRACKED_SITES].map((o) => match(`${o}/*`)), js: ['content-dub.js'], run_at: 'document_idle' },
     { matches: [...TRACKED_SITES].map((o) => match(`${o}/*`)), js: ['content-dub-subs.js'], run_at: 'document_idle' },
+    { matches: SUNO_PAGES.map((/** @type {string} */ p) => match(`${p}*`)), js: ['content-suno.js'], run_at: 'document_idle' },
   ],
   commands: {
     'toggle-subtitles': { suggested_key: { default: 'Alt+Shift+S' }, description: '开关当前视频的自动字幕（在小宇宙单集页上开关这一集的字幕）' },
@@ -419,6 +423,41 @@ for (const bad of [
 }
 // B 站的公开接口是新增的网络出口（DECISIONS §92）：只允许 api.bilibili.com，B 站网站本身和别的 B 站域名都不进 connect-src / host_permissions
 if (origins.some((o) => /bilibili\.com/i.test(o) && o !== 'https://api.bilibili.com')) fail('B 站只有 api.bilibili.com 可以出现在网络出口里：网站本身只注入脚本，扩展不向它发请求。');
+
+// Suno（2026-12-05 新增，DECISIONS §98）：注入 suno.com 的脚本只读页面底部播放条上的这首歌和播放器的状态，交给侧边栏收藏。
+// 不得发任何网络请求、不得往页面写任何东西（一个元素都不加、不改文字和属性）、不得点击或模拟事件（不会替你点赞、收藏、下载）、
+// 不得碰播放器（不播放、不暂停、不跳转、不改音量和倍速）、不得录音录屏或采集声音、不得碰 Cookie / 页面存储 / 登录状态、
+// 不得读页面数据（Next.js 的 __NEXT_DATA__ / __next_f）、不得直接写扩展存储、不得触发下载、不得动态执行代码
+const sunoScript = readFileSync(join(outdir, 'content-suno.js'), 'utf8');
+for (const bad of [
+  /\bfetch\(/,
+  /XMLHttpRequest/,
+  /\bWebSocket\b/,
+  /sendBeacon/,
+  /\bEventSource\b/,
+  /\bimport\(/,
+  /innerHTML|outerHTML|insertAdjacent/,
+  /appendChild\(|\.append\(|\.prepend\(|insertBefore\(|replaceChildren\(|replaceWith\(|removeChild\(/,
+  /createElement\(|attachShadow\(/,
+  /setAttribute\(|removeAttribute\(|toggleAttribute\(|classList\.(add|remove|toggle)\(/,
+  /\.(textContent|innerText|nodeValue|value|src|href)\s*=[^=]/,
+  /\.click\(\)|dispatchEvent\(|\.focus\(\)|\.submit\(\)/,
+  /\.play\(\)|\.pause\(\)|\.load\(\)|\.currentTime\s*=[^=]|\.volume\s*=[^=]|\.muted\s*=[^=]|\.playbackRate\s*=[^=]/,
+  /getUserMedia|getDisplayMedia|captureStream|createMediaElementSource/,
+  /document\.cookie|cookieStore/,
+  /localStorage|sessionStorage|indexedDB/,
+  /\bClerk\b|getToken|__session|Authorization/,
+  /__NEXT_DATA__|__next_f/,
+  /chrome\.storage\.local\.(set|remove|clear)\(/,
+  /\beval\(|new Function\(/,
+  /window\.open\(|location\.(assign|replace|reload)\(|location(\.href)?\s*=[^=]/,
+  /\.download\s*=/,
+]) {
+  if (bad.test(sunoScript)) fail(`Suno 脚本里出现了不允许的操作（${bad}）：它只能读播放条上的这首歌、告诉侧边栏。`);
+}
+// 扩展不向 Suno 发任何请求（网站、接口、音频与图片 CDN 都不进 connect-src / host_permissions）；封面图片 CDN 只进 img-src
+if (origins.some((o) => /suno\.(com|ai)$/i.test(new URL(o).hostname))) fail('Suno 的域名不应出现在网络出口里：扩展不向 Suno 发请求，封面只作图片加载（img-src）。');
+if (SUNO_IMAGE_ORIGINS.some((/** @type {string} */ o) => /suno/i.test(o) && o !== 'https://cdn2.suno.ai')) fail('Suno 只有封面图片 CDN（cdn2.suno.ai）可以进 img-src。');
 
 // eMails（2026-11-04 新增，DECISIONS §44）：注入 Gmail 的脚本只读打开的这封邮件：不得发网络请求、不得写页面（一个元素都不加）、
 // 不得点击或模拟事件（不会替你归档、删除、标记）、不得碰 Cookie / 本地存储 / 扩展存储、不得读收件人与发件人地址、不得自己观察页面

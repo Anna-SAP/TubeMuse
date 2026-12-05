@@ -2611,3 +2611,30 @@ Web Speech API。检测 `SpeechRecognition.available({processLocally:true})`：�
 - **不变的**：网络出口白名单、host_permissions、manifest 一项不变；构建检查不变（小红书页面脚本不得发网络请求、不得用 HTML 字符串写页面…；页面内助手不得碰 `document`、扩展接口和存储）；页面上不多加任何元素（最新笔记只在侧边栏里显示）；"只建议，不代办"不变。
 - **验证**：见 PR 说明。
 - **日后如何替换**：要像小宇宙那样主动更新，得先由用户批准把小红书加进网络出口、并决定是否带上他的登录 Cookie（不带读不到）；页面数据改版时看 `xhs-bridge.ts` 的 `authorId` 与 `xsecToken` 两处、`core/xhs.ts` 的 `latestNotesFrom`；条数改 `XHS.latestShown`；界面只认 `XhsSavedUser.latest`。
+
+## 98. Suno：收藏播放条上的这首歌，同名的版本按歌曲 ID 分开（2026-12-05，用户要求；mp3 那一项按用户的选择不做）
+
+- **需求**：用户是 Suno Pro 订阅者，想随时取得自己创作的歌。新增「Suno」功能区：① 一步拿到此刻正在播放（页面底部播放条上、列表里粉色高亮的那首）的 mp3；② 一步收藏，日后随时播放。用户截图里同一个标题有好几个版本（"Countdown 26 - Melancholic UK garage" 5:44 和 6:04），**不能只靠标题区分**。实现细节由主程定。
+- **外部事实（2026-12-05 实测，开发沙箱里用真实的 suno.com，未登录 + 公开歌曲页）**
+  - **公开 mp3 已关**：歌曲数据里 `audio_url` 是 `https://studio-api.prod.suno.com/api/forbidden`；老的 `cdn1.suno.ai/<ID>.mp3` 不带签名一律 403（CloudFront `MissingKey`，要 `Key-Pair-Id` 签名）。据公开报道，Suno 自 2026 年 8 月底起不再公开 mp3。
+  - **网页播放器放的是加密的音频**：`media_urls` 指向 CloudFront（`d2lwuy8qc234o3.cloudfront.net`）上的 m4a（Opus），下载下来 ffprobe 读不出（`moov atom not found`）——页面自己解密后交给 `<audio id="active-audio-play" crossorigin="anonymous" src="blob:https://suno.com/…">`；另一个 `<audio id="silent-audio">` 是 Suno 用来解锁自动播放的静音片段。
+  - **官方下载**：`GET /api/download/clip/<歌曲 ID>?format=mp3`，带 Clerk 登录令牌（Bearer），**计次**——用户截图："Plan Pro，Downloads 14，refreshes 12/29/26"。
+  - **播放条的结构**：封面和标题都是指向 `/song/<歌曲 ID>` 的链接，`aria-label="Playbar: Title for <标题>"`（封面那个链接里只有一张 `https://cdn2.suno.ai/<ID>.jpeg?width=100` 的图）；作者是 `aria-label="Playbar: Artist for <名字>"`、指向 `/@<用户名>`；按钮 `aria-label="Playbar: Play button"` / `"Playbar: Pause button"`。**中文界面下 aria-label 仍是英文**。歌曲 ID 是小写 UUID。`navigator.mediaSession.metadata` 里有 Suno 自己设的标题、作者、封面。
+  - **播放条什么时候有歌**：歌曲页一打开就是这首（停着）；个人主页在放歌之前是空的；放别的歌时播放条**先换**、音频解密好了才载入——这之间 `<audio>` 的时长还是上一首的。
+- **mp3 为什么不做（用户选的）**：第一轮汇报后用户说官方下载有次数限制、不够个人听歌用，要我继续研究怎么拿到文件。我没有做：绕过 Suno 的下载次数或音频加密（解密 m4a、伪造签名、替用户批量调下载接口、录下解密后的声音存成文件等）违反 Suno 的服务条款，也碰本项目"不绕过 DRM"的红线；我给了三个合规的选项，用户回复"好，执行第一项"——**只做收藏**：按歌曲 ID 记、同名的版本分开收、列表里显示时长和封面，收藏只在本机、带标签，"在 Suno 播放"在新标签页打开这首歌的 Suno 页面。界面（侧边栏和设置页）照实写明 mp3 为什么拿不到、只能用 Suno 自己的 Download（计入下载次数），TubeMuse 不代为下载、不绕过。
+- **怎么认出"正在放的这首"**
+  - **页面脚本**（`src/content/suno.ts`，只注入 `https://suno.com/*`）只读播放条：`a[aria-label^="Playbar: Title"]` 的链接里的歌曲 ID（`core/suno.ts` 的 `sunoIdFromUrl`，只认 `suno.com/song/<UUID>`）和文字（没有文字时用 aria-label 里的标题），`a[aria-label^="Playbar: Artist"]` 的名字和 `/@<用户名>`，封面链接里那张图的地址（只认 `cdn2.suno.ai`，去掉 `?width=`）；aria-label 换了写法时，退到"Playbar: 按钮往上第一层含歌曲链接的元素"里找。系统媒体控制里的标题和播放条对得上时，才用它补作者、封面。
+  - **时长只算在对的那首头上**：`<audio>` 载入新音频（`loadedmetadata` / `durationchange`）时记下当时播放条上的歌曲 ID，时长只报给这首；`emptied` 时清掉。播放条先换、音频还没到的那一会儿不报时长（宁可空着，不张冠李戴）。收藏时没有时长的，这首放起来、读到时长后，侧边栏开着时自动补上（`sunoMissingInfo`：只补缺的时长、封面、作者，标题、标签、收藏时间不动）。
+  - **什么时候告诉侧边栏**：捕获阶段听整页的媒体事件（换歌、播放、暂停、结束），另外标签页在前台时每秒看一眼（标题改了、播放条换了都看得到），变了才发；侧边栏问时随时答（`tubemuse:suno:get-state`）。**不静默**：不是 Suno、播放条上没歌、音乐在放却认不出播放条（"Suno 可能改版了"）、功能关着，侧边栏都写明。
+  - 收藏按**歌曲 ID** 记，所以同名的版本天然分开；列表里每条显示时长、封面和 ID 前 8 位，同名的标"同名 N 首"，上面的卡片提示"收藏里还有 N 首同名的"；播放条上的那首在列表里标"播放条上"。
+- **收藏**（`core/suno.ts` 纯逻辑，`services/suno-service.ts` 加锁读改写）：`chrome.storage.local` 的 `suno` 键，`{ songs: { <ID>: { id, title, author?, handle?, duration?, cover?, savedAt, tags } } }`，最多 5000 首（`SUNO.maxItems`）；标签和小红书、B 站、eMails 同一套（`core/collection.ts`、`ui/shared/tags.tsx`）：加减、按标签筛、改名 / 删除标签、移出可撤销。再收同一首只更新读到的信息，收藏时间和标签不变。随"导出全部数据"导出、随"清空"清掉（导出 / 清空本来就覆盖全部存储键）。**不存音频**，不发给大模型。
+- **一步完成**：侧边栏「Suno」页上面的卡片就是播放条上的这首，点 **☆ 收藏这首** 一下收好；或在旁边写标签回车，收藏同时打标签。**没有加快捷键**：Chrome 一个扩展最多 4 个建议快捷键，已经用满（`Alt+Shift+S / C / R / G`）。**没有在 Suno 页面上放按钮**：页面脚本因此可以一个元素都不加、什么都不写，红线最简单。
+- **"在 Suno 播放"**：`<a target="_blank" rel="noopener noreferrer" href="https://suno.com/song/<ID>">`，打开这一个版本自己的页面；播放由用户在 Suno 上点。
+- **网络**：**不新增网络出口**——`connect-src`、`host_permissions` 不变。封面用 `<img>` 从 `https://cdn2.suno.ai` 加载，这个域名只加进 CSP 的 `img-src`（和豆瓣海报、小宇宙封面同一种待遇），`referrerpolicy="no-referrer"`，地址必须是页面脚本读到、`sunoCoverUrl` 校验过的；加载失败显示"♪"。
+- **红线（构建时检查，`scripts/build.mjs`）**：`content-suno.js` 里不许出现网络请求（`fetch`、XHR、WebSocket、`sendBeacon`、`EventSource`、动态 `import()`）、写页面（`innerHTML` 一类、`append` / `insert` / `remove`、`createElement`、`attachShadow`、改属性 / class / 文字 / `src` / `href`）、点击和派发事件、碰播放器（`play` / `pause` / `load`、改 `currentTime` / `volume` / `muted` / `playbackRate`）、取声音（`captureStream`、`createMediaElementSource`、`getUserMedia`、`getDisplayMedia`）、碰登录与存储（`document.cookie`、`cookieStore`、`localStorage` / `sessionStorage` / `indexedDB`、Clerk、`getToken`、`__session`、`Authorization`）、读页面数据（`__NEXT_DATA__`、`__next_f`）、写扩展存储、`eval`、`window.open`、跳转、`.download=`；网络出口里不许有任何 `suno.com` / `suno.ai`，`img-src` 里 Suno 只许 `https://cdn2.suno.ai`。冒烟测试（Chrome 正式版、Firefox `.xpi`）核对注入列表和这两条。「故事」的读取函数不读 Suno 页面（加进 `STORY_SKIP_PAGES`）。
+- **设置**：设置页"22. Suno"一个开关（默认开；关掉后页面脚本只回"已关闭"，不再报正在放的歌，已有收藏保留、照常显示），并写明 mp3 的情况。
+- **Firefox**：同一份代码，注入范围、CSP 与 Chrome 版相同。
+- **放弃了的**：① 拿 mp3 的各种路子（见上，用户选了不做）；② 替用户点 Suno 自己的 Download——违反"不点击、只建议不代办"，而且照样计次；③ 读页面数据（`__NEXT_DATA__` / React Server Components 流）或带用户的 Clerk 令牌调 Suno 的接口取歌曲信息——要碰登录令牌，播放条上的信息已经够用；④ 按标题（或标题 + 风格）认歌——同名版本分不开。
+- **验证**：单测 `tests/unit/suno.test.ts`（链接与 ID、封面、不可信输入校验、收藏 / 标签 / 上限 / 撤销、筛选、同名计数、补缺、存储、导出与清空）；e2e `tests/e2e/parts/suno.mjs`（仿 Suno 页面 `tests/e2e/suno-pages.mjs`，照上面实测的结构：播放条先换、音频后到；跑在 `subtitles` 那一组）：认歌、一键收藏、同名两版分开、换歌时不错报时长、改版时说明、暂停、"在 Suno 播放"、撤销、设置开关、补缺，以及不点 Suno 的任何东西、页面上不加元素、不向 Suno 发请求；Firefox e2e 里一段（认歌、一键收藏）；冒烟测试核对注入列表与 `img-src`。实测：构建出的扩展装进 Chromium 打开真实的 suno.com 歌曲页、放歌，侧边栏认出的歌曲 ID、标题、作者、用户名、封面、时长都对，暂停能认出，扩展没发任何请求。还要用户手测的见 README"首次测试打卡清单"（登录后的创作页、中文界面）。
+- **CLAUDE.md**：产品原则 6（"只建议，不代办"）的站点名单加上了 Suno（只收紧）；§1 的功能条目、§2 的 Suno 红线段落和"网络出口"里的 `cdn2.suno.ai`（只作图片加载）这三处，写 CLAUDE.md 时被权限系统拦下（与 §92、§94 同样的情况），没有绕过——拟写的原文放在 PR 说明里，请用户过目后自己加上或让我加。
+- **日后如何替换**：Suno 改版时只看 `src/content/suno.ts` 里认播放条的几处（aria-label 前缀、`audio#active-audio-play`）；e2e 的仿页面照新结构改。若 Suno 将来重新提供公开 / 官方的下载接口，接它要先由用户批准新的网络出口（`connect-src`），并照实说明是否计次。

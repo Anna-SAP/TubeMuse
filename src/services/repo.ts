@@ -13,6 +13,7 @@ import type { MuseVideoInfo } from '../core/muse';
 import { sanitizeCcLangs } from '../core/multi-captions';
 import { emptyXhsState, sanitizeXhsState, type XhsState } from '../core/xhs';
 import { emptyBiliState, sanitizeBiliState, sanitizePartsCache, sanitizePubdateCache, type BiliPartsCache, type BiliPubdateCache, type BiliState } from '../core/bili';
+import { emptySunoState, sanitizeSunoState, type SunoState } from '../core/suno';
 import { emptyEmailState, sanitizeEmailState, type EmailScores, type EmailState, type EmailVerdicts } from '../core/email';
 import { emptyXyzSaved, sanitizeXyzSaved, type XyzListen, type XyzSaved, type XyzSnapshotRecord, type XyzTranscript } from '../core/xyz';
 import { defaultXyzFollows, sanitizeXyzFollows, type XyzFollowState } from '../core/xyz-follow';
@@ -128,6 +129,7 @@ export function mergeSettings(stored: unknown): Settings {
     clips: { ...d.clips, ...(s.clips as object) },
     xhs: { ...d.xhs, ...(s.xhs as object) },
     bili: { ...d.bili, ...(s.bili as object) },
+    suno: { ...d.suno, ...(s.suno as object) },
     email: { ...d.email, ...(s.email as object) },
     muse: { ...d.muse, ...(s.muse as object) },
     xyz: { ...d.xyz, ...(s.xyz as object) },
@@ -223,6 +225,8 @@ export const stores = {
   biliPubdates: new Store<BiliPubdateCache>('biliPubdates', () => ({}), (v) => sanitizePubdateCache(v, Date.now())),
   /** B 站：视频页右侧分 P 列表里每一 P 的上传时间（BV 号 → cid → 时间；记 12 小时，最多 100 个视频；DECISIONS §92） */
   biliParts: new Store<BiliPartsCache>('biliParts', () => ({}), (v) => sanitizePartsCache(v, Date.now())),
+  /** Suno：收进 TubeMuse 的歌（按歌曲 ID，同名的不同版本分开）与各自的标签；只有歌的信息，没有音频（只存在本机，与 Suno 账号里的收藏无关；DECISIONS §98） */
+  suno: new Store<SunoState>('suno', emptySunoState, sanitizeSunoState),
   /** eMails：收藏的文章与各自的标签（只存在本机，与邮箱、Medium 账号无关） */
   emailSaved: new Store<EmailState>('emailSaved', emptyEmailState, sanitizeEmailState),
   /** eMails：大模型给每篇文章打的分（按文章缓存：同一篇隔天再出现时不再花钱） */

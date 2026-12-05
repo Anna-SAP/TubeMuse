@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { FIREFOX_E2E_ADDON_ID, firefoxRedirectUrl } from '../../../scripts/firefox.mjs';
 import { E2E_CLIENT_SECRET, PORT, dubTranscribes, startMockServer } from '../mock-server.mjs';
+import { SUNO_SONGS } from '../suno-pages.mjs';
 import { findFirefox } from './find-firefox.mjs';
 import { Browser, Marionette, launchFirefox } from './marionette.mjs';
 
@@ -544,6 +545,28 @@ try {
   await b.waitFor(`document.querySelector('[data-testid=email-found]')?.textContent.includes('找到 5 篇文章')`, { timeout: 15_000, what: '列出 5 篇文章' });
   check(true, '侧边栏列出当前邮件里的 5 篇文章');
   await closeTab(gmail);
+
+  console.log('\n[Suno（DECISIONS §98）：页面脚本读播放条上的这首 → 侧边栏一键收藏，按歌曲 ID 记]');
+  await tapText('Suno', '[role=tab]');
+  const sunoSong = SUNO_SONGS[0];
+  if (!sunoSong) throw new Error('suno-pages: 少了歌');
+  const sunoPage = await openActiveTab(`${MOCK}/suno/create?wid=default`);
+  await b.switchTo(sunoPage);
+  await b.waitFor(`typeof window.__play === 'function'`, { what: '仿 Suno' });
+  await b.run(`await window.__play(args[0]); return true;`, [sunoSong.id]);
+  await b.switchTo(handles.panel);
+  await b.waitFor(
+    `const c = document.querySelector('[data-testid=suno-current]'); return !!c && c.dataset.id === arguments[0] && (c.querySelector('[data-testid=suno-duration]')?.textContent ?? '').includes('0:34');`,
+    { args: [sunoSong.id], timeout: 15_000, what: '侧边栏认出播放条上的这首' },
+  );
+  check(true, '侧边栏认出播放条上的这首：歌曲 ID、时长');
+  await tap('[data-testid=suno-save]');
+  await b.waitFor(`document.querySelector('[data-testid=suno-item]')?.dataset.id === arguments[0]`, { args: [sunoSong.id], what: '收藏列表里有这首' });
+  const sunoSaved = /** @type {any} */ (await b.run(`return (await browser.storage.local.get('suno')).suno?.songs?.[args[0]] ?? null;`, [sunoSong.id]));
+  check(sunoSaved?.title === sunoSong.title && sunoSaved?.duration === sunoSong.seconds && sunoSaved?.handle === sunoSong.handle, `一键收好，存在本机：${JSON.stringify(sunoSaved)}`);
+  await b.switchTo(sunoPage);
+  check((await b.exec(`return window.__nativeClicks === 0 && document.querySelectorAll('[data-tubemuse]').length === 0;`)) === true, 'Suno 页面上没点任何东西、没加任何元素');
+  await closeTab(sunoPage);
 
   console.log('\n[故事（DECISIONS §88）：侧边栏把读取函数放进 X 帖子页跑一次（Firefox 的 scripting）→ 联网调研 → 结果分清已证实 / 说法]');
   await tapText('故事', '[role=tab]');
@@ -1175,8 +1198,8 @@ try {
 } finally {
   // 红线：除本机 mock 以外没有请求能出去（代理是死的）；这里核对 mock 只收到了预期的几类请求
   const paths = [...new Set(requests.map((r) => r.path.split('/').slice(0, 2).join('/')))];
-  // /xpage 是故事读的仿 X 帖子页（页面本身，DECISIONS §88）
-  check(paths.every((p) => ['/youtube', '/oauth', '/anthropic', '/openai', '/thumb', '/watch', '/media', '/api', '/xhs', '/gmail', '/xpage', '/xyz', '/xyzimg', '/xyzmedia', '/favicon.ico'].includes(p)), `mock 只收到预期的请求：${paths.join(' ')}`);
+  // /xpage 是故事读的仿 X 帖子页（页面本身，DECISIONS §88）；/suno、/sunoimg 是仿 Suno 页面和它的封面（页面自己和侧边栏的 <img> 载入，DECISIONS §98）
+  check(paths.every((p) => ['/youtube', '/oauth', '/anthropic', '/openai', '/thumb', '/watch', '/media', '/api', '/xhs', '/gmail', '/xpage', '/xyz', '/xyzimg', '/xyzmedia', '/suno', '/sunoimg', '/favicon.ico'].includes(p)), `mock 只收到预期的请求：${paths.join(' ')}`);
   // 扩展自己的报错（后台、页面、内容脚本）：Firefox 打到标准输出的 JavaScript 错误
   const extErrors = log.filter((l) => /JavaScript error|console\.error|Uncaught/.test(l) && (l.includes(UUID) || /content-[\w-]+\.js|TubeMuse/.test(l)));
   check(extErrors.length === 0, `扩展没有报错${extErrors.length ? `：\n    ${extErrors.slice(0, 10).join('\n    ')}` : ''}`);
