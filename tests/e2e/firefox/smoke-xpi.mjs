@@ -115,6 +115,7 @@ try {
         { js: 'content-xyz.js', matches: 'https://www.xiaoyuzhoufm.com/*', world: 'ISOLATED' },
         { js: 'content-dub.js', matches: 'https://www.youtube.com/*', world: 'ISOLATED' },
         { js: 'content-dub-subs.js', matches: 'https://www.youtube.com/*', world: 'ISOLATED' },
+        { js: 'content-suno.js', matches: 'https://suno.com/*', world: 'ISOLATED' },
       ]),
     '内容脚本与 Chrome 版完全相同：注入的站点、两个页面内助手在页面环境（MAIN）',
   );
@@ -130,6 +131,8 @@ try {
   const expected = ['https://www.googleapis.com', 'https://oauth2.googleapis.com', 'https://api.anthropic.com', 'https://api.openai.com', 'https://api.x.com', 'https://www.douban.com', 'https://media.xyzcdn.net', 'https://api.bilibili.com', 'https://www.xiaoyuzhoufm.com'];
   check(JSON.stringify([...connect].sort()) === JSON.stringify([...expected].sort()), `CSP 生效，网络出口白名单与 Chrome 版相同：${connect.join(' ')}`);
   check(JSON.stringify([...manifest.host_permissions].sort()) === JSON.stringify(expected.map((o) => `${o}/*`).sort()), 'host_permissions 与 connect-src 一致');
+  const img = /img-src ([^;]+)/.exec(csp)?.[1]?.trim().split(/\s+/) ?? [];
+  check(img.includes('https://cdn2.suno.ai') && !connect.some((o) => /suno\.(?:com|ai)$/.test(o)), 'Suno 的封面 CDN 只出现在 img-src（只作图片加载，DECISIONS §98）');
   check(['toggle-subtitles', 'toggle-multi-captions', 'toggle-clip-recording'].every((c) => manifest.commands?.[c]), '三个快捷键都在');
   check((await b.exec(`return document.querySelector('[data-testid=redirect-url]')?.textContent`)) === firefoxRedirectUrl(FIREFOX_ADDON_ID), `设置页显示 Firefox 的授权回跳地址：${firefoxRedirectUrl(FIREFOX_ADDON_ID)}`);
   const builtIn = !(await b.exec(`return !!document.querySelector('[data-testid=google-client-id]')`));

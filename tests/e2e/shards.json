@@ -1,6 +1,6 @@
 {
   "core": ["core", "emails", "muse", "settings"],
-  "subtitles": ["subtitles", "story", "bili"],
+  "subtitles": ["subtitles", "story", "bili", "suno"],
   "clips": ["clips"],
   "xyz": ["xyz", "dub", "dub-full"]
 }

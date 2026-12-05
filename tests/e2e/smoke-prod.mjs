@@ -55,8 +55,9 @@ try {
         { js: 'content-xyz.js', matches: 'https://www.xiaoyuzhoufm.com/*', world: 'ISOLATED' },
         { js: 'content-dub.js', matches: 'https://www.youtube.com/*', world: 'ISOLATED' },
         { js: 'content-dub-subs.js', matches: 'https://www.youtube.com/*', world: 'ISOLATED' },
+        { js: 'content-suno.js', matches: 'https://suno.com/*', world: 'ISOLATED' },
       ]),
-    `观看追踪、自动字幕、多语字幕脚本只注入 www.youtube.com，小红书脚本只注入小红书网页版，邮件脚本只注入 mail.google.com，小宇宙脚本只注入小宇宙网页版，中文配音脚本和配音字幕脚本只注入 www.youtube.com，B 站的发布时间与收藏脚本只注入 www.bilibili.com，片段录制脚本注入 YouTube、小红书、X、酷播、Instagram、抖音、B 站、优酷、腾讯视频（同一条、只注入一次），只有两个页面内助手在页面环境（${scripts.map((/** @type {{ js: string; matches: string; world: string }} */ s) => `${s.js} → ${s.matches} ${s.world}`).join('；')}）`,
+    `观看追踪、自动字幕、多语字幕脚本只注入 www.youtube.com，小红书脚本只注入小红书网页版，邮件脚本只注入 mail.google.com，小宇宙脚本只注入小宇宙网页版，中文配音脚本和配音字幕脚本只注入 www.youtube.com，B 站的发布时间与收藏脚本只注入 www.bilibili.com，Suno 的播放条脚本只注入 suno.com，片段录制脚本注入 YouTube、小红书、X、酷播、Instagram、抖音、B 站、优酷、腾讯视频（同一条、只注入一次），只有两个页面内助手在页面环境（${scripts.map((/** @type {{ js: string; matches: string; world: string }} */ s) => `${s.js} → ${s.matches} ${s.world}`).join('；')}）`,
   );
   check(
     JSON.stringify([...manifest.permissions].sort()) === JSON.stringify(['activeTab', 'alarms', 'contextMenus', 'identity', 'scripting', 'sidePanel', 'storage', 'unlimitedStorage']) &&
@@ -82,6 +83,7 @@ try {
   const doubanImg = img.filter((o) => o.endsWith('.doubanio.com'));
   check(doubanImg.length === 9 && doubanImg.every((o) => /^https:\/\/img[1-9]\.doubanio\.com$/.test(o)), `豆瓣图片域名只出现在 img-src：${doubanImg.length} 个`);
   check(img.includes('https://image.xyzcdn.net') && !connect.includes('https://image.xyzcdn.net'), '小宇宙的封面域名只出现在 img-src（只作图片加载）');
+  check(img.includes('https://cdn2.suno.ai') && !connect.some((o) => /suno\.(?:com|ai)$/.test(o)) && !img.some((o) => /suno\.(?:com|ai)$/.test(o) && o !== 'https://cdn2.suno.ai'), 'Suno 只有封面的图片 CDN 出现在 img-src（只作图片加载），没有任何 Suno 的地址在网络出口里（DECISIONS §98）');
   for (const page of ['sidepanel.html', 'options.html', 'mic-permission.html']) {
     const p = await context.newPage();
     p.on('console', (m) => m.type() === 'error' && errors.push(`${page}: ${m.text()}`));

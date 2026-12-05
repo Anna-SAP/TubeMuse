@@ -11,7 +11,7 @@ import { estimateXyzUsd } from '../../core/xyz';
 import { xyzPolishModel } from '../../services/xyz-service';
 import { subtitleTranslationModel } from '../../services/subtitle-service';
 import { browserSpeechEnv, detectLocal, installLocal, type LocalAvailability } from '../../services/speech';
-import { ENDPOINTS } from '../../config/endpoints';
+import { ENDPOINTS, SUNO_IMAGE_ORIGINS } from '../../config/endpoints';
 import { BROWSER_NAME, IS_FIREFOX, SHORTCUTS_PAGE, SPEECH_PLATFORM } from '../../platform';
 import { authProblem, clearSecretFailure, oauthClientId, oauthRedirectUrl, type AuthStatus } from '../../services/auth';
 import { attemptView } from '../../services/auth-service';
@@ -916,6 +916,20 @@ function App() {
         </label>
       </Section>
 
+      <Section title="22. Suno" id="suno">
+        <p class="muted small">
+          在 Suno 网页版（suno.com）上：侧边栏「Suno」页显示页面底部播放条上的这首歌，"收藏这首"把它收进 TubeMuse、打标签；收藏按歌曲 ID 记，同名的不同版本分开收。日后在「Suno」页找到它，点"在 Suno 播放"在新标签页打开这首歌的 Suno 页面。
+          页面上的脚本只读播放条（歌曲 ID、标题、作者、封面地址）和播放器的时长、在不在放：不发任何网络请求、不往页面加东西、不点击 Suno 的任何按钮，不会在 Suno 上点赞、收藏或下载。收藏只存在本机，不存音频。
+        </p>
+        <p class="muted small">
+          mp3：Suno 从 2026 年 8 月底起不再公开 mp3，网页上放的是加密过的音频，下载只能用 Suno 自己的"⋯ → Download"（计入你的下载次数）。TubeMuse 不代为下载，也不绕过这些限制。
+        </p>
+        <label class="inline">
+          <input type="checkbox" data-testid="suno-enabled" checked={settings.suno.enabled} onChange={(e) => updateSection('suno', { enabled: e.currentTarget.checked })} />
+          启用 Suno 功能（关掉后页面脚本不再告诉侧边栏正在放哪首，已有收藏保留）
+        </label>
+      </Section>
+
       <Section title="网络出口" id="egress">
         <p class="muted small">本扩展只会连接以下地址（由内容安全策略强制限制）：</p>
         <ul class="small">
@@ -950,6 +964,9 @@ function App() {
             <code>https://image.xyzcdn.net</code>（小宇宙的单集 / 节目封面，只作图片加载，画进快照卡片）
           </li>
           <li>
+            <code>{SUNO_IMAGE_ORIGINS.join(' ')}</code>（Suno 收藏的歌的封面，只作图片加载，地址是播放条上读到的）
+          </li>
+          <li>
             <code>{ENDPOINTS.xyzWeb}</code>（小宇宙的公开节目页：只在侧边栏"小宇宙"页列"关注的节目"的最新单集时读 /podcast/&lt;节目 ID&gt;，每个节目一次，只发节目 ID，不带 Cookie、不带 Referer；读到的记在本机，{XYZ_FOLLOW.cacheMinutes} 分钟内不再读）
           </li>
           <li>
@@ -977,12 +994,15 @@ function App() {
           注入 B 站网页版（www.bilibili.com）的另一个脚本不发任何网络请求：它在视频页右侧"接下来播放"列表、合集 / 分 P 列表（以及播放列表页右侧的列表）里，只读每条视频的链接（BV 号；分 P 是每一 P 的编号）、标题、UP 主名和时长，在播放量（合集 / 分 P 是时长）那一行后面写上发布时间（发布时间由扩展后台向 {new URL(ENDPOINTS.biliApi).host} 查，勾选"显示发布时间"后才查），在封面左上角放"收藏"按钮和弹窗（只用文字写入，不改动、不隐藏 B 站自己的元素，不点击 B 站的任何按钮）；侧边栏「B站」页要当前视频时，读页面自己声明的标题、UP 主、发布时间和时长。评论、弹幕、简介不读。收藏经扩展后台校验后存在本机。
         </p>
         <p class="muted small">
+          注入 Suno 网页版（suno.com）的脚本只读页面底部播放条上的这首歌：歌曲链接里的歌曲 ID、标题、作者名和主页链接、封面图的地址，以及 Suno 播放器的时长和在不在放，交给侧边栏「Suno」页收藏；列表里别的歌、歌词、评论和页面数据不读。它不发任何网络请求，不往页面写任何东西，不点击 Suno 的任何按钮，不碰播放器（不播放、不暂停、不跳转），不碰 Cookie、本地存储和你的登录状态。
+        </p>
+        <p class="muted small">
           注入 Gmail（mail.google.com）的脚本只在侧边栏 eMails 页开着时回答"当前打开的邮件里有哪些文章"：只读打开的这一封的主题、发件人名字和正文，不读发件人地址、收件人和邮件列表；不发任何网络请求，不往 Gmail 页面写任何东西，不点击任何按钮，不碰 Cookie 与本地存储。
         </p>
         <p class="muted small">
           故事不往任何网站常驻脚本：你点"读这个页面"（或在网页上右键「TubeMuse：讲讲这个故事」、按快捷键）时，把一个只读的读取函数放进当前标签页跑一次，读完就走。
           它读页面自己声明的标题、作者、发布时间、简介和正文段落，以及你选中的文字；在 X 帖子页只读那一条帖子和它引用的那一条（作者、正文、时间、页面上显示的互动数据、媒体类型），回复和信息流不读；
-          YouTube、小红书、Gmail、Instagram、抖音、B 站、小宇宙、酷播一个字都不读。它不发任何网络请求、不改动页面、不点击任何东西、不碰 Cookie 与本地存储。
+          YouTube、小红书、Gmail、Instagram、抖音、B 站、小宇宙、酷播、Suno 一个字都不读。它不发任何网络请求、不改动页面、不点击任何东西、不碰 Cookie 与本地存储。
           联网调研由你选的大模型服务方（{new URL(ENDPOINTS.anthropic).host} / {new URL(ENDPOINTS.openai).host}）自带的搜索完成，扩展自己不连接任何新的地址。
         </p>
         <p class="muted small">

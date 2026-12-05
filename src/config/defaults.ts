@@ -233,6 +233,13 @@ export const DEFAULT_SETTINGS = {
     showSave: true,
   },
   /**
+   * Suno（用户 2026-12-05 要求，见 DECISIONS §98）：在 suno.com 上一键收藏播放条上的这首歌（按歌曲 ID 认版本），在侧边栏「Suno」页
+   * 打标签、找回来、在 Suno 打开播放。页面脚本只读播放条，不发请求、不写页面；收藏只存在本机，不会在 Suno 上点赞、收藏或下载。
+   */
+  suno: {
+    enabled: true,
+  },
+  /**
    * eMails（用户 2026-11-04 要求，见 DECISIONS §44）：读 Gmail 里当前打开的文章汇总邮件，用大模型给每篇打 0–10 分，一键收藏。
    * 只在侧边栏 eMails 页开着时读邮件；只有你点"评估"才把文章的标题、摘要和元数据发给大模型。
    */
@@ -610,6 +617,20 @@ export const BILI = {
   partsTtlMs: 12 * 3_600_000,
   partsCacheMax: 100,
   maxParts: 5000,
+} as const;
+
+/** Suno：播放条上这首歌的收藏与标签（见 DECISIONS §98） */
+export const SUNO = {
+  /** 收藏最多多少首 */
+  maxItems: 5000,
+  titleMaxChars: 200,
+  nameMaxChars: 60,
+  /** 时长（秒）上限：再长的不认（Suno 生成的歌几分钟，上传的音频也到不了这么长） */
+  maxDurationSec: 4 * 3600,
+  /** 页面脚本：标签页在前台时多久看一眼播放条（换歌、播放 / 暂停时另外马上看一眼） */
+  pollMs: 1000,
+  /** 列表里显示的歌曲 ID 前几位（同名的几个版本靠它和时长、封面分开） */
+  shortIdChars: 8,
 } as const;
 
 /** eMails：文章汇总邮件的解析、评分与收藏（见 DECISIONS §44） */

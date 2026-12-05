@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { FIREFOX_E2E_ADDON_ID, firefoxRedirectUrl } from '../../../scripts/firefox.mjs';
 import { E2E_CLIENT_SECRET, PORT, dubTranscribes, startMockServer } from '../mock-server.mjs';
+import { SUNO_SONGS } from '../suno-pages.mjs';
 import { findFirefox } from './find-firefox.mjs';
 import { Browser, Marionette, launchFirefox } from './marionette.mjs';
 
@@ -544,6 +545,28 @@ try {
   await b.waitFor(`document.querySelector('[data-testid=email-found]')?.textContent.includes('找到 5 篇文章')`, { timeout: 15_000, what: '列出 5 篇文章' });
   check(true, '侧边栏列出当前邮件里的 5 篇文章');
   await closeTab(gmail);
+
+  console.log('\n[Suno（DECISIONS §98）：页面脚本读播放条上的这首 → 侧边栏一键收藏，按歌曲 ID 记]');
+  await tapText('Suno', '[role=tab]');
+  const sunoSong = SUNO_SONGS[0];
+  if (!sunoSong) throw new Error('suno-pages: 少了歌');
+  const sunoPage = await openActiveTab(`${MOCK}/suno/create?wid=default`);
+  await b.switchTo(sunoPage);
+  await b.waitFor(`typeof window.__play === 'function'`, { what: '仿 Suno' });
+  await b.run(`await window.__play(args[0]); return true;`, [sunoSong.id]);
+  await b.switchTo(handles.panel);
+  await b.waitFor(
+    `const c = document.querySelector('[data-testid=suno-current]'); return !!c && c.dataset.id === arguments[0] && (c.querySelector('[data-testid=suno-duration]')?.textContent ?? '').includes('0:34');`,
+    { args: [sunoSong.id], timeout: 15_000, what: '侧边栏认出播放条上的这首' },
+  );
+  check(true, '侧边栏认出播放条上的这首：歌曲 ID、时长');
+  await tap('[data-testid=suno-save]');
+  await b.waitFor(`document.querySelector('[data-testid=suno-item]')?.dataset.id === arguments[0]`, { args: [sunoSong.id], what: '收藏列表里有这首' });
+  const sunoSaved = /** @type {any} */ (await b.run(`return (await browser.storage.local.get('suno')).suno?.songs?.[args[0]] ?? null;`, [sunoSong.id]));
+  check(sunoSaved?.title === sunoSong.title && sunoSaved?.duration === sunoSong.seconds && sunoSaved?.handle === sunoSong.handle, `一键收好，存在本机：${JSON.stringify(sunoSaved)}`);
+  await b.switchTo(sunoPage);
+  check((await b.exec(`return window.__nativeClicks === 0 && document.querySelectorAll('[data-tubemuse]').length === 0;`)) === true, 'Suno 页面上没点任何东西、没加任何元素');
+  await closeTab(sunoPage);
 
   console.log('\n[故事（DECISIONS §88）：侧边栏把读取函数放进 X 帖子页跑一次（Firefox 的 scripting）→ 联网调研 → 结果分清已证实 / 说法]');
   await tapText('故事', '[role=tab]');
