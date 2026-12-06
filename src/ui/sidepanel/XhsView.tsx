@@ -1,6 +1,7 @@
 // 小红书：在小红书网页版上收进 TubeMuse 的笔记与博主——按类型、标签、关键词筛选，加减标签，改名 / 删除标签，移出（可撤销）。
 // 顶部显示当前标签页的状况（找到几张卡片、几张是页面数据里的发布时间、几张由笔记 ID 推算），读不到时说明原因。
 // 收藏的博主卡片下列出 TA 最新的几条笔记（DECISIONS §97，样式同小宇宙"关注的节目"）：上次打开 TA 的主页时从页面数据里记下的。
+// 最下面是收藏的导出 / 导入（FavoritesBackup.tsx，DECISIONS §99）：换浏览器时把收藏带过去。
 // 只读写本机存储；链接在新标签页打开（不把正在看的页面换掉）。
 
 import { useState } from 'preact/hooks';
@@ -13,6 +14,7 @@ import { appCtx, useStore } from '../shared/app';
 import { Notice } from '../shared/components';
 import { useActiveTabState } from '../shared/tab-state';
 import { TagChips, TagEditor, TagFilterBar, TagManager } from '../shared/tags';
+import { FavoritesBackup } from './FavoritesBackup';
 
 const PAGE_NAMES: Record<XhsTabState['page'], string> = { profile: '博主主页', note: '笔记详情', feed: '笔记列表', other: '小红书页面' };
 
@@ -226,6 +228,7 @@ export function XhsView() {
           {notes + users === 0 ? '还没有收藏。打开小红书网页版，在笔记卡片或博主主页上点"收藏"。' : '没有符合筛选条件的收藏。'}
         </p>
       )}
+      <FavoritesBackup platform="xhs" />
     </div>
   );
 }

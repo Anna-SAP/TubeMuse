@@ -2,6 +2,7 @@
 // 当前标签页是 Suno（suno.com）时，上面显示播放条上的这首歌（封面、标题、作者、时长、歌曲 ID 前几位，在放还是停着），
 // 一键"收藏这首"；收藏按歌曲 ID 记，同名的几个版本分开收、分开显示。下面是收藏的歌：按标签、关键词筛选，加减标签，
 // 改名 / 删除标签，移出（可撤销），点标题在新标签页打开这首歌的 Suno 页面播放。
+// 最下面是收藏的导出 / 导入（FavoritesBackup.tsx，DECISIONS §99）：换浏览器时把收藏带过去。
 // 只读写本机存储，不联网（封面是 <img> 从 Suno 的图片 CDN 加载）；不会在 Suno 上点赞、收藏或下载。
 
 import { useEffect, useState } from 'preact/hooks';
@@ -29,6 +30,7 @@ import { appCtx, useStore } from '../shared/app';
 import { Notice } from '../shared/components';
 import { useActiveTabState } from '../shared/tab-state';
 import { TagChips, TagEditor, TagFilterBar, TagManager } from '../shared/tags';
+import { FavoritesBackup } from './FavoritesBackup';
 
 async function run(raw: Record<string, unknown>): Promise<string | undefined> {
   const op = parseSunoOp(raw);
@@ -267,6 +269,7 @@ export function SunoView() {
           {total === 0 ? '还没有收藏。在 Suno 里放一首歌，上面会出现它，点"收藏这首"。' : '没有符合筛选条件的收藏。'}
         </p>
       )}
+      <FavoritesBackup platform="suno" />
     </div>
   );
 }

@@ -932,6 +932,17 @@ export const XYZ_FOLLOW = {
   maxPageChars: 3_000_000,
 } as const;
 
+/**
+ * 收藏的导出 / 导入（小红书、小宇宙、Suno 各自一个文件；用户 2026-12-06 要求，见 DECISIONS §99）：
+ * 换浏览器时在旧浏览器导出、在新浏览器导入，和那边已有的收藏合并去重。
+ */
+export const FAVORITES = {
+  /** 文件格式版本：改了文件结构就加一，旧版本的 TubeMuse 读到新格式时照实说"先更新扩展" */
+  formatVersion: 1,
+  /** 导入的文件最大多少字节（"导出全部数据"的文件也认，里面可能带着字幕，所以放宽） */
+  maxFileBytes: 100 * 1024 * 1024,
+} as const;
+
 /** 观看追踪的内部参数 */
 export const WATCH = {
   tickMs: 1000,
