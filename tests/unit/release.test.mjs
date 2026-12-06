@@ -13,6 +13,7 @@ import { SECRET_NAME, signingKeyFromSecret } from '../../scripts/release-key.mjs
 import { isManifestVersion, releaseVersion } from '../../scripts/version.mjs';
 import { FIREFOX_ADDON_ID, FIREFOX_DATA_COLLECTION } from '../../scripts/firefox.mjs';
 import { AMO_API_KEY_PAGE, AMO_DEVELOPER_HUB, approvalNotes, diagnoseSignFailure, verifySignedXpi } from '../../scripts/sign-firefox.mjs';
+import { releaseNotes } from '../../scripts/release-notes.mjs';
 import { readZipEntry, zipDirectory } from '../../scripts/zip.mjs';
 
 /** @param {'pkcs8' | 'pkcs1'} type */
@@ -321,6 +322,41 @@ describe('Firefox 版的 Mozilla 签名（DECISIONS §71）', () => {
     expect(sign).toContain('grep -qxF "$name"');
     expect(sign).toContain('gh release upload "$tag" "release/$name"');
     expect(release).toContain('npm ci --prefix tools/amo');
+  });
+
+  it('签名默认暂停（DECISIONS §101）：只有仓库变量 FIREFOX_SIGNING 是 on、或手动运行勾了 sign_firefox 才装 web-ext、交 Mozilla；暂停时运行摘要里说明', () => {
+    expect(release).toContain("FIREFOX_SIGNING: ${{ (vars.FIREFOX_SIGNING == 'on' || inputs.sign_firefox) && 'on' || 'off' }}");
+    expect(release).toMatch(/sign_firefox:\n\s+description: .+\n\s+type: boolean\n\s+default: false/);
+    const step = (/** @type {string} */ name) => {
+      const at = release.indexOf(`- name: ${name}`);
+      expect(at).toBeGreaterThan(-1);
+      const next = release.indexOf('\n      - name:', at + 1);
+      return release.slice(at, next === -1 ? undefined : next);
+    };
+    expect(step('Install Mozilla tools')).toContain("if: env.FIREFOX_SIGNING == 'on'");
+    expect(step('Sign the Firefox package with Mozilla')).toContain("if: env.FIREFOX_SIGNING == 'on'");
+    const paused = step('Firefox signing is paused');
+    expect(paused).toContain("if: env.FIREFOX_SIGNING != 'on'");
+    expect(paused).toContain('GITHUB_STEP_SUMMARY');
+    // 发布本身（打包、Chrome 冒烟、建 Release）不看这个开关
+    for (const name of ['Build and package', 'Chrome installs the .crx', 'Publish the release']) expect(step(name)).not.toContain('FIREFOX_SIGNING');
+  });
+
+  it('发布页的安装说明跟着签不签名走：暂停时不提 -signed.xpi，写明怎么临时载入、怎么在 Developer Edition / Nightly 里一直装着', () => {
+    const base = { version: '0.1.0.86', sha: 'abcdef1234567', repo: 'https://github.com/o/r', zipName: 'tubemuse-0.1.0.86-chrome.zip', crxName: 'tubemuse-0.1.0.86-chrome.crx', xpiName: 'tubemuse-0.1.0.86-firefox.xpi', extensionId: 'a'.repeat(32), clientId: '' };
+    const paused = releaseNotes({ ...base, firefoxSigning: false });
+    expect(paused).not.toContain('-signed.xpi');
+    expect(paused).toContain('这一版没有交 Mozilla 签名');
+    expect(paused).toContain('§101');
+    expect(paused).toContain('xpinstall.signatures.required');
+    expect(paused).toContain('临时载入附加组件');
+    const signing = releaseNotes({ ...base, firefoxSigning: true });
+    expect(signing).toContain('tubemuse-0.1.0.86-firefox-signed.xpi');
+    expect(signing).not.toContain('这一版没有交 Mozilla 签名');
+    for (const notes of [paused, signing]) {
+      expect(notes).toContain('tubemuse-0.1.0.86-chrome.zip');
+      expect(notes).toContain('[abcdef1](https://github.com/o/r/commit/abcdef1234567)');
+    }
   });
 
   it('web-ext 单独放在 tools/amo、版本钉死、有锁文件；CI 的 package job 用它做 Mozilla 同款校验', () => {

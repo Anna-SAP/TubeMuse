@@ -4,8 +4,11 @@
 #
 # 签名密钥来自仓库 Secret CRX_PRIVATE_KEY：你电脑上 local/extension-key.pem 的全文。用它签名，.crx / .zip 装上后的扩展 ID
 # 就和你本机 npm run setup 得到的一样，Google Cloud 里登记的授权回跳地址照样能用。没配这个 Secret 时这次发布失败，并写明要怎么配。
-# 发布之后，再把 Firefox 版交给 Mozilla 签名（自行分发，不公开上架；DECISIONS §71），签好的 -signed.xpi 追加到同一个 Release：
-# 它能在 Firefox 正式版 / Beta 里永久安装。凭据是 Secret AMO_JWT_ISSUER / AMO_JWT_SECRET。签名失败不影响已经发布的文件，这一步变红并写明原因。
+# Mozilla 签名（DECISIONS §71）**2026-12-06 起默认暂停**（§101，用户要求：只有一个人用，不让发布卡在 Mozilla 的审核上）：
+# 发布只出未签名的 .xpi。要恢复：仓库 Settings → Secrets and variables → Actions → Variables 里建 FIREFOX_SIGNING，值为 on；
+# 只签某一次：Actions → Release → Run workflow 勾上 sign_firefox。打开时，发布之后把 Firefox 版交给 Mozilla 签名（自行分发，不公开上架），
+# 签好的 -signed.xpi 追加到同一个 Release：它能在 Firefox 正式版 / Beta 里永久安装。凭据是 Secret AMO_JWT_ISSUER / AMO_JWT_SECRET。
+# 签名失败不影响已经发布的文件，这一步变红并写明原因。
 name: Release
 
 on:
@@ -14,6 +17,11 @@ on:
     types: [completed]
     branches: [main]
   workflow_dispatch:
+    inputs:
+      sign_firefox:
+        description: 这一次也把 Firefox 版交给 Mozilla 签名（签名默认暂停，DECISIONS §101）
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -42,6 +50,9 @@ jobs:
     env:
       # 发布 CI 验过的那个提交（这期间 main 又进了别的改动也不混进来）
       RELEASE_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+      # 交不交 Mozilla 签名：仓库变量 FIREFOX_SIGNING 是 on，或手动运行时勾了 sign_firefox，才交（DECISIONS §101，默认不交）。
+      # 打包的那一步也读它（发布页的安装说明跟着变）
+      FIREFOX_SIGNING: ${{ (vars.FIREFOX_SIGNING == 'on' || inputs.sign_firefox) && 'on' || 'off' }}
     steps:
       - name: Check out the commit to release
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,8 +71,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Mozilla 的 web-ext（签名用），单独放在 tools/amo、按锁文件装，不进扩展
+      # Mozilla 的 web-ext（签名用），单独放在 tools/amo、按锁文件装，不进扩展；不签名时不装
       - name: Install Mozilla tools
+        if: env.FIREFOX_SIGNING == 'on'
         run: npm ci --prefix tools/amo --no-audit --no-fund
 
       # 私钥只交给这一步；写成 local/extension-key.pem 与 local/manifest-key.txt，只在这台 runner 上，job 结束就没了
@@ -116,9 +128,16 @@ jobs:
             --latest="$latest"
           echo "已发布 [$tag]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$tag)：${files[*]##*/}" >> "$GITHUB_STEP_SUMMARY"
 
+      # 签名暂停时（默认）：在运行摘要里说一句，这一版只有未签名的 .xpi
+      - name: Firefox signing is paused
+        if: env.FIREFOX_SIGNING != 'on'
+        run: |
+          echo "Firefox 版这次没有交 Mozilla 签名（默认暂停，DECISIONS §101），只发布了未签名的 .xpi。要恢复：仓库变量 FIREFOX_SIGNING 设为 on；只签这一次：手动 Run workflow 勾上 sign_firefox。" | tee -a "$GITHUB_STEP_SUMMARY"
+
       # Firefox 版交给 Mozilla 签名（自行分发 / unlisted，不公开上架），签好的追加到这一版的 Release。
-      # 这一版已经有签好的文件（例如重新运行）就跳过；AMO 凭据只交给这一步
+      # 只在 FIREFOX_SIGNING 是 on 时跑；这一版已经有签好的文件（例如重新运行）就跳过；AMO 凭据只交给这一步
       - name: Sign the Firefox package with Mozilla
+        if: env.FIREFOX_SIGNING == 'on'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
