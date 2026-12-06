@@ -2670,3 +2670,15 @@ Web Speech API。检测 `SpeechRecognition.available({processLocally:true})`：�
 - **验证**：单测（`tests/unit/release.test.mjs`）用五次发布日志里的原样输出，以及按 web-ext 报错格式写的另外几种；认不出的、版本号或文件大小里带 401 的不误判。`npm run test:sign`（假 AMO、真 web-ext）：协议那一种报错第一句就是原因、不再列一串常见情况，web-ext 自己的输出照样在日志里，运行摘要附上原话；新加"凭据不对"（用错的 secret，假 AMO 回 401）——报错说去哪里更新，输出里没有那个 secret。
 - **放弃**：自动重试——这几种都要人处理（接受协议、换凭据、手动下载），重试只会再被拒一次，同一版本号交过了还会让情况更糟。
 - **日后替换**：web-ext 升级、Mozilla 换了措辞时，看真实日志里的原话，改 `diagnoseSignFailure` 里的正则和单测里的样本；认不出时脚本退回到常见情况的列表，不会因此不报错。
+
+## 101. Mozilla 签名默认暂停：发布只出未签名的 Firefox 包（2026-12-06，用户要求）
+
+- **起因**：§71 起每次发布都把 Firefox 版交 Mozilla 做自行分发签名，好让 Firefox 正式版 / Beta 能永久安装。12 月 2 日以来先是账号要重新接受分发协议（§96、§100，0.1.0.80–0.1.0.85 都没签成），接受后 0.1.0.85 又被选进人工审核（AMO 上是 "Awaiting Review"，25 分钟没等到，Mozilla 的文档说被选中人工审核时没有上限），发布接连变红。用户："目前 TubeMuse 仅我一人使用，Firefox 版亦然。可否暂时去掉签名这个环节，让以后的 Release 构建更为流畅？"——这是对 CLAUDE.md §2 第一条红线里"Firefox 版要能永久安装——交 Mozilla 签名"的变更，由用户本人提出，CLAUDE.md 同步加了一句。
+- **做法：默认关、一个开关就恢复，不删代码**
+  - `release.yml`：job 级环境变量 `FIREFOX_SIGNING` = 仓库变量 `FIREFOX_SIGNING` 为 `on`、或手动 Run workflow 勾了新加的 `sign_firefox` 时为 `on`，否则 `off`。`off` 时"Install Mozilla tools"和"Sign the Firefox package with Mozilla"两步跳过，另一步在运行摘要里写明这次没签、怎么恢复；打包、Chrome 冒烟测试、建 Release 都不看这个开关。默认（变量不存在）就是 `off`——不用用户去 GitHub 设任何东西。
+  - 发布页的安装说明跟着变（`scripts/release-notes.mjs`，从 `package.mjs` 里拆出来以便单测）：暂停时不提 `-signed.xpi`，未签名的那一行写明正式版 / Beta 临时载入、Developer Edition / Nightly 在 `about:config` 把 `xpinstall.signatures.required` 设为 `false` 后可以从文件安装（Mozilla Extension Workshop 的"签名与分发"一页：正式版和 Beta 必须签名，Developer Edition、Nightly 可以关掉这个检查）。
+  - 保留：`scripts/sign-firefox.mjs` 与 §100 的诊断、`tools/amo`、AMO 的两个 Secret、CI 的 `lint:firefox` 与 `test:sign`（PR 上照样验，恢复时不用重新调通）、Firefox manifest 的数据收集声明（不签名也无害，恢复时不用改）。
+- **代价（已告诉用户）**：之后的版本在 Firefox 正式版 / Beta 里只能临时载入，重启后要重新载入（扩展 ID 固定，本机数据还在）。已经永久装着的签名版（0.1.0.79）不会被未签名的新版原地升级；临时载入同一个 ID 的新版时，这次运行期间用的是新版，重启后多半回到装着的签名版（没有在这里实测）。想一直用新版又不签名，只能换 Developer Edition / Nightly。
+- **放弃**：① 整个删掉签名的代码和测试——恢复时要重新调通，用户说的是"暂时"；② 签名照交、但等不到或失败时不让发布变红（`continue-on-error`）——Release 看着绿了，可每一版仍然去排 Mozilla 的队、占着同一个版本号，人工审核的版本照样要手动下载上传，没有解决"流畅"；③ 只交不等（交上去就走，签好了再说）——同样排队，签好后还是要另外取回来。
+- **0.1.0.85 那一版**：已经交上去在 Mozilla 那边排队，不受影响；审核通过后照 §100 的说明手动下载、附到那一版的 Release。
+- **日后替换**：恢复签名只要在仓库 Variables 里设 `FIREFOX_SIGNING=on`；想彻底不再签名（例如长期只用 Developer Edition），再删 `sign-firefox.mjs`、`tools/amo`、`test:sign` 和两个 Secret，并改 CLAUDE.md。
