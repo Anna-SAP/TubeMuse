@@ -19,6 +19,7 @@ import { core } from './parts/core.mjs';
 import { dub } from './parts/dub.mjs';
 import { dubFull } from './parts/dub-full.mjs';
 import { emails } from './parts/emails.mjs';
+import { favorites } from './parts/favorites.mjs';
 import { muse } from './parts/muse.mjs';
 import { settings } from './parts/settings.mjs';
 import { story } from './parts/story.mjs';
@@ -27,7 +28,7 @@ import { suno } from './parts/suno.mjs';
 import { xyz } from './parts/xyz.mjs';
 
 /** @type {Record<string, (t: import('./harness.mjs').Harness) => Promise<void>>} */
-const PARTS = { core, subtitles, clips, emails, muse, settings, xyz, dub, 'dub-full': dubFull, story, bili, suno };
+const PARTS = { core, subtitles, clips, emails, muse, settings, xyz, dub, 'dub-full': dubFull, story, bili, suno, favorites };
 /** @type {Record<string, string[]>} */
 const SHARDS = JSON.parse(readFileSync(new URL('./shards.json', import.meta.url), 'utf8'));
 

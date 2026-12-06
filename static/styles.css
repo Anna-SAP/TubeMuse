@@ -2295,6 +2295,30 @@ a.bili-up:hover {
   margin-top: 8px;
 }
 
+/* 收藏的导出 / 导入（DECISIONS §99）：「小红书」「小宇宙」「Suno」页最下面一块；选了文件后先列出会怎样，确认了才导入 */
+.fav-backup {
+  margin-top: 12px;
+}
+.fav-backup h2 {
+  margin: 0 0 4px;
+}
+.fav-backup > .notice {
+  margin-top: 8px;
+}
+.fav-preview {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--info-soft);
+}
+.fav-preview p {
+  margin: 0;
+}
+.fav-lines {
+  margin: 4px 0 6px;
+  padding-left: 18px;
+}
+
 /* ── 中文配音（DECISIONS §74）── */
 .dub-delay {
   margin-top: 10px;

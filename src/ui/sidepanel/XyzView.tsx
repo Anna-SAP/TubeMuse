@@ -1,6 +1,7 @@
 // 小宇宙（DECISIONS §72）：当前标签页这一集的字幕（开关、显示方式、整集生成、下载）、片段快照、收藏、收听记录。
 // 状态来自注入小宇宙页面的脚本（只在本扩展内部传递）；字幕、收藏、收听记录来自本机存储。
-// 最下面是「关注的节目」（XyzFollows.tsx，DECISIONS §94）：名单里各个节目最新的几集，不管当前标签页是不是小宇宙都显示。
+// 下面是「关注的节目」（XyzFollows.tsx，DECISIONS §94）：名单里各个节目最新的几集，不管当前标签页是不是小宇宙都显示；
+// 最下面是收藏与关注的节目的导出 / 导入（FavoritesBackup.tsx，DECISIONS §99）。
 // 快照的波形和音频片段：向后台要这一段的音频（后台只读小宇宙 CDN 上的公开音频），在侧边栏里解码。
 
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
@@ -58,6 +59,7 @@ import { TagChips, TagEditor, TagFilterBar, TagManager } from '../shared/tags';
 import { SHORTCUTS_PAGE, SPEECH_PLATFORM } from '../../platform';
 import { canvasPng, drawCard } from './xyz-card';
 import { XyzFollowsPanel } from './XyzFollows';
+import { FavoritesBackup } from './FavoritesBackup';
 
 type Sub = 'captions' | 'snap' | 'saved' | 'listens';
 
@@ -993,6 +995,8 @@ export function XyzView() {
       {sub === 'listens' && <ListensPanel />}
       {/* 关注的节目的最新单集（DECISIONS §94）：不依赖当前标签页，四个子页下面都有 */}
       <XyzFollowsPanel />
+      {/* 收藏（单集、节目）和关注的节目的导出 / 导入（DECISIONS §99）：换浏览器时带过去 */}
+      <FavoritesBackup platform="xyz" />
     </div>
   );
 }
