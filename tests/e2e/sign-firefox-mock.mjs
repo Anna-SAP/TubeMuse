@@ -3,7 +3,8 @@
 // 让 scripts/sign-firefox.mjs 带着真的 web-ext（tools/amo）把整条路走一遍：
 //   上传 → 等校验 → 提交版本（带给审核员的说明）→ 上传源码包 → 等签名 → 下载签好的文件 → 核对 → 存成 -signed.xpi
 // 并核对：每个请求都带着用 AMO_JWT_SECRET 签的 JWT（iss = AMO_JWT_ISSUER）；凭据不出现在命令行和输出里；
-// 交上去的是 dist-firefox/ 的内容和这个提交的源码；校验不过、签好的文件被改过、缺凭据、Mozilla 要求先接受分发协议时都会失败并说明原因。
+// 交上去的是 dist-firefox/ 的内容和这个提交的源码；校验不过、签好的文件被改过、缺凭据、Mozilla 要求先接受分发协议、凭据不对时都会失败并说明原因
+// （认得出的情况报错第一句就是这一种的原因，§100）。
 // 需要 npm ci --prefix tools/amo。会构建一次 Firefox 版（dist-firefox/ 与 release/ 下一个测试版本号的 .xpi，结束时删掉）。
 import { spawn, spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
@@ -217,11 +218,32 @@ try {
 
   console.log('\n[Mozilla 要求先接受分发协议：上传被拒]');
   const agree = await runOnce({ agreement: true });
+  const agreeError = /^::error::(.*)$/m.exec(agree.output)?.[1] ?? '';
   check(
-    agree.run.status !== 0 && agree.output.includes('Distribution Agreement') && /接受分发协议/.test(agree.output) && agree.output.includes('addons.mozilla.org/developers/addon/api/key/'),
-    '失败，输出里有 Mozilla 的原话，也写明要用同一个账号去哪一页接受协议',
+    agree.run.status !== 0 && agree.output.includes('Distribution Agreement') && agree.output.includes('Building web extension from'),
+    '失败；web-ext 自己的输出（进度、Mozilla 的原话）照样出现在日志里',
   );
-  check(agree.summary.includes('Firefox 版没有签名成功') && !existsSync(signedOut) && agree.requests.every((r) => r.path.endsWith('/upload/')), '运行摘要里写明没有签名成功；没有往下提交版本，也没有存下文件');
+  check(
+    agreeError.startsWith('web-ext sign 没有成功：Mozilla 拒收了上传（403）') &&
+      agreeError.includes('addons.mozilla.org/developers/addon/api/key/') &&
+      agreeError.includes('Re-run failed jobs') &&
+      agreeError.includes('AMO_JWT_ISSUER') &&
+      !agreeError.includes('常见情况'),
+    `报错第一句就是这一种：要先接受协议、去哪一页、之后重新运行，接受过还被拒时查凭据是不是同一个账号的；不再列一串"常见情况"（${agreeError.slice(0, 60)}…）`,
+  );
+  check(
+    agree.summary.includes('Firefox 版没有签名成功') && agree.summary.includes('Mozilla 的原话："Please read and accept') && !existsSync(signedOut) && agree.requests.every((r) => r.path.endsWith('/upload/')),
+    '运行摘要里写明没有签名成功，附上 Mozilla 的原话；没有往下提交版本，也没有存下文件',
+  );
+
+  console.log('\n[凭据不对：Mozilla 回 401]');
+  const badKey = await runOnce({ env: { AMO_JWT_SECRET: `${SECRET}-wrong` } });
+  const badKeyError = /^::error::(.*)$/m.exec(badKey.output)?.[1] ?? '';
+  check(
+    badKey.run.status !== 0 && badKeyError.includes('不认这组凭据（401）') && badKeyError.includes('AMO_JWT_SECRET') && !existsSync(signedOut),
+    `报错第一句说凭据不对、去哪里更新（${badKeyError.slice(0, 50)}…）`,
+  );
+  check(!badKey.output.includes(`${SECRET}-wrong`) && !badKey.summary.includes(`${SECRET}-wrong`), '输出和运行摘要里没有那个（错的）secret');
 
   console.log('\n[没配凭据]');
   const nocred = await runOnce({ env: { AMO_JWT_SECRET: '' } });

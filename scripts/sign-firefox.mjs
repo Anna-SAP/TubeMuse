@@ -10,7 +10,8 @@
 //   2. web-ext sign --channel=unlisted：上传、等校验、等签名、下载签好的文件（不公开上架）；
 //   3. 核对签好的文件：有 Mozilla 的签名文件，除签名文件外和我们打的 .xpi 逐个文件一模一样，扩展 ID、版本号对得上；
 //   4. 存成 release/tubemuse-<版本>-firefox-signed.xpi，由工作流上传到这一版的 Release。
-import { execFileSync, spawnSync } from 'node:child_process';
+// 失败时从 web-ext 的输出里认出是哪一种情况（diagnoseSignFailure），报错的第一句就是这一种的原因和该做什么；认不出时列出常见情况。
+import { execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -44,6 +45,54 @@ export function approvalNotes(version, sha, repo) {
     'No OAuth client ID is injected in this build (local/config.json is absent), so the output is deterministic.',
     'The extension only talks to the services listed in the manifest (host_permissions / CSP connect-src); API keys are entered by the user and stored locally.',
   ].join('\n');
+}
+
+/**
+ * 从 web-ext sign 的输出里认出签名失败是哪一种情况，给出原因和该做什么（一段中文）；认不出时返回 undefined，由调用方列出常见情况。
+ * 认的都是 web-ext 自己的报错（`Upload failed: Forbidden`、`Approval: timeout exceeded.`、`Validation failed:`…）和 Mozilla 回的原话。
+ * @param {string} output web-ext 的输出（stdout + stderr）
+ * @param {string} version 这一版的版本号
+ * @returns {string | undefined}
+ */
+export function diagnoseSignFailure(output, version) {
+  // 2026-12-02 起真的碰到过（0.1.0.80–0.1.0.84）：Mozilla 更新了分发协议，账号重新接受之前上传一律回 403 和这句话（§96、§100）
+  if (/Firefox Add-on Distribution Agreement|Review Policies and Rules/i.test(output)) {
+    return (
+      `Mozilla 拒收了上传（403）：拿这组凭据（AMO_JWT_ISSUER / AMO_JWT_SECRET）的那个 Mozilla 账号还没有接受最新的分发协议和审核政策（Firefox Add-on Distribution Agreement、Review Policies and Rules）。` +
+      `用这个账号登录 ${AMO_API_KEY_PAGE} 接受协议——那一页显示出 JWT issuer 和 JWT secret 才算接受了——再到 Actions 里对这次发布点 "Re-run failed jobs"（${version} 还没被 Mozilla 收下，可以重交），或者等下一次合并出的新版本。` +
+      `已经接受过、重新运行还是这句话：多半是接受协议的账号和这组凭据不是同一个——那一页上的 JWT issuer 要和仓库 Secret AMO_JWT_ISSUER 一模一样；不一样就用那一页的 JWT issuer、JWT secret 更新这两个 Secret（GitHub 仓库 Settings → Secrets and variables → Actions），再重新运行。`
+    );
+  }
+  if (/failed: (?:Unauthorized|401)\b|authentication credentials|Signature has expired|Invalid JWT/i.test(output)) {
+    return (
+      `Mozilla 不认这组凭据（401）：AMO_JWT_ISSUER / AMO_JWT_SECRET 不对、被重新生成过或被吊销了。` +
+      `到 ${AMO_API_KEY_PAGE} 看 JWT issuer（需要时重新生成一组），更新仓库 Secret AMO_JWT_ISSUER、AMO_JWT_SECRET 后，对这次发布点 "Re-run failed jobs"（${version} 还没被 Mozilla 收下，可以重交）。`
+    );
+  }
+  if (/already exists|already been (?:submitted|uploaded)|Duplicate version/i.test(output)) {
+    return (
+      `${version} 这个版本号 Mozilla 已经收下过（同一个版本号只能提交一次，例如重新运行了这一步）。` +
+      `到 ${AMO_DEVELOPER_HUB} 找到 TubeMuse 的 ${version} 版：已经签好就下载，以 tubemuse-${version}-firefox-signed.xpi 手动上传到这一版的 Release；还在审就等它签完再下载。不要再重新运行这一步。`
+    );
+  }
+  if (/Approval: timeout exceeded/i.test(output)) {
+    return (
+      `已经交给 Mozilla、校验也过了，但 ${APPROVAL_TIMEOUT_MS / 60_000} 分钟内没签完（Mozilla 说最长可能 24 小时）。` +
+      `签完后到 ${AMO_DEVELOPER_HUB} 找到 TubeMuse 的 ${version} 版，下载签好的文件，以 tubemuse-${version}-firefox-signed.xpi 手动上传到这一版的 Release；或者等下一次合并出的新版本。不要重新运行这一步：同一个版本号只能提交一次。`
+    );
+  }
+  if (/Validation: timeout exceeded/i.test(output)) {
+    return `Mozilla 的校验 10 分钟内没出结果（多半是 Mozilla 那边排队）。${version} 还没提交成版本，可以对这次发布点 "Re-run failed jobs" 重交，或者等下一次合并出的新版本。`;
+  }
+  if (/Validation failed/i.test(output)) {
+    return `Mozilla 的校验没通过：问题见上面 "Validation failed" 后面列出的 messages。按列出的问题改（本机 npm run lint:firefox 跑的是同一套检查），下一次合并出的新版本会重新提交。`;
+  }
+  return undefined;
+}
+
+/** Mozilla 在应答里写的原话（"detail" 字段），放进运行摘要，不用翻日志 @param {string} output */
+function mozillaDetail(output) {
+  return /"detail":\s*"((?:[^"\\]|\\.)*)"/.exec(output)?.[1];
 }
 
 /**
@@ -99,14 +148,14 @@ function summary(msg) {
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${msg}\n`);
 }
 
-/** @param {string} msg @returns {never} */
-function fail(msg) {
+/** @param {string} msg @param {string} [more] 只写进运行摘要的补充（例如 Mozilla 的原话） @returns {never} */
+function fail(msg, more) {
   console.error(`::error::${msg.replace(/\n/g, ' ')}`);
-  summary(`### Firefox 版没有签名成功\n\n${msg}\n`);
+  summary(`### Firefox 版没有签名成功\n\n${msg}\n${more ? `\n${more}\n` : ''}`);
   process.exit(1);
 }
 
-function main() {
+async function main() {
   const root = join(dirname(fileURLToPath(import.meta.url)), '..');
   const version = process.argv.find((a) => a.startsWith('--version='))?.slice('--version='.length) ?? '';
   if (!isManifestVersion(version)) fail(`版本号 ${version || '（没给）'} 不对：用 --version=0.1.0.51 这样的写法`);
@@ -149,27 +198,52 @@ function main() {
     const artifacts = join(work, 'signed');
 
     console.log(`把 TubeMuse ${version}（Firefox 版）交给 Mozilla 签名（自行分发，不公开上架），最多等 ${APPROVAL_TIMEOUT_MS / 60_000} 分钟…`);
-    const run = spawnSync(
-      process.execPath,
-      [
-        webExt,
-        'sign',
-        '--channel=unlisted',
-        `--source-dir=${dist}`,
-        `--artifacts-dir=${artifacts}`,
-        `--upload-source-code=${source}`,
-        `--amo-metadata=${metadata}`,
-        `--approval-timeout=${APPROVAL_TIMEOUT_MS}`,
-        '--timeout=600000',
-        '--no-input',
-        '--no-config-discovery',
-        ...(amoBase ? [`--amo-base-url=${amoBase}`] : []),
-      ],
-      { cwd: root, stdio: 'inherit', env: { ...process.env, WEB_EXT_API_KEY: issuer, WEB_EXT_API_SECRET: secret } },
-    );
-    if (run.status !== 0) {
+    // 输出边收边转到终端（等签名的二十几分钟里看得到进度），同时留一份给 diagnoseSignFailure 认原因（§100）
+    let output = '';
+    /** @param {Buffer} chunk */
+    const keep = (chunk) => {
+      output = (output + chunk.toString()).slice(-200_000);
+    };
+    const status = await new Promise((done) => {
+      const child = spawn(
+        process.execPath,
+        [
+          webExt,
+          'sign',
+          '--channel=unlisted',
+          `--source-dir=${dist}`,
+          `--artifacts-dir=${artifacts}`,
+          `--upload-source-code=${source}`,
+          `--amo-metadata=${metadata}`,
+          `--approval-timeout=${APPROVAL_TIMEOUT_MS}`,
+          '--timeout=600000',
+          '--no-input',
+          '--no-config-discovery',
+          ...(amoBase ? [`--amo-base-url=${amoBase}`] : []),
+        ],
+        { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, WEB_EXT_API_KEY: issuer, WEB_EXT_API_SECRET: secret } },
+      );
+      child.stdout.on('data', (/** @type {Buffer} */ d) => {
+        process.stdout.write(d);
+        keep(d);
+      });
+      child.stderr.on('data', (/** @type {Buffer} */ d) => {
+        process.stderr.write(d);
+        keep(d);
+      });
+      child.on('error', (e) => {
+        keep(Buffer.from(String(e)));
+        done(-1);
+      });
+      child.on('close', (code) => done(code));
+    });
+    if (status !== 0) {
+      const said = mozillaDetail(output);
+      const more = said ? `Mozilla 的原话："${said}"` : undefined;
+      const diagnosis = diagnoseSignFailure(output, version);
+      if (diagnosis) fail(`web-ext sign 没有成功：${diagnosis}这一版的 Chrome 包和未签名的 .xpi 已经照常发布。`, more);
       fail(
-        `web-ext sign 没有成功（退出码 ${run.status}），原因见上面的输出。常见情况：` +
+        `web-ext sign 没有成功（退出码 ${status}），原因见上面的输出。常见情况：` +
           `① 等签名超时——Mozilla 签完后到 ${AMO_DEVELOPER_HUB} 找到 TubeMuse 的 ${version} 版下载签好的文件，手动上传到这一版的 Release，或者等下一次合并出的新版本；` +
           '② 这个版本号已经提交过（同一版本号在 Mozilla 那边只能提交一次，例如重新运行了这一步）——同样去开发者中心下载；' +
           '③ 校验没通过——按输出里列的问题改，下一版会重新提交；④ 凭据不对——检查 AMO_JWT_ISSUER / AMO_JWT_SECRET；' +
@@ -177,6 +251,7 @@ function main() {
           `⑤ 输出里写着 "Please read and accept our Firefox Add-on Distribution Agreement"——Mozilla 要求（重新）接受分发协议：用拿这组凭据的那个账号登录 ${AMO_API_KEY_PAGE} 接受协议，` +
           '再重新运行这一步（这个版本号还没被 Mozilla 收下，可以重交），或者等下一次合并出的新版本。' +
           '这一版的 Chrome 包和未签名的 .xpi 已经照常发布。',
+        more,
       );
     }
     const files = existsSync(artifacts) ? readdirSync(artifacts).filter((f) => f.endsWith('.xpi')) : [];
@@ -198,4 +273,6 @@ function main() {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) main();
+if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+  main().catch((e) => fail(`签名脚本出错：${e instanceof Error ? e.message : String(e)}`));
+}
