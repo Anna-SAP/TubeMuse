@@ -2658,3 +2658,15 @@ Web Speech API。检测 `SpeechRecognition.available({processLocally:true})`：�
 - **不变的**：网络出口、权限、manifest、注入脚本一项不变；"导出全部数据""清空"不变（收藏的存储键没变）；收藏的存储结构不变。
 - **验证**：单测 `tests/unit/favorites-file.test.ts`（三页导出再导入原样回来、同一文件导两次不变、标签 / 收藏时间 / 缺的信息的合并、小红书发布时间升级与 `xsec_token`、最新笔记取新的、关注的节目的顺序 / 名称 / 读到的几集 / 失败记录、预置名单的例外及其边界、上限、标签超限、先看后写且按写入那一刻合并、各种认不出的文件、坏条目计数与 `__proto__`、BOM、全量导出的文件、导出里没有 Key）；e2e `tests/e2e/parts/favorites.mjs`（在 Chromium 里点按钮真的下载、真的选文件：三页各导出 → 把存储换成"另一个浏览器"已有的收藏 → 导入前的说明 → 确认后的并集；取消不写；同一文件再导一次不变；新浏览器预置名单被换成文件里的；在 Suno 页选小红书的文件被拦下；导入到空的浏览器原样回来；全程侧边栏没发任何请求；跑在 `subtitles` 那一组的最后）。还要用户手测的见 README"首次测试打卡清单"（两个真浏览器之间搬一次）。
 - **日后如何替换**：存储结构变了时，旧文件靠各自的 `sanitize*` 读；结构不兼容时把 `FAVORITES.formatVersion` 加一，`parseFavoritesFile` 里按版本转换。别的收藏（B 站、eMails）要加同样的功能：在 `PLATFORM_KEYS` 加一项、写一个合并函数，页面里放一个 `<FavoritesBackup platform=…>`。
+
+## 100. Firefox 签名失败时报错直说是哪一种情况（2026-12-06，用户要求）
+
+- **起因**：2026-12-02 到 12-06 连续五次发布（Release #31–#35，0.1.0.80–0.1.0.84）都停在"交 Mozilla 签名"：addons.mozilla.org 对上传回 403——"Please read and accept our Firefox Add-on Distribution Agreement as well as our Review Policies and Rules…"（§96 记过第一次）。五版 Release 的 Chrome `.zip` / `.crx` 和未签名的 `.xpi` 都照常发布了，缺的只是 `-firefox-signed.xpi`；能在 Firefox 里永久安装的最新一版停在 0.1.0.79。查日志时发现：报错那一行（`::error::`，也是 Actions 页上的注释）先列 ①–④ 四种别的情况，真正的原因是排在最后的第 ⑤ 条，一眼看不出。用户接受协议后重跑 #35（15:13），Mozilla 仍回同一句话——说明接受协议的那个账号和仓库里的凭据多半不是同一个，这也该在报错里说到。
+- **改了什么**（`scripts/sign-firefox.mjs`）
+  - `diagnoseSignFailure(output, version)`：从 web-ext 的输出认出是哪一种——要先接受分发协议（403 + 那句原话）、凭据不对（`failed: Unauthorized` / 401、`authentication credentials`…）、版本号已经交过（`already exists`）、等签名超时（`Approval: timeout exceeded.`）、校验超时（`Validation: timeout exceeded.`）、校验没过（`Validation failed`）。认出时报错的第一句就是这一种的原因和该做什么（去哪一页、能不能重新运行、要不要手动上传）；认不出时照旧列出常见情况，不硬猜。认的是 web-ext 自己的报错格式（读过 `tools/amo` 里钉死的 web-ext 的 `submit-addon.js`）和 Mozilla 回的原话（真实日志）。
+  - 协议那一种多说一句：接受过、重新运行还是这句话时，多半是接受协议的账号和这组凭据不是同一个——API key 那一页上的 JWT issuer 要和 Secret `AMO_JWT_ISSUER` 一样，不一样就用那一页的凭据更新两个 Secret。凭据本身不打印（日志里不出现 issuer / secret，§2 红线）。
+  - 运行摘要里附上 Mozilla 的原话（应答里的 `detail`），不用翻日志。
+  - **推翻 §96 放弃的那条**：§96 不让脚本读 web-ext 的输出，理由是"先收下再判断就看不到进度"。这次改成**边收边转**：子进程的 stdout / stderr 接管道，每一块一到就原样写到终端，同时留最后 200 KB 给 `diagnoseSignFailure`——等签名的二十几分钟里进度照样实时可见。CI 上 stdout 本来就是管道，web-ext 的输出没有区别。
+- **验证**：单测（`tests/unit/release.test.mjs`）用五次发布日志里的原样输出，以及按 web-ext 报错格式写的另外几种；认不出的、版本号或文件大小里带 401 的不误判。`npm run test:sign`（假 AMO、真 web-ext）：协议那一种报错第一句就是原因、不再列一串常见情况，web-ext 自己的输出照样在日志里，运行摘要附上原话；新加"凭据不对"（用错的 secret，假 AMO 回 401）——报错说去哪里更新，输出里没有那个 secret。
+- **放弃**：自动重试——这几种都要人处理（接受协议、换凭据、手动下载），重试只会再被拒一次，同一版本号交过了还会让情况更糟。
+- **日后替换**：web-ext 升级、Mozilla 换了措辞时，看真实日志里的原话，改 `diagnoseSignFailure` 里的正则和单测里的样本；认不出时脚本退回到常见情况的列表，不会因此不报错。

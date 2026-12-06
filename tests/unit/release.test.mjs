@@ -12,7 +12,7 @@ import { extensionIdFromPublicKey } from '../../scripts/gen-key.mjs';
 import { SECRET_NAME, signingKeyFromSecret } from '../../scripts/release-key.mjs';
 import { isManifestVersion, releaseVersion } from '../../scripts/version.mjs';
 import { FIREFOX_ADDON_ID, FIREFOX_DATA_COLLECTION } from '../../scripts/firefox.mjs';
-import { approvalNotes, verifySignedXpi } from '../../scripts/sign-firefox.mjs';
+import { AMO_API_KEY_PAGE, AMO_DEVELOPER_HUB, approvalNotes, diagnoseSignFailure, verifySignedXpi } from '../../scripts/sign-firefox.mjs';
 import { readZipEntry, zipDirectory } from '../../scripts/zip.mjs';
 
 /** @param {'pkcs8' | 'pkcs1'} type */
@@ -334,5 +334,55 @@ describe('Firefox 版的 Mozilla 签名（DECISIONS §71）', () => {
     // 主项目不依赖它：扩展的 npm ci 不变
     const main = JSON.parse(readFileSync(new URL('package.json', root), 'utf8'));
     expect(main.devDependencies['web-ext']).toBeUndefined();
+  });
+});
+
+describe('签名失败时认出是哪一种情况（DECISIONS §100）', () => {
+  // 2026-12-02 到 12-06 五次发布（0.1.0.80–0.1.0.84）日志里 web-ext 的原样输出
+  const AGREEMENT = [
+    'Building web extension from /home/runner/work/TubeMuse/TubeMuse/dist-firefox',
+    '',
+    'WebExtError: Upload failed: Forbidden',
+    '{',
+    '  "detail": "Please read and accept our Firefox Add-on Distribution Agreement as well as our Review Policies and Rules by visiting https://addons.mozilla.org/en-US/developers/addon/api/key/"',
+    '}',
+    '    at file:///home/runner/work/TubeMuse/TubeMuse/tools/amo/node_modules/web-ext/lib/cmd/sign.js:102:13',
+  ].join('\n');
+
+  it('要先接受分发协议：说清是账号的事、去哪一页、之后重新运行；接受过还被拒时查是不是同一个账号的凭据', () => {
+    const d = diagnoseSignFailure(AGREEMENT, '0.1.0.84') ?? '';
+    expect(d).toContain('403');
+    expect(d).toContain('分发协议');
+    expect(d).toContain(AMO_API_KEY_PAGE);
+    expect(d).toContain('Re-run failed jobs');
+    expect(d).toContain('0.1.0.84 还没被 Mozilla 收下，可以重交');
+    expect(d).toContain('AMO_JWT_ISSUER');
+    expect(d).toMatch(/不是同一个/);
+  });
+
+  it('凭据不对（401）、版本号交过、等签名超时、校验超时、校验没过：各说各的去处', () => {
+    const auth = diagnoseSignFailure('WebExtError: Upload failed: Unauthorized\n{\n  "detail": "Incorrect authentication credentials."\n}', '0.1.0.84') ?? '';
+    expect(auth).toContain('401');
+    expect(auth).toContain('AMO_JWT_SECRET');
+    const dup = diagnoseSignFailure('WebExtError: Validation failed:\n{ "messages": [{ "message": "Version 0.1.0.84 already exists." }] }', '0.1.0.84') ?? '';
+    expect(dup).toContain('只能提交一次');
+    expect(dup).toContain(AMO_DEVELOPER_HUB);
+    expect(dup).toContain('不要再重新运行');
+    const approval = diagnoseSignFailure(
+      'WebExtError: Approval: timeout exceeded. When approved the signed XPI file can be downloaded from https://addons.mozilla.org/en-US/developers/addon/x/versions/123',
+      '0.1.0.84',
+    ) ?? '';
+    expect(approval).toContain('25 分钟内没签完');
+    expect(approval).toContain('tubemuse-0.1.0.84-firefox-signed.xpi');
+    expect(approval).toContain('不要重新运行');
+    expect(diagnoseSignFailure('WebExtError: Validation: timeout exceeded.', '0.1.0.84')).toContain('可以对这次发布点 "Re-run failed jobs" 重交');
+    expect(diagnoseSignFailure('WebExtError: Validation failed:\n{ "messages": [{ "type": "error", "message": "x" }] }', '0.1.0.84')).toContain('校验没通过');
+  });
+
+  it('认不出的不硬猜：返回 undefined，由脚本列出常见情况', () => {
+    expect(diagnoseSignFailure('WebExtError: Upload failed: Bad Gateway.', '0.1.0.84')).toBeUndefined();
+    expect(diagnoseSignFailure('', '0.1.0.84')).toBeUndefined();
+    // 版本号、文件大小里的 401 不算"凭据不对"
+    expect(diagnoseSignFailure('Building web extension from dist-firefox (401 KB)\nWebExtError: Patch request failed: 500.', '0.1.0.401')).toBeUndefined();
   });
 });
