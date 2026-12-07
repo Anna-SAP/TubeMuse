@@ -674,7 +674,8 @@ if (!firefox) {
   const companion = new URL(ENDPOINTS.voiceCompanion);
   if (companion.hostname !== '127.0.0.1') fail(`换声的伴随服务地址必须是 127.0.0.1（现在是 ${companion.hostname}）：声音不得发往别的机器。`);
   if (!e2e && origins.filter((o) => o.startsWith('http://')).join() !== companion.origin) fail('网络出口里唯一允许的非 https 地址是换声的本机伴随服务（127.0.0.1）。');
-} else if (origins.some((o) => o.startsWith('http://'))) {
+} else if (!e2e && origins.some((o) => o.startsWith('http://'))) {
+  // 测试版的出口全是本机 mock（http://127.0.0.1:47321），不在此列；正式版里有没有本机测试地址由下面的产物检查把关
   fail('Firefox 版的网络出口里不应有非 https 地址（换声的本机伴随服务只在 Chrome 版）。');
 }
 
