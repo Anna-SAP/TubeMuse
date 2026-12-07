@@ -50,7 +50,10 @@ def main(argv: list[str] | None = None) -> int:
     info = holder.engine.info() if holder.engine else {}
     print(f"就绪（{info.get('device')}，{info.get('threads')} 线程）。保持这个窗口开着；按 Ctrl+C 退出。", file=sys.stderr, flush=True)
     try:
-        threading.Event().wait()
+        # 一小段一小段地等：Windows 上（Python 3.13 及更早）不带时限的等待收不到 Ctrl+C
+        forever = threading.Event()
+        while not forever.wait(0.5):
+            pass
     except KeyboardInterrupt:
         print("\n已退出。", file=sys.stderr)
     finally:

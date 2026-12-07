@@ -96,6 +96,10 @@ class ConvertRequest:
     voice: str
 
 
+#: /v1/score 里要认的那一块最短多少个样本（0.1 秒）
+MIN_SCORE_SAMPLES = SAMPLE_RATE // 10
+
+
 def parse_enroll(body: dict) -> bytes:
     return decode_pcm(body.get("pcm"), min_sec=ENROLL_MIN_SEC, max_sec=ENROLL_MAX_SEC, what="样本")
 
@@ -105,6 +109,9 @@ def parse_score(body: dict) -> ScoreRequest:
     n = len(pcm) // 2
     start = integer(body.get("chunkStart"), "chunkStart", low=0, high=n)
     length = integer(body.get("chunkLen"), "chunkLen", low=1, high=n - start)
+    if length < MIN_SCORE_SAMPLES:
+        # 再短，声纹模型一帧都凑不出来（算出来的是 NaN 或直接报错）
+        raise BadRequest("too_short", "要认的这一块太短")
     raw = body.get("speakers")
     if not isinstance(raw, list) or not raw or len(raw) > MAX_SPEAKERS:
         raise BadRequest("bad_speakers", "speakers 应是 1 到 16 个说话人")

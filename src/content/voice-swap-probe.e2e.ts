@@ -6,7 +6,20 @@ export function attachVoiceProbe(ctx: AudioContext, out: AudioNode, video: HTMLV
   analyser.fftSize = 2048;
   out.connect(analyser);
   const buf = new Float32Array(analyser.fftSize);
-  const log: [number, number, number, number][] = [];
+  const log: [number, number, number, number, number][] = [];
+  // 延后的那张画布此刻画的是什么（中间偏下一小块的灰度；测试片源的灰度随时间线性变亮）：拿它和此刻出去的声音对，
+  // 量的才是"看到的"和"听到的"差多少——video.currentTime 在机器很忙时和真正送进来的声音能差出零点几秒，不能当尺子
+  // 用不属于页面的离屏画布读（换声脚本往页面里只许创建那一张画布，构建时检查）
+  const g = new OffscreenCanvas(4, 4).getContext('2d', { willReadFrequently: true });
+  const shownGray = (): number => {
+    const c = document.querySelector<HTMLCanvasElement>('canvas[data-tubemuse="voice-swap"]');
+    if (!c || !g || !c.width || !c.height) return -1;
+    g.drawImage(c, c.width * 0.45, c.height * 0.6, c.width * 0.1, c.height * 0.1, 0, 0, 4, 4);
+    const d = g.getImageData(0, 0, 4, 4).data;
+    let sum = 0;
+    for (let i = 0; i < d.length; i += 4) sum += d[i]!;
+    return Math.round((sum / 16) * 10) / 10;
+  };
   setInterval(() => {
     if (ctx.state !== 'running') return;
     analyser.getFloatTimeDomainData(buf);
@@ -26,7 +39,7 @@ export function attachVoiceProbe(ctx: AudioContext, out: AudioNode, video: HTMLV
     }
     const rms = Math.sqrt(sum / buf.length);
     const hz = crossings > 0 ? (crossings * ctx.sampleRate) / (last - first) : 0;
-    log.push([Math.round(ctx.currentTime * 1000) / 1000, Math.round(video.currentTime * 1000) / 1000, Math.round(hz), Math.round(rms * 10000) / 10000]);
+    log.push([Math.round(ctx.currentTime * 1000) / 1000, Math.round(video.currentTime * 1000) / 1000, Math.round(hz), Math.round(rms * 10000) / 10000, shownGray()]);
     if (log.length > 900) log.shift();
     document.documentElement.setAttribute('data-voice-probe', JSON.stringify(log));
   }, 50);

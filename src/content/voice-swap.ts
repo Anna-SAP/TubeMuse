@@ -38,6 +38,12 @@ import {
   type VoiceStats,
   type VoiceSwapSettings,
   type VoiceTabState,
+  type VolumeChange,
+  volumePlan,
+  frameQueueCapacity,
+  noteVolume,
+  soundContinues,
+  wrappedToStart,
 } from '../core/voice-swap';
 import { captureVideoStream } from './capture-stream';
 import { attachVoiceProbe } from './voice-swap-probe';
@@ -148,12 +154,22 @@ interface Session {
   delaySec: number;
   delay: DelayNode;
   origGain: GainNode;
+  /** 延后的原声出去之前再乘一道：现在的音量 ÷ 这段声音被取走时的音量（静音、调音量立刻听得出来，见 volumePlan） */
+  origVol: GainNode;
+  /** 这几秒里视频的音量是怎么变的（第一条当作"一直如此"） */
+  volumes: VolumeChange[];
+  /** 前两次取声音时用的倍数：音量刚调低时，缓冲里前一截还是原来的音量，不能按新的倍数放大 */
+  tapScales: [number, number];
   convBus: GainNode;
   tap: AudioNode[];
   proc: ScriptProcessorNode;
   clock: AudioBufferSourceNode;
   clockStartFrame: number;
   port: chrome.runtime.Port;
+  /** 上一次往后台发消息是什么时候（Date.now()）：太久没发就补一条空的，别让后台睡着 */
+  lastPost: number;
+  /** 最近几次重新连后台的时间：连着断就不再试 */
+  reconnects: number[];
   events: AbortController;
   canvas: HTMLCanvasElement;
   g: CanvasRenderingContext2D;
@@ -189,8 +205,10 @@ interface Session {
   lastFrameAt: number;
   needPoster: boolean;
   bufferingUntil: number;
-  /** 放完了：把延后的最后几秒放完再停钟 */
+  /** 放完了、换了片源（进广告、接着放下一个）：把延后线里的最后几秒放完再停钟 */
   drainUntil: number;
+  /** 视频上一次报的播放位置（看是不是放到结尾自己从头再放） */
+  lastTime: number;
   boxKey: string;
   styleKey: string;
   styleAt: number;
@@ -215,12 +233,74 @@ function volumeOf(v: HTMLVideoElement): number {
   return v.muted ? 0 : v.volume;
 }
 
+function applyVolumePlan(s: Session): void {
+  const now = s.ctx.currentTime;
+  const plan = volumePlan(s.volumes, now, s.delaySec, VOICE_SWAP.volume.marginSec);
+  const gain = s.origVol.gain;
+  gain.cancelScheduledValues(0);
+  gain.setTargetAtTime(plan.value, now, 0.005);
+  for (const e of plan.events) gain.setTargetAtTime(e.value, e.at, 0.005);
+}
+
+/** 你调了音量 / 点了静音：换好的声音立刻跟上；延后线里的原声带的是几秒前的音量，出口上补回来 */
+function onVolume(s: Session): void {
+  const level = volumeOf(s.video);
+  s.convBus.gain.value = level;
+  if (noteVolume(s.volumes, s.ctx.currentTime, level, s.delaySec, VOICE_SWAP.volume.marginSec)) applyVolumePlan(s);
+}
+
+/** 延后线清空了：里面不再有"几秒前的音量"的声音 */
+function resetVolume(s: Session): void {
+  s.volumes = [{ at: 0, level: volumeOf(s.video) }];
+  s.convBus.gain.value = s.volumes[0]!.level;
+  applyVolumePlan(s);
+}
+
 function post(s: Session, m: VoicePortRequest): void {
   try {
     s.port.postMessage(m);
+    s.lastPost = Date.now();
   } catch {
-    // 连接断了（扩展重新加载）：tick 里会发现并关掉
+    // 连接断了：后台休眠的话 onDisconnect 里重新连；扩展被重新加载的话 tick 里会发现并关掉
   }
+}
+
+/** 这个连接上的回话和断开都记在这一次换声名下（重新连过之后，旧连接上迟到的事件不算数） */
+function wirePort(s: Session, port: chrome.runtime.Port): void {
+  s.port = port;
+  port.onMessage.addListener((m: VoicePortReply) => {
+    if (session === s && s.port === port) onReply(s, m);
+  });
+  port.onDisconnect.addListener(() => {
+    if (session !== s || s.port !== port) return;
+    if (alive() && reconnect(s)) return;
+    stop();
+    note = '和扩展后台的连接断了，换声已关闭（原声照常播放）。需要的话再开一次。';
+    want = false;
+    pushState();
+  });
+}
+
+/**
+ * 后台休眠后连接会断（暂停着的标签页在后台放久了，定时器被浏览器放慢，空消息也救不了）：扩展还在的话重新连上接着用，
+ * 延后线和画面都不动。断开时还没回来的那几块等不到结果，放的是原声。短时间内连着断（后台不认这个页面）就不再试。
+ */
+function reconnect(s: Session): boolean {
+  const now = Date.now();
+  s.reconnects = s.reconnects.filter((t) => now - t < VOICE_SWAP.port.reconnectWindowMs);
+  if (s.reconnects.length >= VOICE_SWAP.port.maxReconnects) return false;
+  s.reconnects.push(now);
+  try {
+    wirePort(s, chrome.runtime.connect({ name: VOICE_SWAP_PORT }));
+  } catch {
+    return false;
+  }
+  s.jobs.clear();
+  s.stats.reconnects = (s.stats.reconnects ?? 0) + 1;
+  // 新的后台不记得上一块是谁：从头认；顺便问一声伴随服务在不在
+  post(s, { type: 'hello' });
+  post(s, { type: 'reset' });
+  return true;
 }
 
 function startSegment(s: Session, startFrame: number): void {
@@ -262,7 +342,7 @@ function sendJob(s: Session, job: VoiceChunkJob): void {
   const startAt = s.segStartFrame / s.ctx.sampleRate + (job.seq * VOICE_CHUNK.len) / VOICE_SWAP.sampleRate;
   const playAt = startAt + s.delaySec;
   // 黑名单空着、或视频静音着：不用送（放原声）
-  if (!enabledSpeakers || volumeOf(s.video) < 0.02) return;
+  if (!enabledSpeakers || volumeOf(s.video) < VOICE_SWAP.volume.min) return;
   s.stats.chunks++;
   s.jobs.set(job.seq, playAt);
   post(s, {
@@ -378,7 +458,7 @@ function onReply(s: Session, m: VoicePortReply): void {
   s.lastKeep = reason;
 }
 
-/** 延后线里的声音和排着队的画面全部作废，从现在重新攒（拖动、换视频、改了延后秒数）。之后的几秒是静止画面、没有声音。 */
+/** 延后线里的声音和排着队的画面全部作废，从现在重新攒（拖动、改了延后秒数）。之后的几秒是静止画面、没有声音。 */
 function flush(s: Session): void {
   const ctx = s.ctx;
   const now = ctx.currentTime;
@@ -414,13 +494,14 @@ function flush(s: Session): void {
   s.needPoster = true;
   s.bufferingUntil = now + s.delaySec;
   s.drainUntil = 0;
+  resetVolume(s);
   post(s, { type: 'reset' });
 }
 
-/** 视频暂停时把钟停住（延后线里还没放出来的那几秒留着，继续播放时接着放）；放完了让最后几秒放完再停。 */
+/** 视频暂停时把钟停住（延后线里还没放出来的那几秒留着，继续播放时接着放）；放完了、换了片源，让最后几秒放完再停。 */
 function syncClock(s: Session): void {
   const v = s.video;
-  const run = !v.paused || (v.ended && s.ctx.currentTime < s.drainUntil);
+  const run = !v.paused || s.ctx.currentTime < s.drainUntil;
   if (run && s.ctx.state === 'suspended') void s.ctx.resume().catch(() => undefined);
   else if (!run && s.ctx.state === 'running') void s.ctx.suspend().catch(() => undefined);
 }
@@ -445,10 +526,13 @@ function paint(s: Session, frame: ImageBitmap): void {
   }
   const g = s.g;
   g.drawImage(frame, 0, 0);
+  // 画上第一帧才露出来（开的时候视频暂停着的话还没有帧：先不盖住视频，免得一块黑）
+  if (c.style.visibility) c.style.visibility = '';
   if (!settings.badge) return;
   const buffering = s.ctx.currentTime < s.bufferingUntil;
   const who = buffering ? undefined : audibleNow(s);
-  const text = buffering ? '换声：正在缓冲…' : who ? `换声 · ${names[who.speakerId] ?? '黑名单里的人'}` : '';
+  // 这张画布在页面里，页面自己的脚本读得到上面的像素：角标只写"换声中"，不写黑名单里的人的名字（名字在侧边栏里显示）
+  const text = buffering ? '换声：正在缓冲…' : who ? '换声中' : '';
   if (!text) return;
   const size = Math.max(12, Math.round(c.height * 0.034));
   g.font = `600 ${size}px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`;
@@ -643,18 +727,24 @@ async function engage(): Promise<void> {
   }
 }
 
+/** 排队等着显示的画面最多存几帧：按延后的秒数定（延后改长了要跟着变大，不然到点的帧早被挤掉，画面就停住了） */
+function newFrameQueue(delaySec: number): FrameQueue<ImageBitmap> {
+  return new FrameQueue<ImageBitmap>((f) => f.close(), frameQueueCapacity(delaySec));
+}
+
 function start(video: HTMLVideoElement, wiring: Wiring, ctx: AudioContext, port: chrome.runtime.Port): void {
   const sr = ctx.sampleRate;
   const delaySec = settings.delaySec;
   const delay = ctx.createDelay(VOICE_SWAP.delay.maxSec + 1);
   delay.delayTime.value = delaySec;
   const origGain = ctx.createGain();
+  const origVol = ctx.createGain();
   const convBus = ctx.createGain();
-  convBus.gain.value = volumeOf(video);
   origGain.gain.setValueAtTime(0, ctx.currentTime);
   wiring.src.connect(delay);
   delay.connect(origGain);
-  origGain.connect(wiring.out);
+  origGain.connect(origVol);
+  origVol.connect(wiring.out);
   convBus.connect(wiring.out);
   ramp(wiring.direct.gain, 0, ctx);
 
@@ -685,11 +775,11 @@ function start(video: HTMLVideoElement, wiring: Wiring, ctx: AudioContext, port:
   const canvas = document.createElement('canvas');
   canvas.setAttribute('aria-hidden', 'true');
   canvas.dataset.tubemuse = 'voice-swap';
-  canvas.style.cssText = 'position:absolute;margin:0;padding:0;border:0;pointer-events:none;background:#000;display:block;';
+  canvas.style.cssText = 'position:absolute;margin:0;padding:0;border:0;pointer-events:none;background:#000;display:block;visibility:hidden;';
   const g = canvas.getContext('2d', { alpha: false });
   if (!g) {
     port.disconnect();
-    for (const n of [delay, origGain, convBus, up, split, merge, proc, sink]) n.disconnect();
+    for (const n of [delay, origGain, origVol, convBus, up, split, merge, proc, sink]) n.disconnect();
     wiring.src.disconnect(delay);
     wiring.src.disconnect(up);
     ramp(wiring.direct.gain, 1, ctx);
@@ -704,16 +794,21 @@ function start(video: HTMLVideoElement, wiring: Wiring, ctx: AudioContext, port:
     delaySec,
     delay,
     origGain,
+    origVol,
+    volumes: [],
+    tapScales: [Infinity, Infinity],
     convBus,
     tap: [up, split, merge, sink],
     proc,
     clock,
     clockStartFrame,
     port,
+    lastPost: Date.now(),
+    reconnects: [],
     events,
     canvas,
     g,
-    queue: new FrameQueue<ImageBitmap>((f) => f.close(), Math.ceil((delaySec + 1) * VOICE_SWAP.frame.maxFps) + 8),
+    queue: newFrameQueue(delaySec),
     generation: 0,
     epoch: 0,
     // 时钟接上后的头 0.35 秒不取（锯齿波还没开始，时间算不准）
@@ -737,6 +832,7 @@ function start(video: HTMLVideoElement, wiring: Wiring, ctx: AudioContext, port:
     needPoster: true,
     bufferingUntil: ctx.currentTime + delaySec,
     drainUntil: 0,
+    lastTime: video.currentTime,
     boxKey: '',
     styleKey: '',
     styleAt: 0,
@@ -757,7 +853,11 @@ function start(video: HTMLVideoElement, wiring: Wiring, ctx: AudioContext, port:
     const right = input.getChannelData(1);
     // 取到的声音已经乘过视频的音量：除回去，让伴随服务拿到的是正常响度（换好的声音再按音量放出来）
     const volume = volumeOf(video);
-    const scale = volume >= 0.02 ? 0.5 / volume : 0;
+    const scaleNow = volume >= VOICE_SWAP.volume.min ? 0.5 / volume : 0;
+    // 音量刚调低（倍数变大）时，这个缓冲里前一截还是原来的音量：取最近三次里最小的倍数，只会偏轻、不会爆音。
+    // 静音着的缓冲里什么都没有，不参与比较（记成无穷大）——不然取消静音后头两个缓冲的声音会被白白抹掉
+    const scale = Math.min(scaleNow, s.tapScales[0], s.tapScales[1]);
+    s.tapScales = [volume >= VOICE_SWAP.volume.min ? scaleNow : Infinity, s.tapScales[0]];
     const mono = new Float32Array(n);
     for (let i = 0; i < n; i++) mono[i] = (left[i]! + right[i]!) * scale;
     s.pending.push({ ramp: input.getChannelData(2)[0]!, roughSec: e.playbackTime - (2 * n) / sr, mono });
@@ -768,30 +868,40 @@ function start(video: HTMLVideoElement, wiring: Wiring, ctx: AudioContext, port:
     for (const item of s.pending.splice(0)) feed(s, item.ramp, item.roughSec, item.mono);
   };
 
-  port.onMessage.addListener((m: VoicePortReply) => session === s && onReply(s, m));
-  port.onDisconnect.addListener(() => {
-    if (session !== s) return;
-    stop();
-    note = '和扩展后台的连接断了，换声已关闭（原声照常播放）。需要的话再开一次。';
-    want = false;
-    pushState();
-  });
+  wirePort(s, port);
 
   const on = (type: string, fn: () => void) => video.addEventListener(type, fn, { signal: events.signal });
-  on('seeking', () => flush(s));
-  on('emptied', () => flush(s));
+  on('timeupdate', () => {
+    if (!video.seeking) s.lastTime = video.currentTime;
+  });
+  on('seeking', () => {
+    // 放到结尾自己从头再放（循环播放的短视频）：声音是接着来的，延后线不用清——清了每一圈开头都要哑几秒。
+    // 放完很久才点重播、暂停着从结尾拖回开头不算：照拖动处理（清掉、重新缓冲）
+    const wrapped = wrappedToStart(s.lastTime, video.currentTime, video.duration) && soundContinues(s.drainUntil, ctx.currentTime, video.paused);
+    s.lastTime = video.currentTime;
+    if (!wrapped) flush(s);
+  });
+  // 换了片源（进广告、广告放完、接着放下一个）：延后线里那几秒是还没放出来的正片，照常放完，不丢
+  on('emptied', () => {
+    s.lastTime = 0;
+    s.drainUntil = ctx.currentTime + s.delaySec + 0.3;
+    syncClock(s);
+  });
   on('pause', () => syncClock(s));
   on('play', () => syncClock(s));
-  on('playing', () => syncClock(s));
+  on('playing', () => {
+    // 新的内容放起来了："让尾巴放完"到此为止——之后一暂停钟就该停
+    s.drainUntil = 0;
+    syncClock(s);
+  });
   on('ended', () => {
     s.drainUntil = ctx.currentTime + s.delaySec + 0.3;
     syncClock(s);
   });
-  on('volumechange', () => {
-    convBus.gain.value = volumeOf(video);
-  });
+  on('volumechange', () => onVolume(s));
 
   session = s;
+  resetVolume(s);
   note = undefined;
   error = undefined;
   if (!layout(s)) {
@@ -837,7 +947,7 @@ function stop(): void {
   } catch {
     // 没开始的
   }
-  for (const n of [s.delay, s.origGain, s.convBus, s.clock, s.proc, ...s.tap]) n.disconnect();
+  for (const n of [s.delay, s.origGain, s.origVol, s.convBus, s.clock, s.proc, ...s.tap]) n.disconnect();
   s.queue.clear();
   s.canvas.remove();
   try {
@@ -961,11 +1071,13 @@ function tabState(): VoiceTabState {
   if (s) {
     const buffering = s.ctx.currentTime < s.bufferingUntil;
     const who = buffering ? undefined : audibleNow(s);
-    const down = companion && companion.state !== 'ok';
+    const trouble = companion && companion.state !== 'ok' ? companion : undefined;
     const status = buffering
       ? `正在缓冲（画面和声音一起延后 ${s.delaySec} 秒）…`
-      : down
-        ? `伴随服务没有应答：现在放的是原声（仍延后 ${s.delaySec} 秒），它恢复后自动接着换`
+      : trouble
+        ? trouble.state === 'down'
+          ? `伴随服务没有应答：现在放的是原声（仍延后 ${s.delaySec} 秒），它恢复后自动接着换`
+          : `${trouble.message.replace(/[。.]$/, '')}——现在放的是原声（仍延后 ${s.delaySec} 秒）`
         : who
           ? `正在换声：原说话人是 ${names[who.speakerId] ?? '黑名单里的人'}`
           : `开着：现在是原声${s.lastKeep ? `（${VOICE_KEEP_LABELS[s.lastKeep]}）` : ''}`;
@@ -1013,6 +1125,11 @@ function tick(): void {
     return;
   }
   const s = session;
+  if (!s && !want && !engaging && !sampling) {
+    // 平时（没开换声、没在采样）：不看页面、不发消息。接过声音的视频靠这个钟走着才有声音，只看一眼它停没停
+    if (audio && audio.state === 'suspended') void audio.resume().catch(() => undefined);
+    return;
+  }
   if (s) {
     const current = findVideo();
     if (!settings.enabled) {
@@ -1026,12 +1143,16 @@ function tick(): void {
       fail(VOICE_BLOCK.dub);
     } else if (s.delaySec !== settings.delaySec) {
       s.delaySec = settings.delaySec;
+      s.queue.clear();
+      s.queue = newFrameQueue(s.delaySec);
+      if (s.frameW && s.frameH) s.minInterval = frameMinInterval(s.frameW, s.frameH, s.delaySec);
       flush(s);
     } else if (!layout(s)) {
       stop();
       fail({ message: '这个页面一再把延后的画面拿掉，换声已关闭（原声照常播放）' });
     } else {
       syncClock(s);
+      if (Date.now() - s.lastPost > VOICE_SWAP.port.pingMs) post(s, { type: 'ping' });
       if (s.gatedSince !== undefined && s.ctx.currentTime > s.gatedSince + 1.5) {
         // 取声音的那一路一直没来数据：不能让原声一直哑着
         s.gatedSince = undefined;
@@ -1052,11 +1173,9 @@ function tick(): void {
 
 const timer = setInterval(tick, VOICE_SWAP.tickMs);
 
+// 载入时只读设置和黑名单，不看页面、不发消息：侧边栏「换声」页开着时自己会来问（每秒一次）
 chrome.storage.local.get(['settings', 'voiceSwap']).then(
-  (all) => {
-    readStored({ settings: all.settings, voiceSwap: all.voiceSwap });
-    pushState();
-  },
+  (all) => readStored({ settings: all.settings, voiceSwap: all.voiceSwap }),
   () => undefined,
 );
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -1092,6 +1211,12 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: Vo
   if (m?.type === VOICE_SWAP_MSG.sample) {
     if (m.action === 'start') {
       sampleState = undefined;
+      if (!settings.enabled) {
+        // "启用换声"关着：不取这个视频的声音
+        sampleState = { state: 'error', sec: 0, targetSec: VOICE_SWAP.enroll.targetSec, message: '换声已关闭（在「换声」页的设置里打开）' };
+        sendResponse(tabState());
+        return false;
+      }
       void startSampling().then(() => {
         sendResponse(tabState());
         pushState();

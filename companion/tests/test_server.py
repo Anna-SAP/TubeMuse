@@ -12,8 +12,10 @@ import contextlib
 import http.client
 import io
 import json
+import socket
 import struct
 import threading
+import time
 import unittest
 
 from tubemuse_voice import HOP, PROTOCOL, SAMPLE_RATE
@@ -155,6 +157,80 @@ class Gate(ServerCase):
         status, _, _ = self.call("GET", "/v1/health", host=f"localhost:{self.port}")
         self.assertEqual(status, 200)
 
+    def test_a_refused_request_cannot_smuggle_a_second_one_in_its_body(self):
+        # 被拒绝的请求的请求体没人读：连接要是不关，请求体里藏的那个"请求"（不带 Origin、Host 写成本机）就会被当成下一个请求放行
+        self.ready()
+        inner_body = json.dumps({"pcm": pcm(1), "keepStart": 0, "keepLen": 10, "tone": [1], "voice": "zh"}).encode()
+        inner = b"POST /v1/convert HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s" % (self.port, len(inner_body), inner_body)
+        outers = (
+            ("POST /v1/convert", f"127.0.0.1:{self.port}", "https://evil.example"),  # 网页来源 → 403
+            ("POST /v1/convert", f"evil.example:{self.port}", None),  # DNS 重绑定的 Host → 403
+            ("POST /v1/nope", f"127.0.0.1:{self.port}", None),  # 没有这个接口 → 404（请求体同样没读）
+            ("GET /v1/health", f"127.0.0.1:{self.port}", None),  # 放行的 GET 带着请求体
+        )
+        for line, host, origin in outers:
+            head = f"{line} HTTP/1.1\r\nHost: {host}\r\n" + (f"Origin: {origin}\r\n" if origin else "") + f"Content-Type: text/plain\r\nContent-Length: {len(inner)}\r\n\r\n"
+            with contextlib.redirect_stderr(self.log), socket.create_connection(("127.0.0.1", self.port), timeout=5) as sock:
+                sock.sendall(head.encode() + inner)
+                data = b""
+                with contextlib.suppress(ConnectionError):
+                    while chunk := sock.recv(65536):
+                        data += chunk
+            self.assertEqual(data.count(b"HTTP/1.1 "), 1, (line, host, origin))
+            self.assertIn(b"Connection: close", data)
+        self.assertEqual(self.engine.calls, [])
+
+    def test_a_refused_request_is_closed_cleanly_not_reset(self):
+        # 请求体没读就直接关连接的话，对方收到的是"连接被重置"：Windows 上连已经发出去的 403 都可能读不到。
+        # 回完之后要先把对方发来的东西收完（只丢不读）再关——对方看到的是正常结束，回应完整，而且头和正文是一起到的
+        self.ready()
+        body = json.dumps({"pcm": pcm(1), "keepStart": 0, "keepLen": 10, "tone": [1], "voice": "zh"}).encode()
+        for line, origin in (("POST /v1/convert", "https://evil.example"), ("POST /v1/nope", None)):
+            for _ in range(30):
+                head = f"{line} HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n" + (f"Origin: {origin}\r\n" if origin else "") + f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n"
+                with contextlib.redirect_stderr(self.log), socket.create_connection(("127.0.0.1", self.port), timeout=5) as sock:
+                    sock.sendall(head.encode() + body)
+                    data = b""
+                    while chunk := sock.recv(65536):
+                        data += chunk
+                    # 对方已经正常结束；这时再发东西也不该撞上"连接被重置"
+                    self.assertEqual(sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR), 0, line)
+                    sock.sendall(b"x")
+                    time.sleep(0.01)
+                    self.assertEqual(sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR), 0, line)
+                head_part, _, payload = data.partition(b"\r\n\r\n")
+                self.assertIn(b" 403 " if origin else b" 404 ", head_part.split(b"\r\n")[0])
+                self.assertFalse(json.loads(payload)["ok"])
+        self.assertEqual(self.engine.calls, [])
+
+    def test_a_client_that_never_closes_does_not_hold_the_connection_open(self):
+        # 回完之后等对方关连接，但只等一小会儿：对方一直不关、一直发，也到点就关
+        self.ready()
+        with contextlib.redirect_stderr(self.log), socket.create_connection(("127.0.0.1", self.port), timeout=5) as sock:
+            sock.sendall(f"GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n\r\n".encode())
+            started = time.monotonic()
+            data = b""
+            while chunk := sock.recv(65536):
+                data += chunk
+            self.assertIn(b" 200 ", data.split(b"\r\n")[0])
+            # 服务器那一半已经关了（上面读到了结束）；它自己这边最多再等 LINGER_SECONDS
+            self.assertLess(time.monotonic() - started, 0.5)
+        status, _, _ = self.call("GET", "/v1/health")
+        self.assertEqual(status, 200)
+
+    def test_expect_100_continue_is_answered_before_the_body(self):
+        # 回应是攒在缓冲里一起发的；"可以发请求体了"这一句不能也攒着（curl 发大请求体时会先问）
+        self.ready()
+        body = json.dumps({"pcm": pcm(9)}).encode()
+        with contextlib.redirect_stderr(self.log), socket.create_connection(("127.0.0.1", self.port), timeout=2) as sock:
+            sock.sendall(f"POST /v1/enroll HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\nExpect: 100-continue\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n".encode())
+            self.assertTrue(sock.recv(65536).startswith(b"HTTP/1.1 100 "))
+            sock.sendall(body)
+            data = b""
+            while chunk := sock.recv(65536):
+                data += chunk
+        self.assertIn(b" 200 ", data.split(b"\r\n")[0])
+
     def test_preflight_from_extension(self):
         status, _, headers = self.call("OPTIONS", "/v1/score", origin=EXT, headers={"Access-Control-Request-Method": "POST", "Access-Control-Request-Private-Network": "true"})
         self.assertEqual(status, 204)
@@ -201,24 +277,37 @@ class Endpoints(ServerCase):
 
     def test_score_passes_the_piece_and_bounds(self):
         n = int(2 * SAMPLE_RATE)
-        status, body, _ = self.call("POST", "/v1/score", {"pcm": pcm(2), "chunkStart": 100, "chunkLen": 500, "speakers": [{"id": "vs_1", "embedding": [0.1, 0.2]}]})
+        status, body, _ = self.call("POST", "/v1/score", {"pcm": pcm(2), "chunkStart": 100, "chunkLen": 5000, "speakers": [{"id": "vs_1", "embedding": [0.1, 0.2]}]})
         self.assertEqual(status, 200)
         self.assertEqual(body["scores"], [{"id": "vs_1", "window": 0.8, "chunk": 0.7}])
         kind, req = self.engine.calls[-1]
         self.assertEqual(kind, "score")
-        self.assertEqual((len(req.pcm), req.chunk_start, req.chunk_len, req.speakers[0].id), (n * 2, 100, 500, "vs_1"))
+        self.assertEqual((len(req.pcm), req.chunk_start, req.chunk_len, req.speakers[0].id), (n * 2, 100, 5000, "vs_1"))
         for bad in (
             {"pcm": pcm(2), "chunkStart": 0, "chunkLen": n + 1, "speakers": [{"id": "a", "embedding": [1]}]},
-            {"pcm": pcm(2), "chunkStart": -1, "chunkLen": 10, "speakers": [{"id": "a", "embedding": [1]}]},
-            {"pcm": pcm(2), "chunkStart": 0, "chunkLen": 10, "speakers": []},
-            {"pcm": pcm(2), "chunkStart": 0, "chunkLen": 10, "speakers": [{"id": "a", "embedding": ["x"]}]},
-            {"pcm": pcm(2), "chunkStart": 0, "chunkLen": 10, "speakers": [{"id": "a", "embedding": [1]}] * 17},
-            {"pcm": "@@@", "chunkStart": 0, "chunkLen": 10, "speakers": [{"id": "a", "embedding": [1]}]},
-            {"pcm": pcm(25), "chunkStart": 0, "chunkLen": 10, "speakers": [{"id": "a", "embedding": [1]}]},
+            {"pcm": pcm(2), "chunkStart": -1, "chunkLen": 5000, "speakers": [{"id": "a", "embedding": [1]}]},
+            {"pcm": pcm(2), "chunkStart": 0, "chunkLen": 5000, "speakers": []},
+            {"pcm": pcm(2), "chunkStart": 0, "chunkLen": 5000, "speakers": [{"id": "a", "embedding": ["x"]}]},
+            {"pcm": pcm(2), "chunkStart": 0, "chunkLen": 5000, "speakers": [{"id": "a", "embedding": [1]}] * 17},
+            {"pcm": "@@@", "chunkStart": 0, "chunkLen": 5000, "speakers": [{"id": "a", "embedding": [1]}]},
+            {"pcm": pcm(25), "chunkStart": 0, "chunkLen": 5000, "speakers": [{"id": "a", "embedding": [1]}]},
         ):
             status, body, _ = self.call("POST", "/v1/score", bad)
             self.assertEqual(status, 400, body)
         self.assertEqual(len(self.engine.calls), 1)
+
+    def test_a_chunk_too_short_to_score_is_a_400_not_a_nan(self):
+        # 声纹模型在不到 0.1 秒的声音上一帧都凑不出来：挡在门口，不让它算出 NaN 或报错
+        for short in (1, 200, SAMPLE_RATE // 10 - 1):
+            status, body, _ = self.call("POST", "/v1/score", {"pcm": pcm(2), "chunkStart": 0, "chunkLen": short, "speakers": [{"id": "a", "embedding": [1]}]})
+            self.assertEqual((status, body["error"]["code"]), (400, "too_short"), short)
+        self.assertEqual(self.engine.calls, [])
+        self.assertEqual(self.call("POST", "/v1/score", {"pcm": pcm(2), "chunkStart": 0, "chunkLen": SAMPLE_RATE // 10, "speakers": [{"id": "a", "embedding": [1]}]})[0], 200)
+
+    def test_a_nan_result_is_a_500_never_invalid_json_with_a_200(self):
+        self.engine.score = lambda req: {"speech": True, "scores": [{"id": "a", "window": float("nan"), "chunk": float("inf")}]}
+        status, body, _ = self.call("POST", "/v1/score", {"pcm": pcm(2), "chunkStart": 0, "chunkLen": 5000, "speakers": [{"id": "a", "embedding": [1]}]})
+        self.assertEqual((status, body["error"]["code"]), (500, "engine_error"))
 
     def test_convert_returns_exactly_the_kept_part(self):
         status, body, _ = self.call("POST", "/v1/convert", {"pcm": pcm(2), "keepStart": HOP * 4, "keepLen": HOP * 10, "tone": [0.1] * 4, "voice": "zh"})
@@ -244,7 +333,7 @@ class Endpoints(ServerCase):
 
     def test_log_has_no_audio_and_no_vectors(self):
         secret = pcm(1, value=12345)
-        self.call("POST", "/v1/score", {"pcm": secret, "chunkStart": 0, "chunkLen": 10, "speakers": [{"id": "vs_secret", "embedding": [0.987654321]}]})
+        self.call("POST", "/v1/score", {"pcm": secret, "chunkStart": 0, "chunkLen": 5000, "speakers": [{"id": "vs_secret", "embedding": [0.987654321]}]})
         self.call("POST", "/v1/convert", {"pcm": secret, "keepStart": 0, "keepLen": 10, "tone": [0.123456789], "voice": "zh"})
         self.call("POST", "/v1/score", {"pcm": "@@@"})
         text = self.log.getvalue()

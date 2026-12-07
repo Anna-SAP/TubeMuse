@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import sys
 import threading
 import time
@@ -22,6 +23,9 @@ from . import DEFAULT_PORT, HOP, PROTOCOL, SAMPLE_RATE, __version__
 from .protocol import MAX_BODY_BYTES, BadRequest, ConvertRequest, ScoreRequest, encode_pcm, parse_convert, parse_enroll, parse_score
 
 EXTENSION_SCHEMES = ("chrome-extension://", "moz-extension://")
+
+#: 回完之后等对方把连接关上，最多等这么久（秒）；期间对方还在发的东西只丢不读
+LINGER_SECONDS = 1.0
 
 
 class Engine(Protocol):
@@ -75,11 +79,54 @@ def make_handler(holder: EngineHolder, port: int, allow: tuple[str, ...], quiet:
     class Handler(BaseHTTPRequestHandler):
         server_version = f"tubemuse-voice/{__version__}"
         protocol_version = "HTTP/1.1"
+        #: 回应先攒在缓冲里，头和正文一起发出去（不分成两截）
+        wbufsize = -1
+
+        def setup(self) -> None:
+            super().setup()
+            # 一个连接只处理一个请求，回完就关（每个回应都带 Connection: close）。不这样的话，被拒绝的请求（403 等）的请求体
+            # 没人读，会留在连接上被当成"下一个请求"解析——网页可以把一个不带 Origin 的请求藏在请求体里绕过把关。
+            # 本机回环上每块声音新开一个连接只多几十微秒。
+            self.close_connection = True
+
+        def handle_one_request(self) -> None:
+            super().handle_one_request()
+            self.close_connection = True
+
+        def handle_expect_100(self) -> bool:
+            # 回应是攒着发的：对方先问"可以发请求体了吗"（Expect: 100-continue）时，这一句要马上发出去，不然两边互相等
+            ok = super().handle_expect_100()
+            self.wfile.flush()
+            return ok
+
+        def finish(self) -> None:
+            super().finish()
+            # 被拒绝的请求（403、404、411、413）的请求体没人读。这时直接关连接，系统会给对方发"连接被重置"而不是正常结束，
+            # 对方（尤其在 Windows 上）可能连已经发出去的回应都读不到——扩展就会把"拒绝了"误报成"没有启动"。
+            # 所以先只关掉"发"的那一半，把对方还在发的东西丢掉（只丢、不解析——里面藏的东西照样不会被当成请求），等对方关了再关。
+            sock = self.connection
+            try:
+                sock.shutdown(socket.SHUT_WR)
+                deadline = time.monotonic() + LINGER_SECONDS
+                left = MAX_BODY_BYTES + 65536
+                while left > 0:
+                    wait = deadline - time.monotonic()
+                    if wait <= 0:
+                        break
+                    sock.settimeout(wait)
+                    chunk = sock.recv(65536)
+                    if not chunk:
+                        break
+                    left -= len(chunk)
+            except OSError:
+                pass
 
         # ── 输出 ──
         def _send(self, status: int, payload: dict[str, Any]) -> None:
-            data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            # allow_nan=False：算出 NaN / 无穷大时宁可报错（调用方回 500），不回一段不是 JSON 的 200
+            data = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
             self.send_response(status)
+            self.send_header("Connection", "close")
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
@@ -90,6 +137,7 @@ def make_handler(holder: EngineHolder, port: int, allow: tuple[str, ...], quiet:
                 self.send_header("Vary", "Origin")
             self.end_headers()
             self.wfile.write(data)
+            self.wfile.flush()
 
         def _fail(self, status: int, code: str, message: str) -> None:
             self._send(status, {"ok": False, "error": {"code": code, "message": message}})
@@ -143,6 +191,7 @@ def make_handler(holder: EngineHolder, port: int, allow: tuple[str, ...], quiet:
                 if self.headers.get("Access-Control-Request-Private-Network"):
                     self.send_header("Access-Control-Allow-Private-Network", "true")
             self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
             self.end_headers()
 
         def do_GET(self) -> None:  # noqa: N802
@@ -211,9 +260,14 @@ def make_handler(holder: EngineHolder, port: int, allow: tuple[str, ...], quiet:
     return Handler
 
 
+class _Server(ThreadingHTTPServer):
+    # Windows 上"允许重用地址"的意思是两个程序可以同时占同一个端口：第二个 run.py 不会报"端口被占用"，两边抢着应答。那里关掉。
+    allow_reuse_address = sys.platform != "win32"
+
+
 def make_server(holder: EngineHolder, *, port: int = DEFAULT_PORT, allow: tuple[str, ...] = (), quiet: bool = False) -> ThreadingHTTPServer:
     """只绑 127.0.0.1：别的机器连不上。port=0 时由系统挑端口（测试用），Host 核对用实际端口。"""
-    server = ThreadingHTTPServer(("127.0.0.1", port), BaseHTTPRequestHandler)
+    server = _Server(("127.0.0.1", port), BaseHTTPRequestHandler)
     actual = server.server_address[1]
     server.RequestHandlerClass = make_handler(holder, actual, allow, quiet)
     server.daemon_threads = True

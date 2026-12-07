@@ -180,21 +180,11 @@ export async function dub(t) {
     }
     throw new Error(`等不到存下：${what}（最后：${JSON.stringify(await storedRec())}）`);
   };
-  /**
-   * 在偏移输入框里填一个数、失焦让它生效，等它存下。视频放着时侧边栏不停重画，重画正好落在"填完"和"失焦"之间的话，
-   * 输入框被改回原值、这一次不算数（自动化两步之间隔着几毫秒才会撞上）——没存下就再填一次。
-   */
+  /** 在偏移输入框里填一个数、失焦让它生效，等它存下 */
   const setDelay = async (/** @type {number} */ value, /** @type {string} */ what) => {
-    for (let attempt = 0; attempt < 5; attempt++) {
-      await panel.getByTestId('dub-delay-input').fill(String(value));
-      await panel.getByTestId('dub-delay-input').blur();
-      for (let i = 0; i < 10; i++) {
-        const r = await storedRec();
-        if (r && r.delaySec === value) return r;
-        await page.waitForTimeout(100);
-      }
-    }
-    throw new Error(`等不到存下：${what}（最后：${JSON.stringify(await storedRec())}）`);
+    await panel.getByTestId('dub-delay-input').fill(String(value));
+    await panel.getByTestId('dub-delay-input').blur();
+    return waitStored((x) => x.delaySec === value, what);
   };
   // "中文位置"滑块：选此刻放中文的哪里——拖动时实时生效，松手后按此刻的视频位置换算成这一段的偏移存下
   const pos = panel.getByTestId('dub-position-range');
@@ -927,8 +917,18 @@ export async function dub(t) {
   await seekBtn(-60).click();
   for (let i = 0; i < 30 && (await vt()) > 0.05; i++) await page.waitForTimeout(50);
   check(Math.abs(atEnd - DUB_VIDEO.seconds) < 0.1 && (await vt()) === 0, `跳过头时停在结尾（${atEnd.toFixed(1)} 秒）；退过头时停在开头（${await vt()} 秒）`);
-  // 有偏移时：跳完之后配音在"视频位置 − 偏移"
-  await setDelay(2, '偏移 +2');
+  // 有偏移时：跳完之后配音在"视频位置 − 偏移"。
+  // 视频放着时这一栏每秒重画好几次：在偏移输入框里打了字、还没失焦的那一会儿，打的字不能被改回原来的数（2026-12-07 修）
+  await playBtn.click();
+  await waitState((x) => x.playing, '偏移输入框：先让视频放着');
+  await panel.getByTestId('dub-delay-input').fill('2');
+  await page.waitForTimeout(900);
+  const typedKept = await panel.getByTestId('dub-delay-input').inputValue();
+  check(typedKept === '2', `视频放着时在偏移输入框里打了字、停了将近 1 秒还没失焦：字还在（${JSON.stringify(typedKept)}），没有被重画改回去`);
+  await panel.getByTestId('dub-delay-input').blur();
+  await waitStored((x) => x.delaySec === 2, '偏移 +2');
+  await playBtn.click();
+  await waitState((x) => x.videoPlaying === false, '偏移输入框：再暂停');
   await seekBtn(30).click();
   await seekBtn(15).click();
   await playBtn.click();

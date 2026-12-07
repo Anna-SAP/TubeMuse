@@ -1,4 +1,6 @@
 # 伴随服务的依赖（install.py 装进 companion/.venv）。2026-12-07 实测的版本：torch 2.15.0、numpy 2.5.5、sherpa-onnx 2.0.3（Python 3.13）
 torch>=2.2
-numpy>=1.26
+# Intel 芯片的 Mac：torch 最后一个有现成包的版本是 2.2.x，它是按 numpy 1.x 编的，配 numpy 2 会报 "Numpy is not available"
+numpy>=1.26,<2; sys_platform == "darwin" and platform_machine == "x86_64"
+numpy>=1.26; sys_platform != "darwin" or platform_machine != "x86_64"
 sherpa-onnx>=1.10.30

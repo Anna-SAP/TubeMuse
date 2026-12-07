@@ -110,7 +110,7 @@ export async function voiceSwap(t) {
   await panel.locator('[data-testid="voice-status"][data-phase="on"]').waitFor({ timeout: 10000 });
   check((await statusText()).includes('缓冲') && (await statusText()).includes(`${DELAY} 秒`), `开启后先缓冲：状态写明画面和声音一起延后 ${DELAY} 秒`);
 
-  /** 测量口的记录：[音频时钟, 视频位置, 主频 Hz, 响度] @returns {Promise<[number, number, number, number][]>} */
+  /** 测量口的记录：[音频时钟, 视频位置, 主频 Hz, 响度, 延后的画布此刻的灰度] @returns {Promise<[number, number, number, number, number][]>} */
   const probe = () => page.evaluate(() => JSON.parse(document.documentElement.getAttribute('data-voice-probe') ?? '[]'));
   /** 画面：延后的画布上是第几秒的画面、视频本身此刻是第几秒（都从灰度读出来） */
   const picture = () =>
@@ -123,7 +123,7 @@ export async function voiceSwap(t) {
       probe.height = 8;
       const g = /** @type {CanvasRenderingContext2D} */ (probe.getContext('2d', { willReadFrequently: true }));
       const gray = (/** @type {CanvasImageSource} */ src, /** @type {number} */ w, /** @type {number} */ h) => {
-        // 取画面中间偏下的一小块（左上角可能有"换声 · 谁"的角标）
+        // 取画面中间偏下的一小块（左上角可能有"换声中"的角标）
         g.drawImage(src, w * 0.45, h * 0.6, w * 0.1, h * 0.1, 0, 0, 8, 8);
         const d = g.getImageData(0, 0, 8, 8).data;
         let sum = 0;
@@ -145,6 +145,39 @@ export async function voiceSwap(t) {
       };
     }, VOICE_SWAP_VIDEO.seconds);
   /** 测量记录最多留 45 秒，所以"从现在起"用音频时钟记，不用条数 */
+  /** 延后的画布在这一次测量时画的是片源第几秒（片源的灰度随时间线性变亮） */
+  const shown = (/** @type {[number, number, number, number, number]} */ e) => ((e[4] - 16) / 219) * VOICE_SWAP_VIDEO.seconds;
+  /**
+   * 稳稳地响着某个频率的那几段（连续至少 3 次测量）。只出现一次的不算：两种声音交接的那几十毫秒里，量出来的"主频"是两者之间的
+   * 某个数——替换音 1320 Hz 和他的原声 440 Hz 交接时正好是 880 Hz，会被当成"别人的声音"（机器越慢越容易采到这一瞬间）。
+   * @param {[number, number, number, number, number][]} log @param {number} hz
+   */
+  const steady = (log, hz) => {
+    /** @type {[number, number, number, number, number][][]} */
+    const runs = [];
+    /** @type {[number, number, number, number, number][]} */
+    let run = [];
+    for (const e of [...log, undefined]) {
+      if (e && e[3] > 0.1 && near(e[2], hz)) run.push(e);
+      else {
+        if (run.length >= 3) runs.push(run);
+        run = [];
+      }
+    }
+    return runs;
+  };
+  /** 把一段测量按"出去的是什么"分段，写成一行：`880Hz 视频 17.02–19.04 / 钟 31.10–33.12` */
+  const timeline = (/** @type {[number, number, number, number, number][]} */ log) => {
+    const kind = (/** @type {[number, number, number, number, number]} */ e) => (e[3] < 0.01 ? '静音' : `${Math.round(e[2] / 20) * 20}Hz`);
+    /** @type {{ k: string; a: [number, number, number, number, number]; b: [number, number, number, number, number] }[]} */
+    const runs = [];
+    for (const e of log) {
+      const last = runs.at(-1);
+      if (last && last.k === kind(e)) last.b = e;
+      else runs.push({ k: kind(e), a: e, b: e });
+    }
+    return runs.map((r) => `${r.k} 视频 ${r.a[1].toFixed(2)}–${r.b[1].toFixed(2)} / 钟 ${r.a[0].toFixed(2)}–${r.b[0].toFixed(2)} / 画布 ${shown(r.a).toFixed(2)}–${shown(r.b).toFixed(2)}`).join('；');
+  };
   const mark = async () => (await probe()).at(-1)?.[0] ?? 0;
   const since = async (/** @type {number} */ m) => (await probe()).filter((e) => e[0] > m);
   /** 页面这边的状态（侧边栏每秒问一次的那个） @returns {Promise<any>} */
@@ -173,7 +206,7 @@ export async function voiceSwap(t) {
   const log1 = await probe();
   writeFileSync(join(shots, 'voice-probe-1.json'), JSON.stringify(log1));
   /** 这时听到的是片源的第几秒 */
-  const heard = (/** @type {[number, number, number, number]} */ e) => e[1] - DELAY;
+  const heard = (/** @type {[number, number, number, number, number]} */ e) => e[1] - DELAY;
   const part1 = log1.filter((e) => heard(e) > 2.2 && heard(e) < 5.8);
   const swapped1 = part1.filter((e) => near(e[2], VOICE_SWAP_VOICES.zh?.hz ?? 0));
   check(part1.length > 30 && swapped1.length >= part1.length * 0.95, `黑名单里的人说话时（片源 2–6 秒），出去的是替换音 ${VOICE_SWAP_VOICES.zh?.hz} Hz：${swapped1.length}/${part1.length} 次测量`);
@@ -183,9 +216,13 @@ export async function voiceSwap(t) {
   check(!!firstSound && firstLeak.length === 0, `缓冲完出来的第一声就是替换音（第一块开始之前的零点几秒不出声，不漏原音色）`);
   check(part1.every((e) => e[3] > 0.15 && e[3] < 0.27), `替换音的响度和原声一样（原声约 0.21；测到 ${Math.min(...part1.map((e) => e[3])).toFixed(2)}–${Math.max(...part1.map((e) => e[3])).toFixed(2)}）`);
   // 别人开口的那一刻（片源第 8 秒）在出去的声音里出现在视频走到第几秒 → 声音实际晚了多少
-  const onset = log1.find((e) => e[1] > DELAY + 6 && near(e[2], VOICE_SWAP_VIDEO.otherHz));
+  const onset = steady(log1.filter((e) => e[1] > DELAY + 6), VOICE_SWAP_VIDEO.otherHz)[0]?.[0];
   const audioDelay1 = onset ? onset[1] - (VOICE_SWAP_VIDEO.switchAt[0] ?? 0) : NaN;
   check(Math.abs(audioDelay1 - DELAY) < 0.3, `声音实际晚了 ${audioDelay1.toFixed(2)} 秒（设的是 ${DELAY} 秒）`);
+  // 直接对"看到的"和"听到的"：别人开口（片源第 8 秒）的声音出来的那一刻，延后的画布上画的是片源第几秒
+  const seen1 = onset ? shown(onset) : NaN;
+  check(Math.abs(seen1 - (VOICE_SWAP_VIDEO.switchAt[0] ?? 0)) < 0.5, `听到片源第 ${VOICE_SWAP_VIDEO.switchAt[0]} 秒的声音时，画布上画的是第 ${seen1.toFixed(2)} 秒：看到的和听到的对得上`);
+  if (process.env.VS_DIAG || !(Math.abs(audioDelay1 - DELAY) < 0.3) || !(Math.abs(seen1 - (VOICE_SWAP_VIDEO.switchAt[0] ?? 0)) < 0.5)) console.log(`    现场：${timeline(log1)}`);
   const pictureDelay1 = p1 ? p1.live - p1.shown : NaN;
   check(Math.abs(pictureDelay1 - DELAY) < 0.45, `画面实际晚了 ${pictureDelay1.toFixed(2)} 秒（画布上是第 ${p1?.shown.toFixed(1)} 秒，视频本身在第 ${p1?.live.toFixed(1)} 秒）`);
   check(Math.abs(audioDelay1 - pictureDelay1) < 0.6, `画面和声音一起延后：两者只差 ${Math.abs(audioDelay1 - pictureDelay1).toFixed(2)} 秒`);
@@ -206,7 +243,14 @@ export async function voiceSwap(t) {
 
   console.log('\n[换声：暂停 → 画面和声音一起停住，继续时接着放；拖动 → 重新缓冲后仍然对得上；界面显示原说话人是谁]');
   await page.evaluate(() => /** @type {HTMLVideoElement} */ (document.querySelector('video')).pause());
-  await page.waitForTimeout(400);
+  // 等钟真的停住（机器忙时"暂停"传到页面脚本要零点几秒）：连着两次读到同一个时刻才算
+  let stillAt = await mark();
+  for (let i = 0; i < 12; i++) {
+    await page.waitForTimeout(300);
+    const m = await mark();
+    if (m === stillAt) break;
+    stillAt = m;
+  }
   const pausedA = { log: await mark(), pic: await picture() };
   await page.waitForTimeout(1200);
   const pausedB = { log: await mark(), pic: await picture() };
@@ -230,11 +274,18 @@ export async function voiceSwap(t) {
   const quiet = log2.filter((e) => e[1] > 14.4 && e[1] < 14 + DELAY - 0.4);
   check(quiet.length > 5 && quiet.every((e) => e[3] < 0.01), `拖动后的头 ${DELAY} 秒没有声音（拖动前排着队的声音都作废了，不会串到新位置上）`);
   // 片源第 16 秒别人说完：出去的声音里 880 Hz 结束的那一刻，视频走到了第几秒
-  const lastOther = [...log2].reverse().find((e) => near(e[2], VOICE_SWAP_VIDEO.otherHz) && e[3] > 0.1);
+  const lastOther = steady(log2, VOICE_SWAP_VIDEO.otherHz).at(-1)?.at(-1);
   const audioDelay2 = lastOther ? lastOther[1] - (VOICE_SWAP_VIDEO.switchAt[1] ?? 0) : NaN;
+  const seen2 = lastOther ? shown(lastOther) : NaN;
   const p2 = await picture();
   const pictureDelay2 = p2 ? p2.live - p2.shown : NaN;
   check(Math.abs(audioDelay2 - DELAY) < 0.3, `暂停、拖动之后声音晚 ${audioDelay2.toFixed(2)} 秒`);
+  check(Math.abs(seen2 - (VOICE_SWAP_VIDEO.switchAt[1] ?? 0)) < 0.5, `暂停、拖动之后：听到片源第 ${VOICE_SWAP_VIDEO.switchAt[1]} 秒（别人说完）的声音时，画布上画的是第 ${seen2.toFixed(2)} 秒`);
+  if (process.env.VS_DIAG || !(Math.abs(audioDelay2 - DELAY) < 0.3) || !(Math.abs(seen2 - (VOICE_SWAP_VIDEO.switchAt[1] ?? 0)) < 0.5)) {
+    // 没对上时把现场留下：拖动之后出去的声音按"是什么"分段（视频位置 / 音频时钟），连同页面这边的计数
+    console.log(`    现场：${timeline(log2)}`);
+    console.log(`    计数：${JSON.stringify((await tabState())?.stats ?? {})}；画面 ${JSON.stringify(p2)}；拖动时音频时钟 ${seekMark}`);
+  }
   check(Math.abs(pictureDelay2 - DELAY) < 0.45 && Math.abs(audioDelay2 - pictureDelay2) < 0.6, `画面晚 ${pictureDelay2.toFixed(2)} 秒：暂停、拖动之后画面和声音只差 ${Math.abs(audioDelay2 - pictureDelay2).toFixed(2)} 秒（验收：不超过 1 秒）`);
   const part3 = log2.filter((e) => heard(e) > 18.2 && heard(e) < 18.55);
   check(part3.length > 3 && part3.every((e) => near(e[2], VOICE_SWAP_VOICES.zh?.hz ?? 0)), `黑名单里的人再开口（片源 18 秒后）又被换成替换音：${part3.length} 次测量`);
@@ -245,17 +296,25 @@ export async function voiceSwap(t) {
   check(((await panel.getByTestId('voice-swapping').textContent()) ?? '').includes('原说话人是 梁文道') && (await statusText()).includes('原说话人是 梁文道'), '正在换声时侧边栏显示"原说话人是 梁文道"');
   const badge = await picture();
   const centerGray = badge ? 16 + (badge.shown / VOICE_SWAP_VIDEO.seconds) * 219 : 0;
-  check(!!badge && centerGray > 150 && badge.corner < centerGray * 0.6, `画面左上角有"换声 · 原说话人"的角标（角标处亮度 ${badge?.corner}，画面本身 ${centerGray.toFixed(0)}）`);
+  check(!!badge && centerGray > 150 && badge.corner < centerGray * 0.6, `画面左上角有"换声中"的角标（角标处亮度 ${badge?.corner}，画面本身 ${centerGray.toFixed(0)}）`);
   await panel.screenshot({ path: join(shots, 'voice-swap-panel.png'), fullPage: true });
 
   console.log('\n[换声：关闭 → 立刻回到没延后的原声、画布拿走；换一个替换音；伴随服务中途没了 → 放原声并明说，恢复后接着换]');
-  const offAt = await videoAt();
   const offMark = await mark();
   await panel.getByTestId('voice-toggle').click();
+  // 点完的那一刻视频走到哪儿（机器很忙时"点"这一下本身就要零点几秒，所以从点完算起，不从点之前算）
+  const clickedAt = await videoAt();
   await panel.locator('[data-testid="voice-status"][data-phase="off"]').waitFor({ timeout: 5000 });
   await page.waitForTimeout(500);
-  const afterOff = (await since(offMark)).filter((e) => e[1] > offAt + 0.25);
-  check(afterOff.length > 3 && afterOff.every((e) => near(e[2], VOICE_SWAP_VIDEO.speakerHz) && e[3] > 0.15), `关闭后 0.3 秒内出去的就是原声（${VOICE_SWAP_VIDEO.speakerHz} Hz，没有延后）：${afterOff.length} 次测量`);
+  const logOff = await since(offMark);
+  // 关之前出去的是替换音（他正在说话）；原声稳稳出来的第一次测量就是"恢复"的那一刻
+  const backAt = steady(logOff, VOICE_SWAP_VIDEO.speakerHz)[0]?.[0];
+  const afterOff = backAt ? logOff.filter((e) => e[0] > backAt[0]) : [];
+  check(
+    !!backAt && backAt[1] <= clickedAt + 0.3 && afterOff.length > 3 && afterOff.every((e) => near(e[2], VOICE_SWAP_VIDEO.speakerHz) && e[3] > 0.15),
+    `关闭后 0.3 秒内出去的就是原声（${VOICE_SWAP_VIDEO.speakerHz} Hz，没有延后）：点完时视频在第 ${clickedAt.toFixed(2)} 秒，原声在第 ${backAt?.[1].toFixed(2)} 秒已经出来，之后 ${afterOff.length} 次测量都是原声`,
+  );
+  if (!(backAt && backAt[1] <= clickedAt + 0.3)) console.log(`    现场：${timeline(logOff)}`);
   check((await page.locator('canvas[data-tubemuse="voice-swap"]').count()) === 0 && (await statusText()).includes('照常播放'), '画布拿走了，看到的是视频本身；状态写"视频照常播放"');
 
   // 换成另一个替换音，从头再放；伴随服务中途"没了"
@@ -277,7 +336,10 @@ export async function voiceSwap(t) {
   const downMark = await mark();
   await page.waitForTimeout(DELAY * 1000 + 600);
   const whileDown = (await since(downMark)).filter((e) => e[1] > 0).slice(-8);
-  check(whileDown.length === 8 && whileDown.every((e) => near(e[2], VOICE_SWAP_VIDEO.speakerHz) || near(e[2], VOICE_SWAP_VIDEO.otherHz)), '伴随服务没了的时候听到的是原声（照样延后着，和画面对得上），不是静音');
+  // 原声是 440 Hz（他）或 880 Hz（别人）；正好采到两人交接的那一瞬间时量出来的在两者之间。不能是静音，也不能是替换音（1320 / 1760 Hz）
+  const original = (/** @type {[number, number, number, number, number]} */ e) => e[3] > 0.1 && e[2] > VOICE_SWAP_VIDEO.speakerHz - 30 && e[2] < VOICE_SWAP_VIDEO.otherHz + 30;
+  check(whileDown.length === 8 && whileDown.every(original), '伴随服务没了的时候听到的是原声（照样延后着，和画面对得上），不是静音');
+  if (!(whileDown.length === 8 && whileDown.every(original))) console.log(`    现场：${timeline(await since(downMark))}`);
   await mode('ok');
   // 后台连续失败后会歇几秒不打扰伴随服务：停在这儿等它歇够，再回到他说话的地方
   await page.evaluate(() => /** @type {HTMLVideoElement} */ (document.querySelector('video')).pause());
@@ -289,6 +351,190 @@ export async function voiceSwap(t) {
   });
   await panel.getByTestId('voice-swapping').waitFor({ timeout: 15000 });
   check(true, '伴随服务恢复后自动接着换（不用重新开）');
+
+  console.log('\n[换声：调音量、静音立刻生效；循环播放绕回开头不重新缓冲；改延后的秒数后画面接着走；扩展后台被浏览器停掉后自己连回去]');
+  const setVideo = (/** @type {{ volume?: number; muted?: boolean; loop?: boolean }} */ props) => page.evaluate((p) => Object.assign(/** @type {HTMLVideoElement} */ (document.querySelector('video')), p), props);
+  /** 从 m 之后过了 skip 秒起的测量（音频时钟） */
+  const sinceSettled = async (/** @type {number} */ m, skip = 0.4) => (await since(m)).filter((e) => e[0] > m + skip);
+  await page.evaluate(() => {
+    const v = /** @type {HTMLVideoElement} */ (document.querySelector('video'));
+    v.currentTime = 8.5;
+    return v.play();
+  });
+  await until(8.5 + DELAY + 1);
+  // 音量调到一半（别人在说话：出去的是延后的原声）。延后线里那几秒是按原来的音量取的——出口上立刻补成一半
+  const volMark = await mark();
+  await setVideo({ volume: 0.5 });
+  await page.waitForTimeout(DELAY * 1000 + 800);
+  const halved = await sinceSettled(volMark);
+  const loudHalf = halved.filter((e) => e[3] > 0.15);
+  const quietHalf = halved.filter((e) => e[3] < 0.07);
+  check(
+    halved.length > 40 && loudHalf.length === 0 && quietHalf.length <= 6,
+    `音量调到一半：0.4 秒内就轻了一半，之后 ${DELAY} 秒多一直是一半（${halved.length} 次测量，响度 ${Math.min(...halved.map((e) => e[3])).toFixed(2)}–${Math.max(...halved.map((e) => e[3])).toFixed(2)}，原来约 0.21）——不用等延后的那几秒，新旧音量交接处也没有响一下`,
+  );
+  if (loudHalf.length || quietHalf.length > 6) console.log(`    现场：${timeline(await since(volMark))}`);
+  const volBackMark = await mark();
+  await setVideo({ volume: 1 });
+  await page.waitForTimeout(DELAY * 1000 + 800);
+  const restored = await sinceSettled(volBackMark);
+  const burst = restored.filter((e) => e[3] > 0.27);
+  const weak = restored.filter((e) => e[3] < 0.15);
+  check(
+    restored.length > 40 && burst.length === 0 && weak.length <= 6,
+    `音量调回来：马上回到原来的响度（${restored.length} 次测量，最响 ${Math.max(...restored.map((e) => e[3])).toFixed(2)}）；按新音量取的声音到出口时没有爆一声（交接处只会偏轻：${weak.length} 次）`,
+  );
+  if (burst.length || weak.length > 6) console.log(`    现场：${timeline(await since(volBackMark))}`);
+
+  // 循环播放（短视频都是这样）：放到结尾自己绕回开头，声音是接着来的——不重新缓冲，延后的画面接着放结尾那几秒
+  await setVideo({ loop: true });
+  const loopMark = await mark();
+  await page.waitForFunction(() => {
+    const t = /** @type {HTMLVideoElement} */ (document.querySelector('video')).currentTime;
+    return t > 0.7 && t < 3;
+  }, undefined, { timeout: 40000 });
+  const wrapPic = await picture();
+  const wrapStatus = await statusText();
+  await until(DELAY + 1.5);
+  const looped = await since(loopMark);
+  const loopSilent = looped.filter((e) => e[3] < 0.01);
+  check(
+    !!wrapPic && wrapPic.shown > VOICE_SWAP_VIDEO.seconds - DELAY - 0.5 && !wrapStatus.includes('缓冲') && loopSilent.length <= 4,
+    `循环播放绕回开头：不重新缓冲（视频回到第 ${wrapPic?.live.toFixed(1)} 秒时，画布上还在放上一圈的第 ${wrapPic?.shown.toFixed(1)} 秒；${looped.length} 次测量里没声音的只有 ${loopSilent.length} 次）`,
+  );
+  if (loopSilent.length > 4) console.log(`    现场：${timeline(looped)}`);
+  await setVideo({ loop: false });
+
+  // 静音：立刻没声音；取消静音：延后线里静音之前取的声音还在，马上有声。
+  // 在别人说话时测（出去的是延后的原声）：延后线里那几秒是静音之前取的，要靠出口上的补偿才能立刻没声——换好的声音那一路本来就是立刻跟着音量的，测它测不出这一点
+  await page.evaluate(() => {
+    const v = /** @type {HTMLVideoElement} */ (document.querySelector('video'));
+    v.currentTime = 8.5;
+    return v.play();
+  });
+  await until(8.5 + DELAY + 1);
+  const beforeMute = (await probe()).slice(-6);
+  const muteMark = await mark();
+  await setVideo({ muted: true });
+  // 静音 1.3 秒：比延后的秒数短（取消后延后线里还有静音之前取的声音），又够长（后面量"那一截是空的"时两头各让出 0.35 秒还剩得下）
+  await page.waitForTimeout(1300);
+  const mutedLog = await sinceSettled(muteMark);
+  check(
+    beforeMute.every((e) => near(e[2], VOICE_SWAP_VIDEO.otherHz) && e[3] > 0.15) && mutedLog.length > 5 && mutedLog.every((e) => e[3] < 0.01),
+    `别人说话时点静音：0.4 秒内就没有声音了（${mutedLog.length} 次测量，最响 ${Math.max(0, ...mutedLog.map((e) => e[3])).toFixed(3)}），不用等延后的 ${DELAY} 秒`,
+  );
+  const unmuteMark = await mark();
+  await setVideo({ muted: false });
+  await page.waitForTimeout(DELAY * 1000 + 1700);
+  const afterUnmute = await since(unmuteMark);
+  // 取消静音后马上有声（延后线里是静音之前取的）；静音那一截（长 unmuteMark − muteMark）在延后的秒数之后到出口，那一截是空的；之后又有声
+  const soon = afterUnmute.filter((e) => e[0] > unmuteMark + 0.4 && e[0] < muteMark + DELAY - 0.35);
+  const hole = afterUnmute.filter((e) => e[0] > muteMark + DELAY + 0.35 && e[0] < unmuteMark + DELAY - 0.35);
+  const later = afterUnmute.filter((e) => e[0] > unmuteMark + DELAY + 0.5 && e[0] < unmuteMark + DELAY + 1.4);
+  check(
+    soon.length > 5 && soon.every((e) => e[3] > 0.15 && near(e[2], VOICE_SWAP_VIDEO.otherHz)),
+    `取消静音：马上有声，还是别人的原声（${soon.length} 次测量，最轻 ${Math.min(...soon.map((e) => e[3])).toFixed(2)}）`,
+  );
+  check(
+    hole.length > 2 && hole.every((e) => e[3] < 0.01) && later.length > 5 && later.every((e) => e[3] > 0.15),
+    `静音期间的那一截（${(unmuteMark - muteMark).toFixed(1)} 秒）过了延后的 ${DELAY} 秒到点时没有声音（${hole.length} 次测量），之后照常有声（${later.length} 次测量）`,
+  );
+  if (!(soon.length > 5) || !(hole.length > 2) || !later.every((e) => e[3] > 0.15)) console.log(`    现场：静音 ${muteMark.toFixed(2)} → 取消 ${unmuteMark.toFixed(2)}；${timeline(afterUnmute)}`);
+
+  // 放完了马上重播（放完自己从头再放的页面都是这样）：声音是接着来的，不重新缓冲；重播后一暂停，钟就得停——不能因为"让尾巴放完"还开着就接着走
+  const video = () => page.evaluate(() => {
+    const v = /** @type {HTMLVideoElement} */ (document.querySelector('video'));
+    return { ended: v.ended, paused: v.paused, at: v.currentTime };
+  });
+  const playToEnd = async (/** @type {number} */ from) => {
+    await page.evaluate((t) => {
+      const v = /** @type {HTMLVideoElement} */ (document.querySelector('video'));
+      v.currentTime = t;
+      return v.play();
+    }, from);
+    await page.waitForFunction(() => /** @type {HTMLVideoElement} */ (document.querySelector('video')).ended, undefined, { timeout: 40000 });
+  };
+  await playToEnd(VOICE_SWAP_VIDEO.seconds - DELAY - 2.5);
+  await page.evaluate(() => /** @type {HTMLVideoElement} */ (document.querySelector('video')).play());
+  await page.waitForFunction(() => {
+    const v = /** @type {HTMLVideoElement} */ (document.querySelector('video'));
+    return !v.paused && !v.seeking && v.currentTime > 0.15 && v.currentTime < 3;
+  }, undefined, { timeout: 10000 });
+  const replayStatus = await statusText();
+  await page.evaluate(() => /** @type {HTMLVideoElement} */ (document.querySelector('video')).pause());
+  await page.waitForTimeout(700);
+  const heldA = { log: await mark(), pic: await picture() };
+  await page.waitForTimeout(900);
+  const heldB = { log: await mark(), pic: await picture() };
+  check(
+    !replayStatus.includes('缓冲') && !!heldA.pic && heldA.pic.shown > VOICE_SWAP_VIDEO.seconds - DELAY - 0.5,
+    `放完马上重播：不重新缓冲（视频回到第 ${heldA.pic?.live.toFixed(1)} 秒时，画布上还在放上一遍的第 ${heldA.pic?.shown.toFixed(1)} 秒）`,
+  );
+  check(
+    heldA.log === heldB.log && Math.abs((heldA.pic?.shown ?? 0) - (heldB.pic?.shown ?? 9)) < 0.15,
+    `重播后马上暂停：声音的钟和延后的画面都停住（0.9 秒里钟走了 ${(heldB.log - heldA.log).toFixed(2)} 秒，画布停在第 ${heldB.pic?.shown.toFixed(1)} 秒）`,
+  );
+
+  // 放完、延后线里的尾巴也放完之后才重播：延后线早空了——照拖动处理（写"正在缓冲"、先把开头的画面摆出来），不能让画面一直停在结尾那一帧
+  await playToEnd(VOICE_SWAP_VIDEO.seconds - 2);
+  await page.waitForTimeout(DELAY * 1000 + 1500);
+  const endPic = await picture();
+  await page.evaluate(() => /** @type {HTMLVideoElement} */ (document.querySelector('video')).play());
+  await status().filter({ hasText: '缓冲' }).waitFor({ timeout: 5000 }).catch(() => undefined);
+  const lateReplayStatus = await statusText();
+  await page.waitForTimeout(700);
+  const lateReplayPic = await picture();
+  check(
+    lateReplayStatus.includes('缓冲') && !!lateReplayPic && lateReplayPic.shown < 1.5,
+    `放完很久之后才重播：重新缓冲（状态：${lateReplayStatus.slice(0, 12)}…；画布从结尾的第 ${endPic?.shown.toFixed(1)} 秒换成了开头的第 ${lateReplayPic?.shown.toFixed(1)} 秒）`,
+  );
+  if (process.env.VS_DIAG) console.log(`    现场：${JSON.stringify(await video())}`);
+
+  // 延后的秒数改长：重新缓冲，之后画面照新的秒数延后、接着走（排队的画面要存得下更长的这几秒）
+  const LONGER = DELAY + 2;
+  await page.evaluate(() => {
+    /** @type {HTMLVideoElement} */ (document.querySelector('video')).currentTime = 1;
+  });
+  await panel.getByTestId('voice-delay').selectOption(String(LONGER));
+  await status().filter({ hasText: `延后 ${LONGER} 秒` }).waitFor({ timeout: 5000 });
+  await until(1 + LONGER + 2.5);
+  const longA = await picture();
+  await page.waitForTimeout(800);
+  const longB = await picture();
+  check(
+    !!longA && !!longB && Math.abs(longA.live - longA.shown - LONGER) < 0.5 && longB.shown - longA.shown > 0.4,
+    `延后改成 ${LONGER} 秒：画面晚 ${(longA ? longA.live - longA.shown : NaN).toFixed(2)} 秒，并且接着走（0.8 秒后画布从第 ${longA?.shown.toFixed(1)} 秒到了第 ${longB?.shown.toFixed(1)} 秒），没有停住`,
+  );
+  await panel.getByTestId('voice-delay').selectOption(String(DELAY));
+  await status().filter({ hasText: `延后 ${DELAY} 秒` }).waitFor({ timeout: 5000 });
+
+  // 扩展后台（MV3 的 service worker）被浏览器停掉：页面和它的连接会断——自己连回去接着换，不用重新开
+  await page.evaluate(() => {
+    const v = /** @type {HTMLVideoElement} */ (document.querySelector('video'));
+    v.currentTime = 0.3;
+    return v.play();
+  });
+  await panel.getByTestId('voice-swapping').waitFor({ timeout: 15000 });
+  const beforeStop = (await tabState()).stats;
+  const cdp = await context.newCDPSession(panel);
+  await cdp.send('ServiceWorker.enable');
+  await cdp.send('ServiceWorker.stopAllWorkers');
+  await cdp.detach();
+  let afterStop = /** @type {any} */ (undefined);
+  for (let i = 0; i < 40; i++) {
+    await page.waitForTimeout(250);
+    afterStop = await tabState();
+    if ((afterStop.stats?.reconnects ?? 0) >= 1 && afterStop.stats.converted > beforeStop.converted) break;
+  }
+  check(
+    afterStop?.phase === 'on' && (afterStop.stats?.reconnects ?? 0) >= 1 && afterStop.stats.converted > beforeStop.converted && afterStop.companion === 'ok',
+    `扩展后台被停掉后：页面自己重新连上（${afterStop?.stats?.reconnects} 次），换声没有关、接着换（换了的块从 ${beforeStop.converted} 到 ${afterStop?.stats?.converted}）`,
+  );
+  // 侧边栏每秒才问一次页面：等它问到再读（不等的话，上面的循环刚看到重连、侧边栏还是上一秒的字）
+  await panel.getByTestId('voice-stats').filter({ hasText: '重新连了' }).waitFor({ timeout: 5000 }).catch(() => undefined);
+  check(/和扩展后台重新连了 \d+ 次/.test((await panel.getByTestId('voice-stats').textContent()) ?? ''), '侧边栏写明和扩展后台重新连过几次');
+  // 后台是新起的那一个了：后面的部分要用新的
+  t.sw = context.serviceWorkers()[0] ?? t.sw;
 
   console.log('\n[换声：说话人交替处收边——要换的那一块里夹着别人的零点几秒时，换声只换到停顿为止，别人的话一个字都不换]');
   // 换一个片源：两个人轮流说，换人处都停 0.25 秒；仿伴随服务改成"这一块大半是他就认成他"（真的声纹模型就是这样：夹着别人的零点几秒照样认成他）

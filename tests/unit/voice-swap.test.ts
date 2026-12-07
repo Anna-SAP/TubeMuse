@@ -12,7 +12,12 @@ import {
   decideVoice,
   delayedFrameSize,
   duckPlan,
+  noteVolume,
+  soundContinues,
+  volumePlan,
+  wrappedToStart,
   findPauses,
+  frameQueueCapacity,
   floatToPcmBase64,
   frameMinInterval,
   parseConvert,
@@ -20,6 +25,7 @@ import {
   parseHealth,
   parseScore,
   parseVoicePortRequest,
+  speakerFits,
   pcmBase64ToFloat,
   sanitizeVoiceSwapSettings,
   sanitizeVoiceSwapState,
@@ -254,6 +260,19 @@ describe('换声：这一块换不换', () => {
     expect(decideVoice([mid], true, undefined, 'normal').reason).toBe('match');
   });
 
+  it('黑名单里有几个人：逐个看谁过了线——另一个人"带前后文的"分数略高但自己没过线，不能把过线的这个人挡掉', () => {
+    const a = { id: 'a', window: 0.6, chunk: 0.3 };
+    const b = { id: 'b', window: 0.58, chunk: 0.5 };
+    expect(decideVoice([a, b], true, undefined, 'normal')).toEqual({ speakerId: 'b', reason: 'match', best: b });
+    // 都没过线：不换，报出最像的那个（界面上显示）
+    expect(decideVoice([a, { ...b, chunk: 0.3 }], true, undefined, 'normal')).toEqual({ reason: 'below', best: a });
+    // 放宽只给上一块在换的那个人
+    const t = voiceThresholds('normal');
+    const nearly = { id: 'b', window: t.window - 0.02, chunk: t.chunk - 0.02 };
+    expect(decideVoice([a, nearly], true, 'b', 'normal')).toMatchObject({ speakerId: 'b', reason: 'match' });
+    expect(decideVoice([a, nearly], true, 'a', 'normal').reason).toBe('below');
+  });
+
   it('来不来得及：剩的时间不到"平时换一块的用时 × 1.25 + 余量"就不换', () => {
     expect(worthConverting(2000, 500)).toBe(true);
     expect(worthConverting(600, 500)).toBe(false);
@@ -286,6 +305,172 @@ describe('换声：原声什么时候让开', () => {
     expect(duckPlan(9, 10, 1, 0.02).cancelFrom).toBeUndefined();
     // 上一块被收短了（提前结束）：也不算紧接着
     expect(duckPlan(9.7, 10, 1, 0.02).cancelFrom).toBeUndefined();
+  });
+});
+
+describe('换声：循环播放绕回开头不算拖动', () => {
+  it('从结尾跳到开头才算；中途拖回开头、从结尾拖到中间、时长不知道、太短的片子都不算', () => {
+    expect(wrappedToStart(23.8, 0.02, 24)).toBe(true);
+    expect(wrappedToStart(24, 0, 24)).toBe(true);
+    expect(wrappedToStart(12, 0, 24)).toBe(false);
+    expect(wrappedToStart(23.8, 10, 24)).toBe(false);
+    expect(wrappedToStart(23.8, 0, NaN)).toBe(false);
+    expect(wrappedToStart(23.8, 0, Infinity)).toBe(false);
+    expect(wrappedToStart(0.9, 0, 0.9)).toBe(false);
+  });
+
+  it('绕回开头时声音是不是接着来的：一直在放的循环、刚放完尾巴还没放完就重播——是；放完很久才重播、暂停着从结尾拖回开头——不是（照拖动处理）', () => {
+    // 没放完过（drainUntil = 0）：看视频是不是在放
+    expect(soundContinues(0, 100, false)).toBe(true);
+    expect(soundContinues(0, 100, true)).toBe(false);
+    // 放完了（drainUntil = 放完那一刻 + 延后 + 一点余量）：尾巴还没放完就是接着的，不管这一刻视频算不算暂停
+    expect(soundContinues(104.3, 101, true)).toBe(true);
+    expect(soundContinues(104.3, 101, false)).toBe(true);
+    // 尾巴放完、钟停了之后才点重播（这时视频已经不算暂停）：不是接着的
+    expect(soundContinues(104.3, 104.31, false)).toBe(false);
+    expect(soundContinues(104.3, 104.31, true)).toBe(false);
+  });
+});
+
+describe('换声：延后的原声跟着现在的音量', () => {
+  const D = 4;
+  const M = VOICE_SWAP.volume.marginSec;
+
+  it('音量没变过：不动（乘 1）；一直静音着：0', () => {
+    expect(volumePlan([{ at: 0, level: 0.8 }], 100, D, M)).toEqual({ value: 1, events: [] });
+    expect(volumePlan([{ at: 0, level: 0 }], 100, D, M)).toEqual({ value: 0, events: [] });
+    expect(volumePlan([], 100, D, M)).toEqual({ value: 1, events: [] });
+  });
+
+  it('点了静音：立刻是 0（不用等延后的那几秒）；一直静音着就一直是 0', () => {
+    const plan = volumePlan([{ at: 0, level: 1 }, { at: 100, level: 0 }], 100, D, M);
+    expect(plan.value).toBe(0);
+    expect(plan.events).toEqual([]);
+  });
+
+  it('静音了很久再取消：延后线里那几秒是空的，保持 0；过了延后的秒数（再多等一点余量）才回到 1', () => {
+    const plan = volumePlan([{ at: 0, level: 1 }, { at: 100, level: 0 }, { at: 110, level: 1 }], 110, D, M);
+    expect(plan.value).toBe(0);
+    expect(plan.events).toHaveLength(1);
+    expect(plan.events[0]!.value).toBe(1);
+    expect(plan.events[0]!.at).toBeCloseTo(110 + D + M, 9);
+  });
+
+  it('只静音了一下（比延后的秒数短）就取消：延后线里静音之前取的声音还在，马上有声；静音时取的那一截到出口时是空的（前后各留余量）', () => {
+    const plan = volumePlan([{ at: 0, level: 1 }, { at: 100, level: 0 }, { at: 101, level: 1 }], 101, D, M);
+    expect(plan.value).toBe(1);
+    expect(plan.events.map((e) => e.value)).toEqual([0, 1]);
+    expect(plan.events[0]!.at).toBeCloseTo(100 + D - M, 9);
+    expect(plan.events[1]!.at).toBeCloseTo(101 + D + M, 9);
+  });
+
+  it('调低音量：延后线里是按原来的音量取的，立刻按比例压下来；等新音量的声音到了出口（多等一点余量）再回到 1', () => {
+    const plan = volumePlan([{ at: 0, level: 1 }, { at: 50, level: 0.25 }], 50.01, D, M);
+    expect(plan.value).toBeCloseTo(0.25, 9);
+    expect(plan.events).toHaveLength(1);
+    expect(plan.events[0]!.value).toBe(1);
+    expect(plan.events[0]!.at).toBeCloseTo(50 + D + M, 9);
+  });
+
+  it('调高音量：立刻按比例放大；在新音量的声音到出口之前（提前一点余量）就回到 1——宁可轻一下，不可爆一声', () => {
+    const plan = volumePlan([{ at: 0, level: 0.25 }, { at: 50, level: 1 }], 50.01, D, M);
+    expect(plan.value).toBeCloseTo(4, 9);
+    expect(plan.events).toHaveLength(1);
+    expect(plan.events[0]!.value).toBe(1);
+    expect(plan.events[0]!.at).toBeCloseTo(50 + D - M, 9);
+  });
+
+  it('拖着音量条连着变：任何时刻都不超过"现在的音量 ÷ 那段声音被取走时的音量"，每个变化点附近取两边里小的', () => {
+    const history = [
+      { at: 0, level: 0.2 },
+      { at: 10, level: 0.8 },
+      { at: 10.02, level: 0.1 },
+      { at: 10.05, level: 0.5 },
+    ];
+    const now = 10.06;
+    const plan = volumePlan(history, now, D, M);
+    const current = 0.5;
+    const captured = (t: number) => history.filter((h, i) => i === 0 || h.at <= t).at(-1)!.level;
+    const scheduled = (t: number) => plan.events.filter((e) => e.at <= t).at(-1)?.value ?? plan.value;
+    for (let t = now; t < now + D + 1; t += 0.003) {
+      let limit = Infinity;
+      for (let d = -M; d <= M + 1e-9; d += 0.004) limit = Math.min(limit, current / captured(t + d - D));
+      expect(scheduled(t)).toBeLessThanOrEqual(limit + 1e-9);
+    }
+    // 全部过去之后回到 1
+    expect(scheduled(now + D + 1)).toBe(1);
+    // 时间是排好序的
+    expect(plan.events.map((e) => e.at)).toEqual([...plan.events.map((e) => e.at)].sort((a, b) => a - b));
+  });
+
+  it('音量低于下限当静音', () => {
+    const tiny = VOICE_SWAP.volume.min / 2;
+    expect(volumePlan([{ at: 0, level: tiny }, { at: 10, level: 1 }], 10, D, M).value).toBe(0);
+    expect(volumePlan([{ at: 0, level: 1 }, { at: 10, level: tiny }], 10, D, M).value).toBe(0);
+  });
+
+  it('"回到正常"的那一步不因为小数的舍入丢掉：变化发生在哪一秒，之后都要回到 1', () => {
+    // 252 + 4 + 0.08 再减 0.08 不正好等于 256：换个写法比较就会把最后一步判到另一边（真出过）
+    for (const at of [252, 0.1, 0.7, 3.3, 17.9, 1234.56, 86399.99]) {
+      for (const delay of [3, 3.5, 4, 4.5, 5, 5.5, 6]) {
+        const down = volumePlan([{ at: 0, level: 1 }, { at, level: 0.5 }], at, delay, M);
+        expect(down.value).toBeCloseTo(0.5);
+        expect(down.events[down.events.length - 1]?.value, `调低：${at} 秒、延后 ${delay}`).toBe(1);
+        const up = volumePlan([{ at: 0, level: 0.5 }, { at, level: 1 }], at, delay, M);
+        expect(up.events[up.events.length - 1]?.value, `调高：${at} 秒、延后 ${delay}`).toBe(1);
+        // 静音了很久再取消：也要回到 1，不然一直没声
+        const unmute = volumePlan([{ at: 0, level: 0 }, { at, level: 1 }], at, delay, M);
+        expect(unmute.value).toBe(0);
+        expect(unmute.events[unmute.events.length - 1]?.value, `取消静音：${at} 秒、延后 ${delay}`).toBe(1);
+      }
+    }
+  });
+
+  describe('记音量的变化', () => {
+    it('没变不记；变了记一条；已经完全放过去的丢掉', () => {
+      const h = [{ at: 0, level: 1 }];
+      expect(noteVolume(h, 10, 1, D, M)).toBe(false);
+      expect(noteVolume(h, 10, 0.5, D, M)).toBe(true);
+      expect(h).toEqual([{ at: 0, level: 1 }, { at: 10, level: 0.5 }]);
+      // 过了延后的秒数：音量 1 时取的声音已经放完，那一条不用留
+      expect(noteVolume(h, 10 + D + M + 0.01, 0.8, D, M)).toBe(true);
+      expect(h).toEqual([{ at: 10, level: 0.5 }, { at: 10 + D + M + 0.01, level: 0.8 }]);
+    });
+
+    it('暂停着（钟停在同一刻）来回拖音量条几百次：只留"之前的音量"和最后一个，延后线里那几秒按之前的音量补，不会爆一声', () => {
+      const h = [{ at: 0, level: 1 }];
+      const now = 50;
+      for (let i = 0; i < 600; i++) noteVolume(h, now, 0.05 + (i % 19) / 20, D, M);
+      noteVolume(h, now, 0.5, D, M);
+      expect(h).toEqual([{ at: 0, level: 1 }, { at: now, level: 0.5 }]);
+      // 继续播放：延后线里是音量 1 时取的，乘 0.5；绝不是 0.5 ÷ 0.05 = 10 倍
+      expect(volumePlan(h, now, D, M).value).toBeCloseTo(0.5);
+      // 暂停着拖了一圈又回到原来的音量：等于没变
+      noteVolume(h, now, 1, D, M);
+      expect(h).toEqual([{ at: 0, level: 1 }]);
+    });
+
+    it('播放着一直拖音量条、记满了：最早的两段并成一段，按两段里大的那个音量算——任何时刻都不超过"现在的音量 ÷ 取走时的音量"', () => {
+      const h = [{ at: 0, level: 1 }];
+      const levels: { at: number; level: number }[] = [{ at: -Infinity, level: 1 }];
+      let t = 100;
+      // 4 秒里变 400 次（比最多记的条数多），音量在 0.1–1 之间来回
+      for (let i = 0; i < 400; i++) {
+        t += 0.01;
+        const level = 0.1 + 0.9 * Math.abs(Math.sin(i / 7));
+        if (noteVolume(h, t, level, D, M)) levels.push({ at: t, level });
+      }
+      expect(h.length).toBeLessThanOrEqual(VOICE_SWAP.volume.maxHistory);
+      const current = levels[levels.length - 1]!.level;
+      const capturedAt = (time: number) => levels.filter((l) => l.at <= time).pop()!.level;
+      const plan = volumePlan(h, t, D, M);
+      const valueAt = (time: number) => [{ at: -Infinity, value: plan.value }, ...plan.events].filter((e) => e.at <= time).pop()!.value;
+      // 出口上 time 时刻放的是 time − 延后 时取的声音
+      for (let time = t; time < t + D + 1; time += 0.003) {
+        expect(valueAt(time)).toBeLessThanOrEqual(current / capturedAt(time - D) + 1e-9);
+      }
+      expect(plan.events[plan.events.length - 1]?.value).toBe(1);
+    });
   });
 });
 
@@ -365,6 +550,26 @@ describe('换声：延后的画面', () => {
     expect(frames * 1920 * 1080 * 4).toBeLessThanOrEqual(VOICE_SWAP.frame.maxBytes * 1.01);
   });
 
+  it('队列留多少帧：每一档延后秒数下，最高帧率的这几秒画面都存得下；按短的秒数算的容量给长的用，到点的画面早被挤掉了（所以改了延后要重建队列）', () => {
+    const { minSec, maxSec, stepSec } = VOICE_SWAP.delay;
+    const fps = VOICE_SWAP.frame.maxFps;
+    for (let d = minSec; d <= maxSec; d += stepSec) expect(frameQueueCapacity(d)).toBeGreaterThanOrEqual(Math.ceil(d * fps) + 1);
+    /** 按最高帧率连着放 12 秒，延后 delay 秒：每帧到点时队里还有没有它（时间以帧为单位数，免得小数舍入） */
+    const shown = (capacity: number, delay: number) => {
+      const q = new FrameQueue<number>(() => undefined, capacity);
+      let hits = 0;
+      for (let i = 0; i < 12 * fps; i++) {
+        q.push(i, i);
+        if (q.take(i, delay * fps)) hits++;
+      }
+      return hits;
+    };
+    // 队列按 6 秒建的：延后 6 秒之后每一帧都等得到
+    expect(shown(frameQueueCapacity(maxSec), maxSec)).toBe((12 - maxSec) * fps);
+    // 还是按 3 秒建的那个队列：一帧都等不到——画面停住（改延后时不重建就是这样）
+    expect(shown(frameQueueCapacity(minSec), maxSec)).toBe(0);
+  });
+
   it('排队：到了"原本的时间 + 延后"才显示；更早的丢掉并释放；放不下时丢最早的', () => {
     const closed: string[] = [];
     const q = new FrameQueue<string>((f) => closed.push(f), 3);
@@ -411,6 +616,20 @@ describe('换声：伴随服务的回应当不可信输入校验', () => {
     expect(parseConvert({ ok: true, pcm }, 100)).toBe(pcm);
     expect(parseConvert({ ok: true, pcm }, 99)).toBeUndefined();
     expect(parseConvert({ ok: true, pcm: '<script>' }, 100)).toBeUndefined();
+  });
+
+  it('健康检查带着向量维数；黑名单里维数对不上的人（换过模型）不算数，不知道维数时不拦', () => {
+    const h = parseHealth({ ...HEALTH, embeddingDim: 192, toneDim: 256 });
+    expect(h.dims).toEqual({ embedding: 192, tone: 256 });
+    expect(parseHealth({ ...HEALTH, embeddingDim: 'x', toneDim: 256 }).dims).toBeUndefined();
+    expect(speakerFits(speaker(), h.dims)).toBe(true);
+    expect(speakerFits(speaker({ embedding: vec(64) }), h.dims)).toBe(false);
+    expect(speakerFits(speaker({ tone: vec(128) }), h.dims)).toBe(false);
+    expect(speakerFits(speaker({ embedding: vec(64) }), undefined)).toBe(true);
+  });
+
+  it('空消息（ping）：认得，什么都不带', () => {
+    expect(parseVoicePortRequest({ type: 'ping', pcm: 'x' })).toEqual({ type: 'ping' });
   });
 
   it('页面发来的块：编号、位置、长度都要在范围里', () => {
@@ -479,6 +698,17 @@ describe('换声：和本机伴随服务打交道（mock fetch）', () => {
     expect(up.calls[0]!.init).toMatchObject({ method: 'GET', credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error' });
     const other = setup(() => json({ no: 1 }, 404));
     expect((await voiceHealth(other.ctx)).state).toBe('mismatch');
+  });
+
+  it('健康检查：伴随服务自己回 403（启动时钉了别的扩展 ID）→ 说它在运行、只是拒绝了这个扩展，不说成"别的程序"', async () => {
+    const pinned = setup(() => json({ ok: false, error: { code: 'bad_origin', message: '只接受 TubeMuse 扩展的请求' } }, 403));
+    const h = await voiceHealth(pinned.ctx);
+    expect(h.state).toBe('mismatch');
+    expect(h.message).toContain('--allow-origin');
+    expect(h.message).not.toContain('不像是');
+    // 别的程序回的 403（不是伴随服务的格式）：照旧
+    const other = setup(() => new Response('Forbidden', { status: 403 }));
+    expect((await voiceHealth(other.ctx)).message).toContain('不像是');
   });
 
   it('登记：样本只发给伴随服务，拿回声纹；失败说人话', async () => {
@@ -605,6 +835,7 @@ describe('换声：一个标签页的会话（认人 → 换不换 → 换）', 
     const r = replies.find((x) => x.type === 'result');
     expect(r).toMatchObject({ reason: 'companion' });
     expect(r).not.toHaveProperty('pcm');
+    expect(replies.filter((x) => x.type === 'companion').at(-1)).toMatchObject({ state: 'mismatch', message: expect.stringContaining('长度不对') });
   });
 
   it('伴随服务连不上：放原声，连续失败后歇几秒不再打扰它，并告诉页面；恢复后接着换', async () => {
@@ -727,6 +958,390 @@ describe('换声：一个标签页的会话（认人 → 换不换 → 换）', 
       expect(results(late.replies).map((x) => x.type === 'result' && x.reason)).toEqual(['late', 'below']);
       expect(trims(late.replies)).toEqual([]);
     });
+
+    it('旁边那一块没认成（来不及、伴随服务没应答）：不知道是谁在说话，按"可能是别人"对待——前一块收尾、后一块收头', async () => {
+      // 第 0 块换了（靠后有停顿）→ 第 1 块到的时候已经过了时间，没认 → 第 2 块又是他（靠前有停顿）
+      const a = await session(byScore([[0.9, 0.9], [0.9, 0.9]]));
+      a.s.handle(voiced(0, [[0, 0.65], [0.85, 1]]));
+      a.s.handle({ ...voiced(1, [[0, 1]]), budgetMs: -5 });
+      a.s.handle(voiced(2, [[0, 0.2], [0.4, 1]]));
+      await drain(a.replies, 3);
+      const r = results(a.replies);
+      expect(r.map((x) => x.type === 'result' && x.reason)).toEqual(['match', 'late', 'match']);
+      expect(trims(a.replies)).toHaveLength(1);
+      expect(trims(a.replies)[0]).toMatchObject({ type: 'trim', epoch: 1, seq: 0 });
+      const head = r[2]!.type === 'result' ? r[2]!.head : undefined;
+      expect(Math.abs((head ?? 0) / RATE - 0.3)).toBeLessThan(0.02);
+
+      // 认人的请求出错（伴随服务回了读不懂的东西）也一样；而且上一块"在换他"的放宽不再延续
+      let n = 0;
+      const b = await session((path) => (path === '/v1/score' ? (++n === 2 ? json({ nonsense: true }) : scores(0.9, 0.9)) : json({ ok: true, pcm: converted })));
+      b.s.handle(voiced(0, [[0, 0.65], [0.85, 1]]));
+      b.s.handle(voiced(1, [[0, 1]]));
+      b.s.handle(voiced(2, [[0, 0.2], [0.4, 1]]));
+      await drain(b.replies, 3);
+      expect(results(b.replies).map((x) => x.type === 'result' && x.reason)).toEqual(['match', 'companion', 'match']);
+      expect(trims(b.replies)).toHaveLength(1);
+      expect(results(b.replies)[2]).toHaveProperty('head');
+    });
+
+    it('没认成的那一块之后，"上一块在换他"的放宽不再延续：下一块差一点就不换', async () => {
+      const t = voiceThresholds('normal');
+      const near: [number, number] = [t.window - VOICE_SWAP.hysteresis / 2, t.chunk - VOICE_SWAP.hysteresis / 2];
+      // 对照：紧挨着换了的一块，差一点也换
+      const ok = await session(byScore([[0.9, 0.9], near]));
+      ok.s.handle(voiced(0, [[0, 1]]));
+      ok.s.handle(voiced(1, [[0, 1]]));
+      await drain(ok.replies, 2);
+      expect(results(ok.replies).map((x) => x.type === 'result' && x.reason)).toEqual(['match', 'match']);
+      // 中间那块来不及、没认：第 2 块同样的分数，不换
+      const late = await session(byScore([[0.9, 0.9], near]));
+      late.s.handle(voiced(0, [[0, 1]]));
+      late.s.handle({ ...voiced(1, [[0, 1]]), budgetMs: -5 });
+      late.s.handle(voiced(2, [[0, 1]]));
+      await drain(late.replies, 3);
+      expect(results(late.replies).map((x) => x.type === 'result' && x.reason)).toEqual(['match', 'late', 'below']);
+    });
+
+    it('认人的请求没发出去（连不上）、伴随服务歇着的那几秒：同样按"可能是别人"收边', async () => {
+      // 第 0 块换了（靠后有停顿）→ 第 1 块连不上 → 第 2 块又连不上（到数了，开始歇）→ 第 3 块歇着没发 → 歇完后第 4 块是他（靠前有停顿）
+      let n = 0;
+      const a = await session((path) => {
+        if (path !== '/v1/score') return json({ ok: true, pcm: converted });
+        n++;
+        if (n === 2 || n === 3) throw new TypeError('Failed to fetch');
+        return scores(0.9, 0.9);
+      });
+      a.s.handle(voiced(0, [[0, 0.65], [0.85, 1]]));
+      a.s.handle(voiced(1, [[0, 1]]));
+      a.s.handle(voiced(2, [[0, 1]]));
+      a.s.handle(voiced(3, [[0, 1]]));
+      await drain(a.replies, 4);
+      expect(results(a.replies).map((x) => x.type === 'result' && x.reason)).toEqual(['match', 'companion', 'companion', 'companion']);
+      // 第 3 块是歇着时直接回的：没有发请求
+      expect(a.calls.filter((c) => c.url.endsWith('/v1/score'))).toHaveLength(3);
+      // 第 0 块收到它靠后的停顿——只收一次
+      expect(trims(a.replies)).toEqual([expect.objectContaining({ type: 'trim', epoch: 1, seq: 0 })]);
+      a.tick(VOICE_SWAP.breaker.coolMs + 1);
+      a.s.handle(voiced(4, [[0, 0.2], [0.4, 1]]));
+      await drain(a.replies, 5);
+      const last = results(a.replies)[4]!;
+      expect(last).toMatchObject({ reason: 'match' });
+      // 紧挨着歇着没认的那一块：从靠前的停顿之后才换
+      expect(Math.abs(((last.type === 'result' ? last.head : 0) ?? 0) / RATE - 0.3)).toBeLessThan(0.02);
+
+      // 请求等到超时（时限没被卡短）也一样
+      let m = 0;
+      const b = await session((path) => {
+        if (path !== '/v1/score') return json({ ok: true, pcm: converted });
+        return ++m === 2 ? Promise.reject(new DOMException('timed out', 'TimeoutError')) : scores(0.9, 0.9);
+      });
+      b.s.handle(voiced(0, [[0, 0.65], [0.85, 1]]));
+      b.s.handle(voiced(1, [[0, 1]]));
+      b.s.handle(voiced(2, [[0, 0.2], [0.4, 1]]));
+      await drain(b.replies, 3);
+      expect(results(b.replies).map((x) => x.type === 'result' && x.reason)).toEqual(['match', 'companion', 'match']);
+      expect(trims(b.replies)).toHaveLength(1);
+      expect(results(b.replies)[2]).toHaveProperty('head');
+    });
+  });
+
+  it('认人的请求超时，而时限是按这一块剩下的时间卡短了的：算来不及，不算伴随服务没了（不触发"没启动"的提示）', async () => {
+    const timeout = () => Promise.reject(new DOMException('timed out', 'TimeoutError'));
+    const { s, replies } = await session((path) => (path === '/v1/score' ? timeout() : json({ ok: true, pcm: converted })));
+    const few = VOICE_SWAP.breaker.lateTimeouts - 1;
+    for (let i = 0; i < few; i++) s.handle(chunk(i, 600));
+    await drain(replies, few);
+    expect(replies.filter((r) => r.type === 'result').map((r) => r.type === 'result' && r.reason)).toEqual(Array.from({ length: few }, () => 'late'));
+    expect(replies.filter((r) => r.type === 'companion')).toEqual([]);
+
+    // 给足了时间还超时：它在，只是忙（正在算登记、试听）或太慢——歇几秒再试，但不说成"没有启动"
+    const full = await session((path) => (path === '/v1/score' ? timeout() : json({ ok: true, pcm: converted })));
+    for (let i = 0; i < 3; i++) full.s.handle(chunk(i, 5000));
+    await drain(full.replies, 3);
+    expect(full.calls).toHaveLength(VOICE_SWAP.breaker.failures);
+    const said = full.replies.filter((r) => r.type === 'companion');
+    expect(said).toEqual([{ type: 'companion', state: 'error', message: expect.stringContaining('没在时限内回话') }]);
+    expect(JSON.stringify(said)).not.toContain('没有启动');
+  });
+
+  it('认人的请求连着好几块都没等到（每块单看都只是"来不及"）：它是真的没在回话——歇几秒并明说，不能一直闷着；回话了就接着换', async () => {
+    let stalled = true;
+    const { s, replies, calls, tick } = await session((path) => {
+      if (path !== '/v1/score') return json({ ok: true, pcm: converted });
+      return stalled ? Promise.reject(new DOMException('timed out', 'TimeoutError')) : scores(0.9, 0.9);
+    });
+    const n = VOICE_SWAP.breaker.lateTimeouts;
+    // 延后设得短时每块剩的时间都不到完整的时限：以前这样永远只算"来不及"，伴随服务卡死了也没有任何提示
+    for (let i = 0; i < n + 2; i++) s.handle(chunk(i, 600));
+    await drain(replies, n + 2);
+    const reasons = replies.filter((r) => r.type === 'result').map((r) => r.type === 'result' && r.reason);
+    expect(reasons).toEqual([...Array.from({ length: n }, () => 'late'), 'companion', 'companion']);
+    // 第 n 次之后歇着：不再去撞
+    expect(calls).toHaveLength(n);
+    expect(replies.filter((r) => r.type === 'companion')).toEqual([{ type: 'companion', state: 'error', message: expect.stringContaining('没在时限内回话') }]);
+    stalled = false;
+    tick(VOICE_SWAP.breaker.coolMs + 1);
+    s.handle(chunk(n + 2, 2000));
+    await drain(replies, n + 3);
+    expect(replies[replies.length - 1]).toMatchObject({ type: 'result', reason: 'match', pcm: converted });
+    expect(replies.filter((r) => r.type === 'companion').map((r) => r.type === 'companion' && r.state)).toEqual(['error', 'ok']);
+  });
+
+  it('中间回过一次话，"连着没等到"就从头数', async () => {
+    let n = 0;
+    const { s, replies } = await session((path) => {
+      if (path !== '/v1/score') return json({ ok: true, pcm: converted });
+      return ++n % 3 === 0 ? scores(0.2, 0.2) : Promise.reject(new DOMException('timed out', 'TimeoutError'));
+    });
+    for (let i = 0; i < 9; i++) s.handle(chunk(i, 600));
+    await drain(replies, 9);
+    expect(replies.filter((r) => r.type === 'companion').map((r) => r.type === 'companion' && r.state)).toEqual(['ok']);
+  });
+
+  it('伴随服务回了错（认人时 500）：它在运行——把它说的转给你，不说成"没有启动"；好了之后接着换', async () => {
+    let broken = true;
+    const { s, replies } = await session((path) => {
+      if (path === '/v1/score') return broken ? json({ ok: false, error: { code: 'engine_error', message: '处理失败：RuntimeError: boom' } }, 500) : scores(0.9, 0.9);
+      return json({ ok: true, pcm: converted });
+    });
+    for (let i = 0; i < 3; i++) s.handle(chunk(i));
+    await drain(replies, 3);
+    expect(replies.filter((r) => r.type === 'result').every((r) => r.type === 'result' && r.reason === 'companion' && !r.pcm)).toBe(true);
+    expect(replies.filter((r) => r.type === 'companion')).toEqual([{ type: 'companion', state: 'error', message: expect.stringContaining('RuntimeError: boom') }]);
+    expect(JSON.stringify(replies)).not.toContain('没有启动');
+    broken = false;
+    s.handle(chunk(3));
+    await drain(replies, 4);
+    expect(replies[replies.length - 1]).toMatchObject({ type: 'result', seq: 3, reason: 'match', pcm: converted });
+    expect(replies.filter((r) => r.type === 'companion').map((r) => r.type === 'companion' && r.state)).toEqual(['error', 'ok']);
+  });
+
+  it('换声那一步回了错（500）：放原声并说明；认人成功不等于好了——换成功一次才说"就绪"', async () => {
+    let broken = true;
+    const { s, replies } = await session((path) => {
+      if (path === '/v1/score') return scores(0.9, 0.9);
+      return broken ? json({ ok: false, error: { code: 'engine_error', message: '处理失败：RuntimeError: out of memory' } }, 500) : json({ ok: true, pcm: converted });
+    });
+    for (let i = 0; i < 3; i++) s.handle(chunk(i));
+    await drain(replies, 3);
+    expect(replies.filter((r) => r.type === 'result').every((r) => r.type === 'result' && r.reason === 'companion' && !r.pcm)).toBe(true);
+    // 第一块认人成功时说了一次"就绪"，换失败后说了出错；之后每块认人都成功，但没有再跳回"就绪"
+    expect(replies.filter((r) => r.type === 'companion')).toEqual([
+      expect.objectContaining({ state: 'ok' }),
+      { type: 'companion', state: 'error', message: expect.stringMatching(/换声时出错.*out of memory/) },
+    ]);
+    broken = false;
+    s.handle(chunk(3));
+    await drain(replies, 4);
+    expect(replies[replies.length - 1]).toMatchObject({ type: 'result', seq: 3, reason: 'match', pcm: converted });
+    expect(replies.filter((r) => r.type === 'companion').map((r) => r.type === 'companion' && r.state)).toEqual(['ok', 'error', 'ok']);
+  });
+
+  it('换声出错之后伴随服务又断了一阵：恢复时接着说换声那一步的错，不停在"没有启动"上，也不提前说"就绪"', async () => {
+    let mode: 'convert-broken' | 'down' | 'fine' = 'convert-broken';
+    let talking = true;
+    const { s, replies, calls, tick } = await session((path) => {
+      if (mode === 'down') throw new TypeError('Failed to fetch');
+      if (path === '/v1/score') return talking ? scores(0.9, 0.9) : scores(0.1, 0.1);
+      return mode === 'convert-broken' ? json({ ok: false, error: { code: 'engine_error', message: '处理失败：RuntimeError: out of memory' } }, 500) : json({ ok: true, pcm: converted });
+    });
+    const said = () => replies.filter((r) => r.type === 'companion').map((r) => (r.type === 'companion' ? `${r.state}:${r.message.includes('换声时出错') ? '换声出错' : r.message.includes('没有启动') ? '没启动' : '就绪'}` : ''));
+    s.handle(chunk(0));
+    await drain(replies, 1);
+    mode = 'down';
+    for (let i = 1; i <= VOICE_SWAP.breaker.failures; i++) s.handle(chunk(i));
+    await drain(replies, 1 + VOICE_SWAP.breaker.failures);
+    expect(said()).toEqual(['ok:就绪', 'error:换声出错', 'down:没启动']);
+    // 伴随服务回来了，这时说话的是别人（没有再去换）：认人一成功就把那句话换回来（以前会一直停在"没有启动"，直到他再开口）
+    mode = 'convert-broken';
+    talking = false;
+    tick(VOICE_SWAP.breaker.coolMs + 1);
+    const before = calls.filter((c) => c.url.endsWith('/v1/convert')).length;
+    s.handle(chunk(10));
+    await drain(replies, 2 + VOICE_SWAP.breaker.failures);
+    expect(calls.filter((c) => c.url.endsWith('/v1/convert'))).toHaveLength(before);
+    expect(said()).toEqual(['ok:就绪', 'error:换声出错', 'down:没启动', 'error:换声出错']);
+    mode = 'fine';
+    talking = true;
+    s.handle(chunk(11));
+    await drain(replies, 3 + VOICE_SWAP.breaker.failures);
+    expect(said()[said().length - 1]).toBe('ok:就绪');
+  });
+
+  it('换声出错之后这个人不说话了：那句出错的话挂一阵就撤，不一直挂着；他再开口还是换不了的话照样再说', async () => {
+    let talking = true;
+    const { s, replies } = await session((path) => {
+      if (path === '/v1/score') return talking ? scores(0.9, 0.9) : scores(0.1, 0.1);
+      return json({ ok: false, error: { code: 'engine_error', message: '处理失败：RuntimeError: boom' } }, 500);
+    });
+    const states = () => replies.filter((r) => r.type === 'companion').map((r) => r.type === 'companion' && r.state);
+    s.handle(chunk(0));
+    await drain(replies, 1);
+    expect(states()).toEqual(['ok', 'error']);
+    talking = false;
+    const quiet = VOICE_SWAP.breaker.convertNoteScores;
+    for (let i = 1; i <= quiet; i++) s.handle(chunk(i));
+    await drain(replies, 1 + quiet);
+    // 还没到数：一直是那句出错的话
+    expect(states()).toEqual(['ok', 'error']);
+    s.handle(chunk(quiet + 1));
+    await drain(replies, 2 + quiet);
+    expect(states()).toEqual(['ok', 'error', 'ok']);
+    talking = true;
+    s.handle(chunk(quiet + 2));
+    await drain(replies, 3 + quiet);
+    expect(states()).toEqual(['ok', 'error', 'ok', 'error']);
+  });
+
+  it('同一种状态、话不一样（出的错换了一种）：新的那句也要说；一模一样的不重复说', async () => {
+    let n = 0;
+    const { s, replies } = await session((path) => {
+      if (path !== '/v1/score') return json({ ok: true, pcm: converted });
+      n++;
+      return json({ ok: false, error: { code: 'engine_error', message: `处理失败：${n <= 2 ? '甲' : '乙'}` } }, 500);
+    });
+    for (let i = 0; i < 4; i++) s.handle(chunk(i));
+    await drain(replies, 4);
+    const said = replies.filter((r) => r.type === 'companion').map((r) => (r.type === 'companion' ? `${r.state}:${r.message}` : ''));
+    expect(said).toHaveLength(2);
+    expect(said[0]).toMatch(/^error:.*认人时出错.*甲/);
+    expect(said[1]).toMatch(/^error:.*认人时出错.*乙/);
+  });
+
+  it('伴随服务拒绝了这个扩展（403）：说它在运行、核对 --allow-origin，不说成"没有启动"', async () => {
+    const { s, replies } = await session(() => json({ ok: false, error: { code: 'bad_origin', message: '只接受 TubeMuse 扩展的请求' } }, 403));
+    for (let i = 0; i < 3; i++) s.handle(chunk(i));
+    await drain(replies, 3);
+    expect(replies.filter((r) => r.type === 'companion')).toEqual([{ type: 'companion', state: 'mismatch', message: expect.stringContaining('--allow-origin') }]);
+  });
+
+  it('换声的请求没等到（来不及）：记下它至少要这么久，下一块剩的时间不够就不再白等', async () => {
+    let converts = 0;
+    const env = await session((path) => {
+      if (path === '/v1/score') return scores(0.9, 0.9);
+      converts++;
+      env.tick(1800);
+      return Promise.reject(new DOMException('timed out', 'TimeoutError'));
+    });
+    env.s.handle(chunk(0, 2000));
+    await drain(env.replies, 1);
+    env.s.handle(chunk(1, 2000));
+    await drain(env.replies, 2);
+    expect(env.replies.filter((r) => r.type === 'result').map((r) => r.type === 'result' && r.reason)).toEqual(['late', 'late']);
+    // 第二块没有再发换声的请求：上一次等了 1.8 秒都没换完，这一块只剩 2 秒，来不及
+    expect(converts).toBe(1);
+  });
+
+  it('换声卡了一次不等于以后一直这么慢：过几秒照常再试，换得出来就接着换（以前卡一次之后这个标签页再也不换了）', async () => {
+    let stall = true;
+    let converts = 0;
+    const env = await session((path) => {
+      if (path === '/v1/score') return scores(0.9, 0.9);
+      converts++;
+      if (!stall) return json({ ok: true, pcm: converted });
+      env.tick(3000);
+      return Promise.reject(new DOMException('timed out', 'TimeoutError'));
+    });
+    // 默认延后 4 秒时一块大约有 3 秒多的时间
+    env.s.handle(chunk(0, 3200));
+    await drain(env.replies, 1);
+    stall = false;
+    env.s.handle(chunk(1, 3200));
+    await drain(env.replies, 2);
+    // 歇着的那几秒里：剩的时间不比上次等的久，不发
+    expect(converts).toBe(1);
+    env.tick(VOICE_SWAP.breaker.coolMs + 1);
+    for (let i = 2; i < 5; i++) env.s.handle(chunk(i, 3200));
+    await drain(env.replies, 5);
+    expect(env.replies.filter((r) => r.type === 'result').map((r) => r.type === 'result' && r.reason)).toEqual(['late', 'late', 'match', 'match', 'match']);
+    expect(converts).toBe(4);
+  });
+
+  it('换声的请求是连不上（不是等到超时）：不当成"它很慢"记下来', async () => {
+    let broken = true;
+    let converts = 0;
+    const env = await session((path) => {
+      if (path === '/v1/score') return scores(0.9, 0.9);
+      converts++;
+      if (broken) {
+        env.tick(1800);
+        throw new TypeError('Failed to fetch');
+      }
+      return json({ ok: true, pcm: converted });
+    });
+    env.s.handle(chunk(0, 2000));
+    await drain(env.replies, 1);
+    broken = false;
+    env.s.handle(chunk(1, 2000));
+    await drain(env.replies, 2);
+    expect(env.replies.filter((r) => r.type === 'result').map((r) => r.type === 'result' && r.reason)).toEqual(['late', 'match']);
+    expect(converts).toBe(2);
+  });
+
+  it('伴随服务不收认人的请求（400，多半是声纹和它的模型对不上）：把它的话转给你，不说成"没启动"', async () => {
+    const { s, replies } = await session((path) => (path === '/v1/score' ? json({ ok: false, error: { code: 'bad_vector', message: '声纹的维数不对：重新登记这个说话人' } }, 400) : json({ ok: true, pcm: converted })));
+    for (let i = 0; i < 3; i++) s.handle(chunk(i));
+    await drain(replies, 3);
+    expect(replies.filter((r) => r.type === 'result').every((r) => r.type === 'result' && r.reason === 'companion')).toBe(true);
+    const said = replies.filter((r) => r.type === 'companion');
+    expect(said).toHaveLength(1);
+    expect(said[0]).toMatchObject({ state: 'mismatch', message: expect.stringContaining('重新登记') });
+  });
+
+  it('问过伴随服务的向量维数之后：黑名单里维数对不上的人不送去认（不让一个人拖垮所有人）', async () => {
+    const stale = speaker({ id: 'vs_old', name: '旧模型登记的', embedding: vec(64), tone: vec(256) });
+    const { s, replies, calls } = await session(
+      (path) => (path === '/v1/health' ? json({ ...HEALTH, embeddingDim: 192, toneDim: 256 }) : path === '/v1/score' ? scores(0.9, 0.9) : json({ ok: true, pcm: converted })),
+      [speaker(), stale],
+    );
+    s.handle({ type: 'hello' });
+    for (let i = 0; i < 50 && !replies.length; i++) await new Promise((r) => setTimeout(r, 1));
+    s.handle(chunk(0));
+    await drain(replies, 1);
+    const scoreCall = calls.find((c) => c.url.endsWith('/v1/score'));
+    expect((scoreCall?.body?.speakers as { id: string }[]).map((x) => x.id)).toEqual(['vs_a']);
+    expect(replies.find((r) => r.type === 'result')).toMatchObject({ reason: 'match', speakerId: 'vs_a' });
+  });
+
+  it('开着的人全都对不上现在的模型：不说成"黑名单是空的"——明说要重新登记，一个请求都不发；重新登记（或都关掉）之后这句话撤掉', async () => {
+    const stale = speaker({ id: 'vs_old', name: '旧模型登记的', embedding: vec(64), tone: vec(256) });
+    const { s, replies, calls, ctx } = await session(
+      (path) => (path === '/v1/health' ? json({ ...HEALTH, embeddingDim: 192, toneDim: 256 }) : path === '/v1/score' ? scores(0.9, 0.9) : json({ ok: true, pcm: converted })),
+      [stale, speaker({ enabled: false })],
+    );
+    s.handle({ type: 'hello' });
+    for (let i = 0; i < 50 && !replies.length; i++) await new Promise((r) => setTimeout(r, 1));
+    s.handle(chunk(0));
+    s.handle(chunk(1));
+    await drain(replies, 2);
+    expect(calls.filter((c) => !c.url.endsWith('/v1/health'))).toEqual([]);
+    expect(replies.filter((r) => r.type === 'result').map((r) => r.type === 'result' && r.reason)).toEqual(['companion', 'companion']);
+    expect(replies.filter((r) => r.type === 'companion').slice(1)).toEqual([{ type: 'companion', state: 'mismatch', message: expect.stringMatching(/别的版本.*重新登记/) }]);
+    // 把他关掉（名单里没有开着的人了）：那句话不再成立
+    await stores.voiceSwap.write(ctx.kv, { speakers: [{ ...stale, enabled: false }, speaker({ enabled: false })] });
+    s.handle(chunk(2));
+    await drain(replies, 3);
+    expect(replies[replies.length - 1]).toMatchObject({ type: 'result', reason: 'empty' });
+    expect(replies.filter((r) => r.type === 'companion').map((r) => r.type === 'companion' && r.state)).toEqual(['ok', 'mismatch', 'ok']);
+  });
+
+  it('空消息（ping）：什么都不做、不回话', async () => {
+    const { s, replies, calls } = await session((path) => (path === '/v1/score' ? scores(0.9, 0.9) : json({ ok: true, pcm: converted })));
+    s.handle({ type: 'ping' });
+    await new Promise((r) => setTimeout(r, 5));
+    expect(replies).toEqual([]);
+    expect(calls).toEqual([]);
+    // 夹在两块中间也不影响"紧挨着的上一块"（不清状态、不占编号）：第 1 块差一点，照样按放宽后的阈值换
+    const t = voiceThresholds('normal');
+    let n = 0;
+    const b = await session((path) => (path === '/v1/score' ? (++n === 1 ? scores(0.9, 0.9) : scores(t.window - VOICE_SWAP.hysteresis / 2, t.chunk - VOICE_SWAP.hysteresis / 2)) : json({ ok: true, pcm: converted })));
+    b.s.handle(chunk(0));
+    b.s.handle({ type: 'ping' });
+    b.s.handle(chunk(1));
+    await drain(b.replies, 2);
+    expect(b.replies.filter((r) => r.type === 'result').map((r) => r.type === 'result' && r.reason)).toEqual(['match', 'match']);
+    expect(b.replies.filter((r) => r.type !== 'result' && r.type !== 'companion')).toEqual([]);
   });
 
   it('一块一块按顺序处理；拖动后（reset）排着队的旧块作废；关掉后不再回话', async () => {

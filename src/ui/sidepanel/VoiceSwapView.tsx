@@ -17,6 +17,7 @@ import {
   floatToPcmBase64,
   pcmBase64ToFloat,
   sanitizeVoiceSwapSettings,
+  speakerFits,
   type CompanionHealth,
   type EnrollResult,
   type VoiceSensitivity,
@@ -209,6 +210,7 @@ function TabPanel({ tab, tabId, health, speakers, onChanged }: { tab: VoiceTabSt
                 </>
               )}
               {st.frameDrops ? ` · 画面丢了 ${st.frameDrops} 帧` : ''}
+              {st.reconnects ? ` · 和扩展后台重新连了 ${st.reconnects} 次` : ''}
               {st.gaps ? ` · 取声音断了 ${st.gaps} 次（每次前后一两秒放的是原声）` : ''}
               {st.trims ? ` · 说话人交替处收了 ${st.trims} 次边（免得把别人的话连带换掉；停顿另一侧那零点几秒是原声）` : ''}
             </div>
@@ -242,6 +244,11 @@ function SpeakerList({ speakers, health }: { speakers: VoiceSpeaker[]; health: C
                 <input type="checkbox" checked={s.enabled} data-testid="voice-speaker-enabled" onChange={(e) => run(updateVoiceSpeaker(appCtx(), s.id, { enabled: e.currentTarget.checked }))} />
                 <strong data-testid="voice-speaker-name">{s.name}</strong>
               </label>
+              {!speakerFits(s, health?.dims) && (
+                <span class="small warn-text" data-testid="voice-speaker-stale">
+                  声纹和现在的伴随服务对不上（换过模型）：不会换，移除后重新登记
+                </span>
+              )}
               <span class="muted small">→ 替换成</span>
               <select data-testid="voice-speaker-voice" value={s.voice} onChange={(e) => run(updateVoiceSpeaker(appCtx(), s.id, { voice: e.currentTarget.value }))}>
                 {!voices.some((v) => v.id === s.voice) && <option value={s.voice}>{s.voice}</option>}
@@ -285,7 +292,7 @@ interface Sample {
   from: string;
 }
 
-function Enroll({ tab, tabId, health, full }: { tab: VoiceTabState | null | undefined; tabId: number | undefined; health: CompanionHealth | undefined; full: boolean }) {
+function Enroll({ tab, tabId, health, full, enabled }: { tab: VoiceTabState | null | undefined; tabId: number | undefined; health: CompanionHealth | undefined; full: boolean; enabled: boolean }) {
   const [name, setName] = useState('');
   const [voice, setVoice] = useState('');
   const [sample, setSample] = useState<Sample>();
@@ -295,7 +302,8 @@ function Enroll({ tab, tabId, health, full }: { tab: VoiceTabState | null | unde
   const [playing, setPlaying] = useState<'sample' | 'voice'>();
   const [added, setAdded] = useState<string>();
   const voices = health?.voices ?? [];
-  const ready = health?.state === 'ok';
+  // "启用换声"关着时不向伴随服务发任何声音：登记和试听也不行（设置里那句话说到做到）
+  const ready = enabled && health?.state === 'ok';
   const chosen = voice || voices[0]?.id || '';
   const tabRef = useRef(tabId);
   tabRef.current = tabId;
@@ -420,7 +428,7 @@ function Enroll({ tab, tabId, health, full }: { tab: VoiceTabState | null | unde
               class="btn"
               data-testid="voice-sample-start"
               disabled={!ready || !canSample || !!busy || full}
-              title={!ready ? '伴随服务还没就绪' : !canSample ? '当前标签页没有正在看的视频' : '让视频放到这个人说话的地方，再点'}
+              title={!enabled ? '换声已关闭（在下面的设置里打开）' : !ready ? '伴随服务还没就绪' : !canSample ? '当前标签页没有正在看的视频' : '让视频放到这个人说话的地方，再点'}
               onClick={() => sampleMsg('start')}
             >
               从当前视频采样
@@ -447,6 +455,11 @@ function Enroll({ tab, tabId, health, full }: { tab: VoiceTabState | null | unde
       {rec?.state === 'error' && (
         <p class="xhs-warn small" data-testid="voice-sample-error">
           {rec.message}
+        </p>
+      )}
+      {rec?.state === 'done' && !sample && !busy && (
+        <p class="xhs-warn small" data-testid="voice-sample-lost">
+          这段采样采好了，但当时侧边栏没开在这个标签页的「换声」页上，没收到（样本不保存，所以找不回来）：再采一次，采的时候别切走。
         </p>
       )}
       {busy && (
@@ -489,7 +502,7 @@ function Enroll({ tab, tabId, health, full }: { tab: VoiceTabState | null | unde
             <button class="btn small" data-testid="voice-listen-sample" onClick={() => void listen('sample')}>
               {playing === 'sample' ? '■ 停' : '▶ 听原样本'}
             </button>
-            <button class="btn small" data-testid="voice-preview" disabled={!!busy} onClick={() => void listen('voice')}>
+            <button class="btn small" data-testid="voice-preview" disabled={!!busy || !ready} onClick={() => void listen('voice')}>
               {playing === 'voice' ? '■ 停' : '▶ 试听替换音'}
             </button>
             <button class="btn primary" data-testid="voice-add" disabled={!name.trim() || !chosen || !!busy} onClick={() => void add()}>
@@ -557,17 +570,14 @@ function SettingsPanel({ value }: { value: VoiceSwapSettings }) {
       <p class="muted small">延后的那几秒画面存在显存 / 内存里：720p 约占 0.5 GB，1080p 时帧率会降到一半左右。</p>
       <label class="inline">
         <input type="checkbox" checked={value.badge} data-testid="voice-badge" onChange={(e) => set({ badge: e.currentTarget.checked })} />
-        换声时在画面左上角写"换声 · 原说话人"
+        换声时在画面左上角写"换声中"（是谁在侧边栏里看：画面在网页里，不往上写名字）
       </label>
     </details>
   );
 }
 
 export function VoiceSwapView() {
-  const settings = useStore(stores.settings);
-  const state = useStore(stores.voiceSwap);
-  const { health, refresh } = useCompanion();
-  const { tabId, state: tab, refresh: refreshTab } = useActiveTabState<VoiceTabState>(VOICE_SWAP_MSG.getState, VOICE_SWAP_MSG.state, 1000);
+  // Firefox 版没有换声（没有那个页面脚本，网络出口里也没有本机地址）：只说明，不去问伴随服务、不去问标签页
   if (IS_FIREFOX) {
     return (
       <div class="stack" data-testid="voice-swap-view">
@@ -575,6 +585,14 @@ export function VoiceSwapView() {
       </div>
     );
   }
+  return <VoiceSwapPanel />;
+}
+
+function VoiceSwapPanel() {
+  const settings = useStore(stores.settings);
+  const state = useStore(stores.voiceSwap);
+  const { health, refresh } = useCompanion();
+  const { tabId, state: tab, refresh: refreshTab } = useActiveTabState<VoiceTabState>(VOICE_SWAP_MSG.getState, VOICE_SWAP_MSG.state, 1000);
   if (!settings || !state) return null;
   return (
     <div class="stack" data-testid="voice-swap-view">
@@ -588,7 +606,7 @@ export function VoiceSwapView() {
         <SpeakerList speakers={state.speakers} health={health} />
         <p class="muted small">这里只存每个人的名字、替换音和两组数字（认人用的声纹、换声用的音色特征），没有录音。随"导出全部数据""清空"一起处理。</p>
       </section>
-      <Enroll tab={tab} tabId={tabId} health={health} full={state.speakers.length >= VOICE_SWAP.maxSpeakers} />
+      <Enroll tab={tab} tabId={tabId} health={health} full={state.speakers.length >= VOICE_SWAP.maxSpeakers} enabled={settings.voiceSwap.enabled} />
       <SettingsPanel value={settings.voiceSwap} />
       <p class="muted small">
         不同时用：开着中文配音的视频不能换声。录"片段"时录下的是原声（没换过的）。{VOICE_KEEP_LABELS.late}的块多时，把延后调大。

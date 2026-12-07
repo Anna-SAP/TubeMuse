@@ -18,8 +18,10 @@ function findPython(): string[] | undefined {
 const python = findPython();
 
 describe('换声伴随服务（Python）', () => {
-  it.skipIf(!python)('companion/tests 全部通过（这台机器上没有 Python 3.10+ 时跳过；装了再跑 npm run test:companion）', () => {
-    const [cmd, ...pre] = python!;
+  // CI 上不许悄悄跳过：找不到 Python 就算失败（CI 的机器都带着 Python 3.10+）
+  it.skipIf(!python && !process.env.CI)('companion/tests 全部通过（这台机器上没有 Python 3.10+ 时跳过；装了再跑 npm run test:companion）', () => {
+    if (!python) throw new Error('CI 上没找到 Python 3.10+：伴随服务的测试没法跑');
+    const [cmd, ...pre] = python;
     const r = spawnSync(cmd!, [...pre, '-m', 'unittest', 'discover', '-s', 'companion/tests', '-t', 'companion'], { cwd: root, encoding: 'utf8', timeout: 120_000, env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } });
     expect(`${r.stdout}\n${r.stderr}`).toMatch(/\nOK\s*$/);
     expect(r.status).toBe(0);

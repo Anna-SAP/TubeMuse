@@ -139,7 +139,7 @@ export function sanitizeVoiceSwapState(raw: unknown): VoiceSwapState {
   return { speakers };
 }
 
-/** 页面脚本只用名字（画面角标上写"换声 · 谁"）和"有没有开着的人" */
+/** 页面脚本只用名字（报给侧边栏"原说话人是谁"；画面角标上不写名字）和"有没有开着的人" */
 export function speakerNames(state: VoiceSwapState): Record<string, string> {
   return Object.fromEntries(state.speakers.map((s) => [s.id, s.name]));
 }
@@ -418,15 +418,18 @@ export function voiceThresholds(sensitivity: VoiceSensitivity): { window: number
 export function decideVoice(scores: readonly VoiceScore[], speech: boolean, previous: string | undefined, sensitivity: VoiceSensitivity): VoiceDecision {
   if (!scores.length) return { reason: 'empty' };
   if (!speech) return { reason: 'silence' };
+  const t = voiceThresholds(sensitivity);
+  // 黑名单里有几个人时逐个看：过了阈值的人里挑最像的（不能因为另一个人"带前后文的"分数略高、自己又没过线，就把过线的这个人挡掉）
   let best: VoiceScore | undefined;
+  let match: VoiceScore | undefined;
   for (const s of scores) {
     if (!Number.isFinite(s.window) || !Number.isFinite(s.chunk)) continue;
     if (!best || s.window > best.window) best = s;
+    const relax = previous === s.id ? VOICE_SWAP.hysteresis : 0;
+    if (s.window >= t.window - relax && s.chunk >= t.chunk - relax && (!match || s.window > match.window)) match = s;
   }
   if (!best) return { reason: 'below' };
-  const t = voiceThresholds(sensitivity);
-  const relax = previous === best.id ? VOICE_SWAP.hysteresis : 0;
-  return best.window >= t.window - relax && best.chunk >= t.chunk - relax ? { speakerId: best.id, reason: 'match', best } : { reason: 'below', best };
+  return match ? { speakerId: match.id, reason: 'match', best: match } : { reason: 'below', best };
 }
 
 // ── 说话人交替处收边 ──
@@ -533,6 +536,90 @@ export function duckPlan(prevEnd: number | undefined, start: number, len: number
   };
 }
 
+/**
+ * 视频放到结尾、自己从头再放（循环播放的短视频；放完后页面自己重播的也算）：上一次报的位置离结尾不到 loopSlackSec，
+ * 现在回到了开头 loopSlackSec 之内。时长不知道时不算。
+ */
+export function wrappedToStart(previousTime: number, currentTime: number, duration: number): boolean {
+  const slack = VOICE_SWAP.loopSlackSec;
+  return Number.isFinite(duration) && duration > slack * 2 && previousTime >= duration - slack && currentTime < slack;
+}
+
+/**
+ * 绕回开头的那一刻，声音是不是接着来的（是才不清延后线）：
+ * 放完之后延后线里的尾巴还没放完（drainUntil 还没到）就又从头放了——是；
+ * 没放完过（drainUntil = 0）、视频一直在放——是（循环播放）；
+ * 放完很久之后才点重播、或暂停着从结尾拖回开头——不是：延后线早空了 / 画面要立刻跟上，照拖动处理。
+ */
+export function soundContinues(drainUntil: number, now: number, paused: boolean): boolean {
+  return drainUntil > 0 ? now < drainUntil : !paused;
+}
+
+// ── 延后的原声跟着现在的音量 ──
+
+/** 视频的音量从 at（音频上下文的时间）起是 level（静音算 0）。字段不叫 volume：构建时检查换声脚本里不许出现改视频音量的写法，免得撞上 */
+export interface VolumeChange {
+  at: number;
+  level: number;
+}
+
+/**
+ * 接进音频图的声音已经乘过视频的音量，所以延后线里的原声带的是"几秒前"的音量：你点静音、调音量，要过了延后的那几秒才听得出来。
+ * 这里算出口上该再乘多少：现在的音量 ÷ 这段声音被取走时的音量（任何一边是静音就是 0——静音立刻生效；取消静音后延后线里那几秒本来就是空的）。
+ * history 按时间升序，第一条当作"一直如此"。音量变化的确切时刻只知道个大概（事件比声音晚到一点）：
+ * 每个变化点前后 marginSec 之内取两边里小的那个——宁可轻一下，不可爆一声。
+ * 返回现在的值，和之后按时间排好的变化。
+ */
+export function volumePlan(history: readonly VolumeChange[], now: number, delaySec: number, marginSec: number): { value: number; events: { at: number; value: number }[] } {
+  const min = VOICE_SWAP.volume.min;
+  const current = history[history.length - 1]?.level ?? 1;
+  const gainFor = (captured: number) => (current >= min && captured >= min ? current / captured : 0);
+  const steps = history.map((h, i) => ({ at: i === 0 ? -Infinity : h.at + delaySec, value: gainFor(h.level) }));
+  if (!steps.length) return { value: 1, events: [] };
+  // 比较时两边写成和下面 points 一模一样的算式（s.at ± marginSec）：换个写法（t ∓ marginSec）浮点数会差一丁点，
+  // 正好落在变化点上的那一次就判错边，"回到正常音量"的那一步会丢掉
+  const quietest = (t: number) => {
+    let v = steps[0]!.value;
+    for (const s of steps) if (s.at + marginSec <= t) v = s.value;
+    for (const s of steps) if (s.at + marginSec > t && s.at - marginSec <= t) v = Math.min(v, s.value);
+    return v;
+  };
+  const points = [...new Set(steps.flatMap((s) => [s.at - marginSec, s.at + marginSec]).filter((t) => Number.isFinite(t) && t > now))].sort((a, b) => a - b);
+  const events: { at: number; value: number }[] = [];
+  const value = quietest(now);
+  let last = value;
+  for (const at of points) {
+    const v = quietest(at);
+    if (v !== last) events.push({ at, value: v });
+    last = v;
+  }
+  return { value, events };
+}
+
+/**
+ * 音量变了，记进 history（原地改）。返回有没有变。
+ * 钟停着（暂停）时连着改几次，时刻都一样：中间那几个音量没有取过任何声音，只留最后一个——不然暂停着来回拖音量条会越记越长。
+ * 已经完全放过去的变化丢掉；实在太长（一直拖着音量条不放）就把最早的两段并成一段、按两段里大的那个音量算——只会偏轻，不会爆一声。
+ */
+export function noteVolume(history: VolumeChange[], now: number, level: number, delaySec: number, marginSec: number, cap: number = VOICE_SWAP.volume.maxHistory): boolean {
+  const last = history[history.length - 1];
+  if (!last) {
+    history.push({ at: now, level });
+    return true;
+  }
+  if (last.level === level) return false;
+  if (history.length > 1 && last.at >= now) {
+    last.level = level;
+    if (history[history.length - 2]!.level === level) history.pop();
+  } else history.push({ at: now, level });
+  while (history.length > 1 && history[1]!.at + delaySec + marginSec < now) history.shift();
+  while (history.length > Math.max(2, cap)) {
+    history[1]!.level = Math.max(history[0]!.level, history[1]!.level);
+    history.shift();
+  }
+  return true;
+}
+
 // ── 延后的画面 ──
 
 /**
@@ -553,6 +640,14 @@ export function frameMinInterval(width: number, height: number, delaySec: number
   if (!(bytes > 0)) return byFps;
   const maxFrames = Math.max(8, Math.floor(VOICE_SWAP.frame.maxBytes / bytes));
   return Math.max(byFps, (delaySec + 0.5) / maxFrames) * 0.9;
+}
+
+/**
+ * 延后 delaySec 秒时，排队的画面最多留多少帧：最高帧率下这么多秒的画面都要存得下（多留 1 秒和几帧的余量）。
+ * 延后的秒数改了，队列要按新的秒数重建——留着按短的秒数算的容量，到点的画面早被挤掉了，画面会停住。
+ */
+export function frameQueueCapacity(delaySec: number): number {
+  return Math.ceil((delaySec + 1) * VOICE_SWAP.frame.maxFps) + 8;
 }
 
 /**
@@ -634,7 +729,19 @@ export interface CompanionHealth {
   message: string;
   version?: string;
   device?: string;
+  /** 这个伴随服务的声纹、源音色各是多少维（黑名单里维数对不上的人要重新登记） */
+  dims?: VoiceDims;
   voices: VoiceOption[];
+}
+
+export interface VoiceDims {
+  embedding: number;
+  tone: number;
+}
+
+/** 这个人登记时的向量和现在的伴随服务对得上吗（换了模型、维数变了就对不上：要重新登记）。不知道伴随服务的维数时不拦。 */
+export function speakerFits(speaker: { embedding: readonly number[]; tone: readonly number[] }, dims: VoiceDims | undefined): boolean {
+  return !dims || (speaker.embedding.length === dims.embedding && speaker.tone.length === dims.tone);
 }
 
 export const COMPANION_START_HINT = '在终端里运行 python3 companion/run.py（第一次先运行 python3 companion/install.py），保持那个窗口开着。';
@@ -668,7 +775,11 @@ export function parseHealth(raw: unknown): CompanionHealth {
   }
   if (!voices.length) return { state: 'error', message: '伴随服务没有报出任何替换音：重新运行 python3 companion/install.py。', ...(version ? { version } : {}), voices: [] };
   const device = typeof r.device === 'string' ? r.device.slice(0, 20) : undefined;
-  return { state: 'ok', message: `伴随服务已就绪${device ? `（${device}）` : ''}`, ...(version ? { version } : {}), ...(device ? { device } : {}), voices };
+  const dim = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 8 && v <= 1024 ? v : undefined);
+  const embedding = dim(r.embeddingDim);
+  const tone = dim(r.toneDim);
+  const dims = embedding && tone ? { dims: { embedding, tone } } : {};
+  return { state: 'ok', message: `伴随服务已就绪${device ? `（${device}）` : ''}`, ...(version ? { version } : {}), ...(device ? { device } : {}), ...dims, voices };
 }
 
 export interface EnrollResult {
@@ -739,7 +850,9 @@ export type VoicePortRequest =
     }
   | { type: 'reset' }
   /** 开之前先问一声伴随服务在不在（后台回一条 companion） */
-  | { type: 'hello' };
+  | { type: 'hello' }
+  /** 没有声音可送的时候（暂停、静音）隔一会儿发一条，什么都不做：后台 30 秒收不到消息会休眠，连接就断了 */
+  | { type: 'ping' };
 
 export type VoicePortReply =
   | {
@@ -765,6 +878,7 @@ export function parseVoicePortRequest(raw: unknown): VoicePortRequest | undefine
   if (!m || typeof m !== 'object') return undefined;
   if (m.type === 'reset') return { type: 'reset' };
   if (m.type === 'hello') return { type: 'hello' };
+  if (m.type === 'ping') return { type: 'ping' };
   if (m.type !== 'chunk' || typeof m.pcm !== 'string') return undefined;
   const int = (v: unknown, max: number) => (typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= max ? v : undefined);
   const epoch = int(m.epoch, 1e9);
@@ -811,6 +925,8 @@ export interface VoiceStats {
   trims: number;
   /** 最近几块在后台的平均用时（毫秒） */
   avgMs?: number;
+  /** 和扩展后台的连接断过几次又自己连上了（后台休眠后会断；每次断开时还没回来的那一两块放的是原声） */
+  reconnects?: number;
   /** 画面：排着队的帧数、因为内存上限丢掉的帧数 */
   frames: number;
   frameDrops: number;
