@@ -29,6 +29,7 @@ import { runScheduledJobs } from '../../services/summary-service';
 import { normalizeZoom } from '../../core/zoom';
 import { cssZoomOf } from '../shared/css-zoom';
 import { applyZoom, useZoom, ZoomControl } from './zoom';
+import { TodayBar } from './today';
 
 type Tab = 'find' | 'discover' | 'story' | 'douban' | 'xhs' | 'bili' | 'xyz' | 'suno' | 'email' | 'subtitles' | 'dub' | 'clips' | 'records' | 'profile' | 'changes';
 
@@ -220,6 +221,7 @@ function App({ initialZoom }: { initialZoom: number }) {
   return (
     <div class="app">
       <header class="top" ref={pin.header}>
+        <TodayBar />
         <div class="brand-col">
           <div class="brand">
             <img src="icons/icon-32.png" alt="" width={18} height={18} />

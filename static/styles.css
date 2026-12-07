@@ -103,11 +103,26 @@ code {
   top: 0;
   z-index: 5;
   display: flex;
+  /* 当日日期那一行独占头部的第一行（见下）；配额条能缩（min-width: 0），其余几样不会因此被挤到下一行 */
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 8px 0;
   background: var(--bg);
   border-bottom: 1px solid var(--border);
+}
+/* ── 当日日期（DECISIONS §102）：吸顶头部里的第一行，和标题栏一样一直看得见；Firefox 上浏览器标题栏里放得下时不显示 ── */
+.today {
+  flex: 0 0 100%;
+  /* 头部各行之间的间距是 8px，日期和下面那一行靠近一点 */
+  margin: -2px 0 -4px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+/* 窄的时候在两段之间折行，不把"农历十月廿九"从中间断开 */
+.today-part {
+  white-space: nowrap;
 }
 .brand {
   display: flex;

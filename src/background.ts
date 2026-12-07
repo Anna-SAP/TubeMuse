@@ -24,6 +24,7 @@ import { applyXhsFromPage, type XhsReply } from './services/xhs-service';
 import { BILI_MSG, type BiliPartsReply, type BiliPubdateReply } from './core/bili';
 import { applyBiliFromPage, lookupBiliParts, lookupBiliPubdates, type BiliReply } from './services/bili-service';
 import { IS_FIREFOX } from './platform';
+import { resetClosedSidebarTitles, TODAY_TITLE_ALARM } from './services/today-title';
 import { DUB_MSG, DUB_PORT, type DubPortReply, type DubTabState } from './core/dub';
 import { streamDubAudio } from './services/dub-service';
 
@@ -76,9 +77,15 @@ function runJobs(): Promise<unknown> {
   return running;
 }
 
+/** 当日日期（DECISIONS §102）：Firefox 上侧边栏关着的窗口，标题栏的标题改回"TubeMuse"（不留着带旧日期的） */
+const tidySidebarTitles = () => void resetClosedSidebarTitles().catch((e: unknown) => console.warn('[TubeMuse] 没能把侧边栏标题改回去', e instanceof Error ? e.message : e));
+
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === DAILY) void chrome.alarms.clear(DAILY).then(() => ensureAlarms()).then(runJobs);
-  else if (alarm.name === TICK) void runJobs();
+  else if (alarm.name === TICK) {
+    tidySidebarTitles();
+    void runJobs();
+  } else if (alarm.name === TODAY_TITLE_ALARM) tidySidebarTitles();
 });
 
 chrome.runtime.onStartup.addListener(() => void ensureAlarms().then(runJobs));

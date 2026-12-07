@@ -1181,9 +1181,73 @@ try {
     `const w = Services.wm.getMostRecentWindow('navigator:browser'); return w.SidebarController?.browser?.contentDocument?.getElementById('webext-panels-browser')?.currentURI?.spec ?? '';`,
   );
   check(panelUrl === `${EXT}/sidepanel.html`, `侧边栏里装的是 TubeMuse 的侧边栏页面：${panelUrl}`);
+
+  console.log('\n[当日日期：写进 Firefox 侧边栏的标题栏（DECISIONS §102）]');
+  // 标题栏是浏览器自己的界面：这里读的是真的那个标题（#sidebar-panel-header 里的 h4）和「查看 → 侧栏」菜单里的那一项
+  const titleBar = () =>
+    b.chrome(
+      `const d = Services.wm.getMostRecentWindow('navigator:browser').document;
+       const h = d.getElementById('sidebar-panel-header')?.shadowRoot?.querySelector('.sidebar-panel-title');
+       return { title: h?.textContent ?? '', clipped: h ? h.scrollWidth > Math.ceil(h.getBoundingClientRect().width) : null, menu: d.querySelector('menuitem[id*="sidebar-action"]')?.getAttribute('label') ?? '' };`,
+    );
+  /** @param {(s: { title: string; clipped: boolean | null; menu: string }) => boolean} ok */
+  const waitTitleBar = async (ok) => {
+    const until = Date.now() + 8000;
+    for (;;) {
+      const st = await titleBar();
+      if (ok(st) || Date.now() > until) return st;
+      await sleep(250);
+    }
+  };
+  const DATE_LINE = /^\d{4}年\d{1,2}月\d{1,2}日 · 农历闰?[正二三四五六七八九十冬腊]月[初十廿三][一二三四五六七八九十] · [甲乙丙丁戊己庚辛壬癸][子丑寅卯辰巳午未申酉戌亥]年 · [鼠牛虎兔龙蛇马羊猴鸡狗猪]年 · (今日|明日|\d+天后)\S{2}$/;
+  const todays = () => [new Date(), new Date(Date.now() - 60_000)].map((d) => `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`);
+  const dated = await waitTitleBar((st) => st.title.startsWith('TubeMuse　'));
+  const titleLine = dated.title.slice('TubeMuse　'.length);
+  check(dated.title.startsWith('TubeMuse　') && DATE_LINE.test(titleLine) && todays().some((d) => titleLine.startsWith(`${d} · `)), `打开侧边栏：标题栏"TubeMuse"后面是今天的日期——${dated.title}`);
+  // 侧边栏页面里（从同一个扩展的标签页看过去）：标题栏放不下、被浏览器截断时，页面顶部补一行完整的；放得下就不重复
+  await b.switchTo(handles.panel);
+  const inSidebar = () => b.exec(`const v = browser.extension.getViews({ type: 'sidebar' })[0]; return v ? { width: v.innerWidth, line: v.document.querySelector('[data-testid=today]')?.textContent ?? null } : null;`);
+  const setSidebarWidth = (/** @type {number} */ px) =>
+    b.chrome(`const w = Services.wm.getMostRecentWindow('navigator:browser'); if (w.outerWidth < 1400) w.resizeTo(1500, 900); const box = w.document.getElementById('sidebar-box'); box.style.width = arguments[0] + 'px'; box.setAttribute('width', String(arguments[0])); return true;`, [px]);
+  /** @param {(v: { width: number; line: string | null } | null, bar: { clipped: boolean | null }) => boolean} ok */
+  const waitInSidebar = async (ok) => {
+    const until = Date.now() + 8000;
+    for (;;) {
+      const [v, bar] = [await inSidebar(), await titleBar()];
+      if (ok(v, bar) || Date.now() > until) return { v, bar };
+      await sleep(250);
+    }
+  };
+  await setSidebarWidth(320);
+  const narrow = await waitInSidebar((v, bar) => !!v && v.width < 400 && bar.clipped === true && v.line !== null);
+  check(narrow.bar.clipped === true && narrow.v?.line === titleLine, `侧边栏窄（${narrow.v?.width}px）、标题栏被截断时：页面顶部补一行完整的——${narrow.v?.line}`);
+  await setSidebarWidth(760);
+  const wide = await waitInSidebar((v, bar) => !!v && v.width > 700 && bar.clipped === false && v.line === null);
+  check(wide.bar.clipped === false && wide.v?.line === null, `侧边栏宽（${wide.v?.width}px）、标题栏放得下时：页面里不重复显示`);
+  check((await text('[data-testid=today]')) === titleLine, '把侧边栏页面当普通标签页打开时（不在侧边栏里）：日期显示在页面顶部');
+  // 侧边栏关上后页面改不回标题（Firefox 不处理卸载时发出的调用）：后台在零点的闹钟和例行检查时改回去
+  const alarmAt = await b.run(`return (await browser.alarms.get('tubemuse-today-title'))?.scheduledTime ?? 0;`);
+  const midnight = new Date();
+  midnight.setHours(24, 0, 0, 0);
+  check(Math.abs(alarmAt - midnight.getTime()) < 5000, `订了零点的闹钟（${new Date(alarmAt).toString()}）`);
+  const ringAlarm = async () => {
+    await b.run(`await browser.alarms.create('tubemuse-today-title', { when: Date.now() + 100 });`);
+    await sleep(1200);
+  };
+  await ringAlarm();
+  check((await titleBar()).title === dated.title, '侧边栏开着时闹钟响：标题不动（开着的由页面自己按当天的日期写）');
   await b.chromeClick(button);
   const closed = await waitSidebar(false);
   check(!closed.open, '再点一下：侧边栏关上');
+  await ringAlarm();
+  const tidied = await waitTitleBar((st) => st.menu === 'TubeMuse');
+  check(tidied.menu === 'TubeMuse', `侧边栏关着时闹钟响：「查看 → 侧栏」菜单里的标题改回"${tidied.menu}"，不留旧日期`);
+  await b.chromeClick(button);
+  await waitSidebar(true);
+  const again = await waitTitleBar((st) => st.title.startsWith('TubeMuse　'));
+  check(again.title === dated.title || todays().some((d) => again.title.startsWith(`TubeMuse　${d} · `)), `再打开：标题栏重新写上当时的日期——${again.title}`);
+  await b.chromeClick(button);
+  await waitSidebar(false);
 } catch (e) {
   failures++;
   console.error('\n✘ Firefox e2e 异常：', e);

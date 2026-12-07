@@ -25,10 +25,11 @@ import { settings } from './parts/settings.mjs';
 import { story } from './parts/story.mjs';
 import { subtitles } from './parts/subtitles.mjs';
 import { suno } from './parts/suno.mjs';
+import { today } from './parts/today.mjs';
 import { xyz } from './parts/xyz.mjs';
 
 /** @type {Record<string, (t: import('./harness.mjs').Harness) => Promise<void>>} */
-const PARTS = { core, subtitles, clips, emails, muse, settings, xyz, dub, 'dub-full': dubFull, story, bili, suno, favorites };
+const PARTS = { core, subtitles, clips, emails, muse, settings, xyz, dub, 'dub-full': dubFull, story, bili, suno, favorites, today };
 /** @type {Record<string, string[]>} */
 const SHARDS = JSON.parse(readFileSync(new URL('./shards.json', import.meta.url), 'utf8'));
 
