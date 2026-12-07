@@ -353,6 +353,19 @@ export const UI_ZOOM = {
   wheelIdleMs: 250,
 } as const;
 
+/**
+ * 侧边栏顶部的当日日期（DECISIONS §102）。Firefox 上写在浏览器自己的侧边栏标题栏里（"TubeMuse"后面），
+ * 那一栏放不下时浏览器用省略号截断，页面顶部就补一行完整的——放不放得下靠下面两个数估。
+ */
+export const TODAY_BAR = {
+  /** 多久看一次日期变了没有（毫秒）；零点那一刻另有定时。电脑睡过零点、定时器晚到时靠它补上 */
+  recheckMs: 60_000,
+  /** Firefox 侧边栏标题的字体（Firefox 161 实测：700 15px，系统无衬线字体），用来估标题有多宽 */
+  firefoxTitleFont: '700 15px sans-serif',
+  /** Firefox 侧边栏标题栏里标题以外占掉的宽度（左右留白 + 关闭按钮；Firefox 161 实测 64，留一点余量） */
+  firefoxTitleChromePx: 72,
+} as const;
+
 /** 配音字幕可选的字体（代码 → 显示名与 CSS 字体族；都是系统里常见的字体，没有就落到同一类的默认字体，不加载网络字体） */
 export const DUB_SUB_FONTS = {
   sans: { label: '黑体（默认）', css: '"YouTube Noto", Roboto, "Noto Sans SC", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif' },
