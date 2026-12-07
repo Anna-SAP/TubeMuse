@@ -972,6 +972,11 @@ function App() {
           <li>
             <code>{ENDPOINTS.biliApi}</code>（B 站的公开接口：只在你勾选「B站」页的"显示发布时间"后，查"接下来播放"、合集等列表里那些视频的发布时间，以及分 P 视频每一 P 的上传时间；只发 BV 号，不带 Cookie、不带 Referer，查过的记在本机）
           </li>
+          {!IS_FIREFOX && (
+            <li data-testid="egress-voice">
+              <code>{ENDPOINTS.voiceCompanion}</code>（这台电脑自己：换声的伴随服务。只在侧边栏「换声」页开着或换声开着时连接；发过去的只有声音片段、声纹和音色向量、替换音的名字，不带 Cookie、不带页面地址；声音不出这台电脑。没启动时连不上，视频照常放原声）
+            </li>
+          )}
         </ul>
         <p class="muted small">
           Google 登录 / 授权窗口（accounts.google.com）由浏览器自己打开，授权结果回跳到 {new URL(redirectUrl).hostname.split('.').slice(1).join('.')} 由浏览器直接截获；
@@ -996,6 +1001,11 @@ function App() {
         <p class="muted small">
           注入 Suno 网页版（suno.com）的脚本只读页面底部播放条上的这首歌：歌曲链接里的歌曲 ID、标题、作者名和主页链接、封面图的地址，以及 Suno 播放器的时长和在不在放，交给侧边栏「Suno」页收藏；列表里别的歌、歌词、评论和页面数据不读。它不发任何网络请求，不往页面写任何东西，不点击 Suno 的任何按钮，不碰播放器（不播放、不暂停、不跳转），不碰 Cookie、本地存储和你的登录状态。
         </p>
+        {!IS_FIREFOX && (
+          <p class="muted small" data-testid="egress-voice-script">
+            注入 YouTube 和片段录制支持的那些视频站的换声脚本只在你从侧边栏「换声」页开启（或点"开始采样"）后工作：把正在看的这个视频的声音接进浏览器的音频处理（接上后这个页面上它的声音一直经过这里，关掉换声时原样直通，刷新页面才完全复原），原声和画面一起延后几秒；画面靠一张盖在视频上的画布显示几秒前的帧——这是它往页面里放的唯一一个元素，不挡点击。没延后的声音一小块一小块经扩展后台交给这台电脑上的伴随服务（{new URL(ENDPOINTS.voiceCompanion).host}），认出是黑名单里的人才换成你选的合成音色；认不准、来不及、伴随服务没应答，这一块照放原声。脚本自己不发任何网络请求，不保存声音和画面，不暂停、不跳转、不改音量和倍速，不点任何按钮，不读页面上的文字。
+          </p>
+        )}
         <p class="muted small">
           注入 Gmail（mail.google.com）的脚本只在侧边栏 eMails 页开着时回答"当前打开的邮件里有哪些文章"：只读打开的这一封的主题、发件人名字和正文，不读发件人地址、收件人和邮件列表；不发任何网络请求，不往 Gmail 页面写任何东西，不点击任何按钮，不碰 Cookie 与本地存储。
         </p>

@@ -31,6 +31,12 @@ export const ENDPOINTS = {
    * 页面上没有这个信息，B 站页面数据里的推荐列表也没有（当天实测），所以只能问接口。
    */
   biliApi: 'https://api.bilibili.com',
+  /**
+   * 换声的本机伴随服务（2026-12-07 新增，用户要求并划定的例外，见 DECISIONS §103）：只在这台电脑上（127.0.0.1）运行的小服务，
+   * 做说话人识别和换声（没有放在浏览器里做的理由见 §103：按判断达不到验收，不是实测后放弃的）。扩展只在你登记说话人、开着换声时向它发声音片段；它不联网、不存声音。
+   * 这是唯一一个不是 https 的出口，也是唯一一个不出这台电脑的。Firefox 版不带（换声只在 Chrome 版提供）。
+   */
+  voiceCompanion: 'http://127.0.0.1:47800',
 } as const;
 
 export type Endpoints = { [K in keyof typeof ENDPOINTS]: string };

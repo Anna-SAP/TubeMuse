@@ -58,7 +58,8 @@ const endpointsFile = join(root, 'src', 'config', e2e ? 'endpoints.e2e.ts' : 'en
 const compiled = await esbuild.build({ entryPoints: [endpointsFile], bundle: true, write: false, format: 'esm', platform: 'neutral' });
 const { ENDPOINTS, TRACKED_SITES, DOUBAN_IMAGE_ORIGINS, XYZ_IMAGE_ORIGINS, SUNO_IMAGE_ORIGINS, XHS_PAGES, EMAIL_PAGES, X_PAGES, KUBB_PAGES, IG_PAGES, DOUYIN_PAGES, BILI_PAGES, YOUKU_PAGES, QQ_PAGES, XYZ_PAGES, SUNO_PAGES } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`);
 /** @type {string[]} */
-const origins = [...new Set(Object.values(ENDPOINTS).map((u) => new URL(String(u)).origin))];
+// 换声的本机伴随服务（127.0.0.1，DECISIONS §103）只在 Chrome 版里：Firefox 版不带这个出口，也不注入换声脚本
+const origins = [...new Set(Object.entries(ENDPOINTS).filter(([name]) => !(firefox && name === 'voiceCompanion')).map(([, u]) => new URL(String(u)).origin))];
 /**
  * manifest 里的网址匹配规则（host_permissions、内容脚本的 matches）。Firefox 的匹配规则不认端口：
  * 写成 http://127.0.0.1:47321/* 永远匹配不上（161 实测），去掉端口才行。正式版的网址都没有端口，只有测试版的本机 mock 受影响；
@@ -81,8 +82,9 @@ const swapPlugin = {
     const swaps = {
       [join(root, 'src', 'config', 'endpoints.ts')]: 'endpoints.e2e.ts',
       [join(root, 'src', 'content', 'speech-engine.ts')]: 'speech-engine.e2e.ts',
+      [join(root, 'src', 'content', 'voice-swap-probe.ts')]: 'voice-swap-probe.e2e.ts',
     };
-    build.onResolve({ filter: /\/(endpoints|speech-engine)$/ }, (args) => {
+    build.onResolve({ filter: /\/(endpoints|speech-engine|voice-swap-probe)$/ }, (args) => {
       const resolved = join(args.resolveDir, args.path + '.ts');
       const swap = swaps[resolved];
       return swap ? { path: join(dirname(resolved), swap) } : undefined;
@@ -131,6 +133,7 @@ await esbuild.build({
     'content-dub': join(root, 'src', 'content', 'dub.ts'),
     'content-dub-subs': join(root, 'src', 'content', 'dub-subtitles.ts'),
     'content-suno': join(root, 'src', 'content', 'suno.ts'),
+    ...(firefox ? {} : { 'content-voice-swap': join(root, 'src', 'content', 'voice-swap.ts') }),
   },
   outdir,
   bundle: true,
@@ -246,6 +249,10 @@ const manifest = {
     { matches: [...TRACKED_SITES].map((o) => match(`${o}/*`)), js: ['content-dub.js'], run_at: 'document_idle' },
     { matches: [...TRACKED_SITES].map((o) => match(`${o}/*`)), js: ['content-dub-subs.js'], run_at: 'document_idle' },
     { matches: SUNO_PAGES.map((/** @type {string} */ p) => match(`${p}*`)), js: ['content-suno.js'], run_at: 'document_idle' },
+    // 换声（DECISIONS §103，只在 Chrome 版）：和片段录制同一批站。你开启后才接入这个视频的声音、叠一张延后画面的画布；不发网络请求
+    ...(firefox
+      ? []
+      : [{ matches: [...new Set([...[...TRACKED_SITES].map((o) => match(`${o}/*`)), ...[...XHS_PAGES, ...X_PAGES, ...KUBB_PAGES, ...IG_PAGES, ...DOUYIN_PAGES, ...BILI_PAGES, ...YOUKU_PAGES, ...QQ_PAGES].map((/** @type {string} */ p) => match(`${p}*`))])], js: ['content-voice-swap.js'], run_at: 'document_idle' }]),
   ],
   commands: {
     'toggle-subtitles': { suggested_key: { default: 'Alt+Shift+S' }, description: '开关当前视频的自动字幕（在小宇宙单集页上开关这一集的字幕）' },
@@ -275,7 +282,7 @@ const forbidden = [
 ];
 if (!e2e) {
   // 只查本项目自己的 mock 地址（SDK 内部有"仅允许 https 或 localhost"之类的无害字符串，不算）
-  forbidden.push({ re: /127\.0\.0\.1:47321/, what: '本机测试地址' }, { re: /e2e-fake-token/, what: 'e2e 测试代码' }, { re: /data-fake-speech|FakeSpeechRecognition/, what: 'e2e 假语音识别器' });
+  forbidden.push({ re: /127\.0\.0\.1:47321/, what: '本机测试地址' }, { re: /e2e-fake-token/, what: 'e2e 测试代码' }, { re: /data-fake-speech|FakeSpeechRecognition/, what: 'e2e 假语音识别器' }, { re: /data-voice-probe/, what: 'e2e 的换声测量口' });
 }
 // 红线：注入 YouTube 的脚本不得发网络请求、不得改动页面
 const tracker = readFileSync(join(outdir, 'content-tracker.js'), 'utf8');
@@ -621,6 +628,54 @@ for (const bad of [
   /\.download\s*=/,
 ]) {
   if (bad.test(dubSubsScript)) fail(`配音字幕脚本里出现了不允许的操作（${bad}）：它只能读本机存着的配音字幕、在播放器里叠一层只读字幕。`);
+}
+
+// 换声（2026-12-07 新增，DECISIONS §103，只在 Chrome 版）：注入 YouTube 和片段录制支持的视频站。你开启后把这个 <video> 的声音接进音频图、
+// 和画面一起延后几秒（画面靠一张叠在视频后面的画布），把声音一块块经扩展内部连接交给后台（后台只发往 127.0.0.1 的伴随服务）。
+// 不得发任何网络请求；往页面里只放那一张画布（只有一处 createElement、一处 insertAdjacentElement），不得用别的办法插元素或写 HTML；
+// 不得碰播放器（不暂停、不播放、不跳转、不改音量 / 静音 / 倍速）、不得点击或模拟事件、不得碰 Cookie / 页面存储、
+// 不得录屏或开麦克风、不得触发下载、不得直接写扩展存储、不得动态执行代码
+if (!firefox) {
+  const voiceSwap = readFileSync(join(outdir, 'content-voice-swap.js'), 'utf8');
+  if ((voiceSwap.match(/createElement\(/g) ?? []).length !== 1 || !/createElement\(["']canvas["']\)/.test(voiceSwap)) fail('换声脚本只能创建一个元素：延后画面的那张画布。');
+  if ((voiceSwap.match(/insertAdjacentElement\(/g) ?? []).length !== 1) fail('换声脚本只能有一处往页面里放元素（那张画布）。');
+  if ((voiceSwap.match(/createMediaElementSource\(/g) ?? []).length !== 1) fail('换声脚本只能有一处把视频的声音接进音频图。');
+  for (const bad of [
+    /\bfetch\(/,
+    /XMLHttpRequest/,
+    /\bWebSocket\b/,
+    /sendBeacon/,
+    /\bEventSource\b/,
+    /RTCPeerConnection/,
+    /innerHTML|outerHTML|insertAdjacentHTML|insertAdjacentText/,
+    /appendChild\(/,
+    /\.append\(/,
+    /\.prepend\(/,
+    /insertBefore\(/,
+    /replaceChildren\(/,
+    /replaceWith\(/,
+    /attachShadow\(/,
+    /document\.cookie/,
+    /localStorage|sessionStorage|indexedDB/,
+    /\.click\(\)/,
+    /dispatchEvent\(/,
+    /getUserMedia|getDisplayMedia|MediaRecorder/,
+    /\.play\(\)|\.pause\(\)|\.currentTime\s*=|\.volume\s*=|\.muted\s*=|\.playbackRate\s*=/,
+    /chrome\.storage\.local\.(set|remove|clear)\(/,
+    /\beval\(|new Function\(/,
+    /window\.open\(/,
+    /\.download\s*=/,
+    // 伴随服务的地址只有后台知道：页面脚本的字符串里不出现任何网址（注释不算）
+    /["'`][^"'`\n]*(?:https?:\/\/|127\.0\.0\.1|localhost)/,
+  ]) {
+    if (bad.test(voiceSwap)) fail(`换声脚本里出现了不允许的操作（${bad}）：它只能接入这个视频的声音、延后画面和声音、把声音交给扩展后台。`);
+  }
+  // 伴随服务只能是本机回环地址：声音不出这台电脑
+  const companion = new URL(ENDPOINTS.voiceCompanion);
+  if (companion.hostname !== '127.0.0.1') fail(`换声的伴随服务地址必须是 127.0.0.1（现在是 ${companion.hostname}）：声音不得发往别的机器。`);
+  if (!e2e && origins.filter((o) => o.startsWith('http://')).join() !== companion.origin) fail('网络出口里唯一允许的非 https 地址是换声的本机伴随服务（127.0.0.1）。');
+} else if (origins.some((o) => o.startsWith('http://'))) {
+  fail('Firefox 版的网络出口里不应有非 https 地址（换声的本机伴随服务只在 Chrome 版）。');
 }
 
 // 「问 muse」（2026-11-11 新增，DECISIONS §60）：只生成一段文字，由你自己粘贴到 Muse。muse.ai 只由侧边栏在新标签页里打开：

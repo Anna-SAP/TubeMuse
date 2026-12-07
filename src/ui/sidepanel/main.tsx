@@ -21,6 +21,7 @@ import { EmailView } from './EmailView';
 import { XyzView } from './XyzView';
 import { DubPrompt, DubView } from './DubView';
 import { StoryView } from './StoryView';
+import { VoiceSwapView } from './VoiceSwapView';
 import { STORY_REQUEST_FRESH_MS, STORY_REQUEST_KEY, type StoryRequest } from './story-page';
 import { ReminderBanner } from './ReminderBanner';
 import { HostAccessBanner } from '../shared/host-access';
@@ -31,7 +32,7 @@ import { cssZoomOf } from '../shared/css-zoom';
 import { applyZoom, useZoom, ZoomControl } from './zoom';
 import { TodayBar } from './today';
 
-type Tab = 'find' | 'discover' | 'story' | 'douban' | 'xhs' | 'bili' | 'xyz' | 'suno' | 'email' | 'subtitles' | 'dub' | 'clips' | 'records' | 'profile' | 'changes';
+type Tab = 'find' | 'discover' | 'story' | 'douban' | 'xhs' | 'bili' | 'xyz' | 'suno' | 'email' | 'subtitles' | 'dub' | 'voiceSwap' | 'clips' | 'records' | 'profile' | 'changes';
 
 function SetupBanner() {
   const ctx = appCtx();
@@ -262,6 +263,7 @@ function App({ initialZoom }: { initialZoom: number }) {
               ['email', 'eMails'],
               ['subtitles', '字幕'],
               ['dub', '配音'],
+              ['voiceSwap', '换声'],
               ['clips', '片段'],
               ['records', '记录'],
               ['profile', '画像'],
@@ -306,6 +308,7 @@ function App({ initialZoom }: { initialZoom: number }) {
         {tab === 'email' && <EmailView />}
         {tab === 'subtitles' && <SubtitlesView />}
         {tab === 'dub' && <DubView />}
+        {tab === 'voiceSwap' && <VoiceSwapView />}
         {tab === 'clips' && <ClipsView />}
         {tab === 'records' && <RecordsView />}
         {tab === 'profile' && <ProfileView />}

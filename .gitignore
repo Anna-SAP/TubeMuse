@@ -11,3 +11,9 @@ release/
 local/
 test-results/
 *.log
+
+# 换声伴随服务：虚拟环境与下载的模型（python3 companion/install.py 生成）
+companion/.venv
+companion/.venv/
+companion/models/
+__pycache__/

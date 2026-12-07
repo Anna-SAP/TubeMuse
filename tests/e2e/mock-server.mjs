@@ -17,6 +17,7 @@ import { xyzImage, xyzMedia, xyzPage, xyzToneIndex } from './xyz-pages.mjs';
 import { youkuMediaSeconds, youkuPage } from './youku-pages.mjs';
 import { qqMediaSeconds, qqPage } from './qq-pages.mjs';
 import { isSunoCover, sunoMediaSeconds, sunoPage } from './suno-pages.mjs';
+import { VOICE_SWAP_VIDEO, VOICE_TURNS_VIDEO, voiceCompanionMock, voiceCompanionState, voiceMedia, voiceSwapWatchPage } from './voice-companion-mock.mjs';
 
 export const PORT = 47321;
 /** e2e 用的假 Client Secret：只有 mock 令牌端点认它 */
@@ -818,9 +819,37 @@ export function startMockServer() {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         return res.end(html);
       }
+      // 换声（DECISIONS §103）：仿伴随服务（/voice/v1/…，/e2e/voice-mode 切换"没启动 / 还在载入"）与测试片源
+      if (p === '/e2e/voice-mode') {
+        const mode = url.searchParams.get('mode');
+        const scoring = url.searchParams.get('scoring');
+        if (mode) voiceCompanionState.mode = mode === 'down' || mode === 'loading' ? mode : 'ok';
+        if (scoring) voiceCompanionState.scoring = scoring === 'majority' ? 'majority' : 'strict';
+        return send(200, { ok: true });
+      }
+      if (p.startsWith('/voice/')) {
+        // 没启动：连接直接断掉（扩展那边 fetch 失败），和真的连不上 127.0.0.1:47800 一样
+        if (voiceCompanionState.mode === 'down') return void req.socket.destroy();
+        const r = voiceCompanionMock(req.method ?? 'GET', p.slice('/voice'.length), body);
+        return send(r.status, r.json);
+      }
+      const voiceFile = p === `/media/${VOICE_SWAP_VIDEO.id}.webm` || p === `/media/${VOICE_TURNS_VIDEO.id}.webm` ? voiceMedia(p.slice('/media/'.length, -'.webm'.length)) : undefined;
+      if (voiceFile) {
+        const file = voiceFile;
+        const range = /bytes=(\d+)-(\d*)/.exec(String(req.headers.range ?? ''));
+        if (range) {
+          const start = Number(range[1]);
+          const end = range[2] ? Math.min(Number(range[2]), file.length - 1) : file.length - 1;
+          res.writeHead(206, { 'content-type': 'video/webm', 'accept-ranges': 'bytes', 'content-range': `bytes ${start}-${end}/${file.length}`, 'content-length': end - start + 1 });
+          return res.end(file.subarray(start, end + 1));
+        }
+        res.writeHead(200, { 'content-type': 'video/webm', 'accept-ranges': 'bytes', 'content-length': file.length });
+        return res.end(file);
+      }
       if (p === '/watch') {
         const id = url.searchParams.get('v') ?? '';
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        if (id === VOICE_SWAP_VIDEO.id || id === VOICE_TURNS_VIDEO.id) return res.end(voiceSwapWatchPage(id));
         const cv = CC_VIDEOS.find((x) => x.id === id);
         if (cv) {
           // 有字幕轨时字幕按钮是"有字幕"的样子；没有字幕轨时不放按钮（自动字幕不会因此自己开启）

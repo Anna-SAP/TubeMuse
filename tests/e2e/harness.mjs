@@ -188,8 +188,8 @@ export async function setup(base) {
     if (panel) return panel;
     panel = await base.context.newPage();
     // 豆瓣那段故意制造的两个失败（海报 418、不存在的条目 404）会被浏览器记成资源加载错误，不算页面错误；
-    // 小宇宙"关注的节目"那段故意加进名单的下架节目（404）同理
-    const expectedDoubanFailure = (/** @type {import('playwright').ConsoleMessage} */ m) => /^https:\/\/img\d\.doubanio\.com\/|\/douban\/feed\/subject\/99999999\/|\/xyz\/podcast\/f{24}$/.test(m.location().url);
+    // 小宇宙"关注的节目"那段故意加进名单的下架节目（404）同理；换声那段故意让伴随服务"没启动"（连接被掐断）同理
+    const expectedDoubanFailure = (/** @type {import('playwright').ConsoleMessage} */ m) => /^https:\/\/img\d\.doubanio\.com\/|\/douban\/feed\/subject\/99999999\/|\/xyz\/podcast\/f{24}$|\/voice\/v1\//.test(m.location().url);
     panel.on('console', (m) => m.type() === 'error' && !expectedDoubanFailure(m) && consoleErrors.push(`sidepanel: ${m.text()}`));
     panel.on('pageerror', (e) => consoleErrors.push(`sidepanel pageerror: ${e.message}`));
     await panel.goto(`chrome-extension://${extId}/sidepanel.html`);

@@ -56,8 +56,9 @@ try {
         { js: 'content-dub.js', matches: 'https://www.youtube.com/*', world: 'ISOLATED' },
         { js: 'content-dub-subs.js', matches: 'https://www.youtube.com/*', world: 'ISOLATED' },
         { js: 'content-suno.js', matches: 'https://suno.com/*', world: 'ISOLATED' },
+        { js: 'content-voice-swap.js', matches: 'https://www.youtube.com/*,https://www.xiaohongshu.com/*,https://www.rednote.com/*,https://x.com/*,https://www.kubb.tv/*,https://www.instagram.com/*,https://www.douyin.com/*,https://www.bilibili.com/*,https://v.youku.com/*,https://v.qq.com/*', world: 'ISOLATED' },
       ]),
-    `观看追踪、自动字幕、多语字幕脚本只注入 www.youtube.com，小红书脚本只注入小红书网页版，邮件脚本只注入 mail.google.com，小宇宙脚本只注入小宇宙网页版，中文配音脚本和配音字幕脚本只注入 www.youtube.com，B 站的发布时间与收藏脚本只注入 www.bilibili.com，Suno 的播放条脚本只注入 suno.com，片段录制脚本注入 YouTube、小红书、X、酷播、Instagram、抖音、B 站、优酷、腾讯视频（同一条、只注入一次），只有两个页面内助手在页面环境（${scripts.map((/** @type {{ js: string; matches: string; world: string }} */ s) => `${s.js} → ${s.matches} ${s.world}`).join('；')}）`,
+    `观看追踪、自动字幕、多语字幕脚本只注入 www.youtube.com，小红书脚本只注入小红书网页版，邮件脚本只注入 mail.google.com，小宇宙脚本只注入小宇宙网页版，中文配音脚本和配音字幕脚本只注入 www.youtube.com，B 站的发布时间与收藏脚本只注入 www.bilibili.com，Suno 的播放条脚本只注入 suno.com，片段录制脚本注入 YouTube、小红书、X、酷播、Instagram、抖音、B 站、优酷、腾讯视频（同一条、只注入一次），换声脚本注入同样这些视频站（DECISIONS §103），只有两个页面内助手在页面环境（${scripts.map((/** @type {{ js: string; matches: string; world: string }} */ s) => `${s.js} → ${s.matches} ${s.world}`).join('；')}）`,
   );
   check(
     JSON.stringify([...manifest.permissions].sort()) === JSON.stringify(['activeTab', 'alarms', 'contextMenus', 'identity', 'scripting', 'sidePanel', 'storage', 'unlimitedStorage']) &&
@@ -76,8 +77,9 @@ try {
   );
   check(manifest.commands?.['story-read']?.suggested_key?.default === 'Alt+Shift+G', '快捷键 Alt+Shift+G 读当前页面的故事');
   const connect = /connect-src ([^;]+)/.exec(manifest.content_security_policy.extension_pages)?.[1]?.trim().split(/\s+/) ?? [];
-  const expected = ['https://www.googleapis.com', 'https://oauth2.googleapis.com', 'https://api.anthropic.com', 'https://api.openai.com', 'https://api.x.com', 'https://www.douban.com', 'https://media.xyzcdn.net', 'https://api.bilibili.com', 'https://www.xiaoyuzhoufm.com'];
-  check(JSON.stringify([...connect].sort()) === JSON.stringify([...expected].sort()), `网络出口白名单只有官方 API、豆瓣 RSS、小宇宙的音频 CDN 与公开节目页（只读关注的节目的最新单集，DECISIONS §94）、B 站的公开接口（只查发布时间，DECISIONS §92）：${connect.join(' ')}`);
+  const expected = ['https://www.googleapis.com', 'https://oauth2.googleapis.com', 'https://api.anthropic.com', 'https://api.openai.com', 'https://api.x.com', 'https://www.douban.com', 'https://media.xyzcdn.net', 'https://api.bilibili.com', 'https://www.xiaoyuzhoufm.com', 'http://127.0.0.1:47800'];
+  check(JSON.stringify([...connect].sort()) === JSON.stringify([...expected].sort()), `网络出口白名单只有官方 API、豆瓣 RSS、小宇宙的音频 CDN 与公开节目页（只读关注的节目的最新单集，DECISIONS §94）、B 站的公开接口（只查发布时间，DECISIONS §92），外加这台电脑自己的换声伴随服务（127.0.0.1，声音不出本机，DECISIONS §103）：${connect.join(' ')}`);
+  check(connect.filter((o) => o.startsWith('http://')).join() === 'http://127.0.0.1:47800', '白名单里唯一不是 https 的地址是本机回环地址上的换声伴随服务：没有别的明文地址，也没有局域网或通配地址');
   check(JSON.stringify([...manifest.host_permissions].sort()) === JSON.stringify(expected.map((o) => `${o}/*`).sort()), 'host_permissions 与 connect-src 一致');
   const img = /img-src ([^;]+)/.exec(manifest.content_security_policy.extension_pages)?.[1]?.trim().split(/\s+/) ?? [];
   const doubanImg = img.filter((o) => o.endsWith('.doubanio.com'));

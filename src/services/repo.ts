@@ -19,6 +19,7 @@ import { emptyXyzSaved, sanitizeXyzSaved, type XyzListen, type XyzSaved, type Xy
 import { defaultXyzFollows, sanitizeXyzFollows, type XyzFollowState } from '../core/xyz-follow';
 import type { Mp3Scan } from '../core/podcast-audio';
 import { sanitizeDubIndex, sanitizeDuckPct, type DubIndex } from '../core/dub';
+import { emptyVoiceSwapState, sanitizeVoiceSwapSettings, sanitizeVoiceSwapState, type VoiceSwapState } from '../core/voice-swap';
 import { dubSubsKey, sanitizeDubSubStyle, sanitizeDubSubsDoc, type DubSubsDoc } from '../core/dub-subs';
 import { dubAsrKey, sanitizeDubAsrDoc, type DubAsrDoc } from '../core/dub-asr';
 import { normalizeZoom } from '../core/zoom';
@@ -134,6 +135,7 @@ export function mergeSettings(stored: unknown): Settings {
     muse: { ...d.muse, ...(s.muse as object) },
     xyz: { ...d.xyz, ...(s.xyz as object) },
     dub: { ...d.dub, ...(s.dub as object), originalDuckPct: sanitizeDuckPct(s.dub?.originalDuckPct), subtitles: sanitizeDubSubStyle(s.dub?.subtitles) },
+    voiceSwap: sanitizeVoiceSwapSettings(s.voiceSwap),
     story: { ...d.story, ...(s.story as object) },
     ui: { ...d.ui, ...(s.ui as object), zoom: normalizeZoom(s.ui?.zoom) },
   } as Settings;
@@ -249,6 +251,10 @@ export const stores = {
    * 中文配音：视频 ID → 关联的本地 .m4a（文件名、大小、时长、偏移；音频本身在 IndexedDB，见 services/dub-store.ts，不进导出）
    */
   dubs: new Store<DubIndex>('dubs', () => ({}), sanitizeDubIndex),
+  /**
+   * 换声的黑名单（DECISIONS §103）：每个说话人的名字、替换音和两个向量（认人用的声纹、换声用的源音色）。没有录音——样本只在登记那一刻用，不存。
+   */
+  voiceSwap: new Store<VoiceSwapState>('voiceSwap', emptyVoiceSwapState, sanitizeVoiceSwapState),
   /**
    * 故事（DECISIONS §88）：调研过的页面（读到的页面内容、整理结果、来源清单、搜了什么、花了多少），新的在前，最多 STORY.maxKept 个。
    * 同一个页面 cacheHours 小时内再打开直接显示，不再花钱

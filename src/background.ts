@@ -26,6 +26,8 @@ import { applyBiliFromPage, lookupBiliParts, lookupBiliPubdates, type BiliReply 
 import { IS_FIREFOX } from './platform';
 import { resetClosedSidebarTitles, TODAY_TITLE_ALARM } from './services/today-title';
 import { DUB_MSG, DUB_PORT, type DubPortReply, type DubTabState } from './core/dub';
+import { VOICE_SWAP_PORT, type VoicePortReply } from './core/voice-swap';
+import { VoiceSwapSession } from './services/voice-swap-service';
 import { streamDubAudio } from './services/dub-service';
 
 const ctx = createBrowserContext();
@@ -158,6 +160,11 @@ function fromXyzPage(sender: chrome.runtime.MessageSender): boolean {
 }
 
 /** 本扩展自己的页面（设置页、侧边栏），不是注入网页的脚本 */
+/** 注入了换声脚本的页面：片段录制支持的那些站（YouTube 与各视频站） */
+function fromVoiceSwapPage(sender: chrome.runtime.MessageSender): boolean {
+  return fromTrackedSite(sender) || fromXhsPage(sender) || fromXPage(sender) || fromKubbPage(sender) || fromIgPage(sender) || fromDouyinPage(sender) || fromBiliPage(sender) || fromYoukuPage(sender) || fromQqPage(sender);
+}
+
 function fromExtensionPage(sender: chrome.runtime.MessageSender): boolean {
   return sender.id === chrome.runtime.id && !!sender.url && sender.url.startsWith(chrome.runtime.getURL(''));
 }
@@ -333,6 +340,25 @@ chrome.runtime.onConnect.addListener((port) => {
       }
     };
     port.onMessage.addListener((m) => void keepAlive(() => streamDubAudio(ctx, m, post)).catch((e) => post({ type: 'error', message: '读配音文件出错', hint: e instanceof Error ? e.message : String(e) })));
+    return;
+  }
+  // 换声（DECISIONS §103）：页面里的换声脚本一块块送来声音，这里交给这台电脑上的伴随服务认人、换声后回传（声音不出本机）
+  if (port.name === VOICE_SWAP_PORT) {
+    if (!port.sender || !fromVoiceSwapPage(port.sender)) return port.disconnect();
+    let open = true;
+    const session = new VoiceSwapSession(ctx, (m: VoicePortReply) => {
+      if (!open) return;
+      try {
+        port.postMessage(m);
+      } catch {
+        open = false;
+      }
+    });
+    port.onDisconnect.addListener(() => {
+      open = false;
+      session.close();
+    });
+    port.onMessage.addListener((m) => session.handle(m));
     return;
   }
   if (port.name === XYZ_PORT) {

@@ -1,0 +1,4 @@
+# 伴随服务的依赖（install.py 装进 companion/.venv）。2026-12-07 实测的版本：torch 2.15.0、numpy 2.5.5、sherpa-onnx 2.0.3（Python 3.13）
+torch>=2.2
+numpy>=1.26
+sherpa-onnx>=1.10.30

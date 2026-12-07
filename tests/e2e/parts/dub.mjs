@@ -180,6 +180,22 @@ export async function dub(t) {
     }
     throw new Error(`等不到存下：${what}（最后：${JSON.stringify(await storedRec())}）`);
   };
+  /**
+   * 在偏移输入框里填一个数、失焦让它生效，等它存下。视频放着时侧边栏不停重画，重画正好落在"填完"和"失焦"之间的话，
+   * 输入框被改回原值、这一次不算数（自动化两步之间隔着几毫秒才会撞上）——没存下就再填一次。
+   */
+  const setDelay = async (/** @type {number} */ value, /** @type {string} */ what) => {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await panel.getByTestId('dub-delay-input').fill(String(value));
+      await panel.getByTestId('dub-delay-input').blur();
+      for (let i = 0; i < 10; i++) {
+        const r = await storedRec();
+        if (r && r.delaySec === value) return r;
+        await page.waitForTimeout(100);
+      }
+    }
+    throw new Error(`等不到存下：${what}（最后：${JSON.stringify(await storedRec())}）`);
+  };
   // "中文位置"滑块：选此刻放中文的哪里——拖动时实时生效，松手后按此刻的视频位置换算成这一段的偏移存下
   const pos = panel.getByTestId('dub-position-range');
   await pos.waitFor({ timeout: 5000 });
@@ -912,9 +928,7 @@ export async function dub(t) {
   for (let i = 0; i < 30 && (await vt()) > 0.05; i++) await page.waitForTimeout(50);
   check(Math.abs(atEnd - DUB_VIDEO.seconds) < 0.1 && (await vt()) === 0, `跳过头时停在结尾（${atEnd.toFixed(1)} 秒）；退过头时停在开头（${await vt()} 秒）`);
   // 有偏移时：跳完之后配音在"视频位置 − 偏移"
-  await panel.getByTestId('dub-delay-input').fill('2');
-  await panel.getByTestId('dub-delay-input').blur();
-  await waitStored((x) => x.delaySec === 2, '偏移 +2');
+  await setDelay(2, '偏移 +2');
   await seekBtn(30).click();
   await seekBtn(15).click();
   await playBtn.click();
@@ -933,9 +947,7 @@ export async function dub(t) {
   check(true, `再点"« 60 秒"：视频 ${s.videoTime.toFixed(2)} · 中文 ${s.dubTime.toFixed(2)}，仍按倍速对着`);
   await panel.getByTestId('dub-quick-off').click();
   await waitStored((x) => x.quickRate === undefined, '控制键：切回手动对齐');
-  await panel.getByTestId('dub-delay-input').fill('0');
-  await panel.getByTestId('dub-delay-input').blur();
-  await waitStored((x) => x.delaySec === 0, '偏移归零');
+  await setDelay(0, '偏移归零');
   await waitState((x) => x.quickRate === undefined && x.delaySec === 0 && x.playing, '回到不偏移');
   // 广告期间不跳（不替你跳过广告）：按键停用；就算消息发到了，页面里的脚本也不跳，并说明原因
   await page.evaluate(() => /** @type {HTMLElement} */ (document.getElementById('movie_player')).classList.add('ad-showing'));
@@ -1035,9 +1047,7 @@ export async function dub(t) {
   for (let i = 0; i < 30 && !(await nowText()).includes('句中文配音'); i++) await page.waitForTimeout(100);
   check((await nowText()).startsWith('此刻（中文 0:2') && /第 [56] 句中文配音/.test(await nowText()), `侧边栏也写着此刻这一句：${await nowText()}`);
   // 字幕跟配音走，不是跟视频走：偏移 +10 秒（中文推后），视频 0:50 时配音在 0:40 → 显示的是第 10 句，不是第 12 句
-  await panel.getByTestId('dub-delay-input').fill('10');
-  await panel.getByTestId('dub-delay-input').blur();
-  await waitStored((x) => x.delaySec === 10, '字幕：偏移 +10');
+  await setDelay(10, '字幕：偏移 +10');
   await page.evaluate(() => (/** @type {HTMLVideoElement} */ (document.querySelector('video')).currentTime = 50.5));
   await waitState((x) => x.playing && x.videoTime > 50.8 && Math.abs(x.videoTime - 10 - x.dubTime) < 0.4, '偏移 +10 后从 0:50 放');
   ov = await waitOverlay((o) => !!o && o.text === '第 10 句中文配音', '偏移后显示第 10 句');
@@ -1076,9 +1086,7 @@ export async function dub(t) {
   check(m.ok && cueOf(m.st.videoTime) !== m.o.text, `快速对齐（${quickLabel}）：视频 ${m.st.videoTime.toFixed(1)} 秒时配音在 ${m.st.dubTime.toFixed(1)} 秒，画面上是"${m.o?.text}"（按视频时间会是"${cueOf(m.st.videoTime)}"）`);
   await panel.getByTestId('dub-quick-off').click();
   await waitStored((x) => x.quickRate === undefined, '字幕：切回手动');
-  await panel.getByTestId('dub-delay-input').fill('0');
-  await panel.getByTestId('dub-delay-input').blur();
-  await waitStored((x) => x.delaySec === 0, '字幕：偏移归零');
+  await setDelay(0, '字幕：偏移归零');
   await page.evaluate(() => (/** @type {HTMLVideoElement} */ (document.querySelector('video')).currentTime = 20.5));
   await waitOverlay((o) => !!o && o.text === '第 5 句中文配音', '回到 0:20');
   // 广告期间不显示
