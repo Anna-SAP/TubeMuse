@@ -9,6 +9,8 @@ import { check, MOCK, shots } from '../harness.mjs';
 import { VOICE_SWAP_VIDEO, VOICE_SWAP_VOICES, VOICE_TURNS_VIDEO } from '../voice-companion-mock.mjs';
 
 const DELAY = 3;
+// 浏览器和这个脚本在同一台机器上跑：侧边栏照这台机器的系统写启动命令（DECISIONS §105）。CI 的 e2e 在 Windows 上跑，本机多是 Linux / macOS。
+const RUN_CMD = process.platform === 'win32' ? 'py companion\\run.py' : 'python3 companion/run.py';
 const near = (/** @type {number} */ a, /** @type {number} */ b, tol = 30) => Math.abs(a - b) <= tol;
 
 /** @param {import('../harness.mjs').Harness} t */
@@ -30,7 +32,7 @@ export async function voiceSwap(t) {
   await panel.getByTestId('voice-swap-view').waitFor({ timeout: 5000 });
   await panel.locator('[data-testid="voice-companion"][data-state="down"]').waitFor({ timeout: 8000 });
   const downText = (await panel.getByTestId('voice-swap-view').textContent()) ?? '';
-  check(downText.includes('没有启动') && downText.includes('python3 companion/run.py') && downText.includes('原声'), '伴随服务没启动：明说没启动、怎么启动（python3 companion/run.py），视频照常放原声');
+  check(downText.includes('没有启动') && downText.includes(RUN_CMD) && downText.includes('原声'), `伴随服务没启动：明说没启动、怎么启动（${RUN_CMD}），视频照常放原声`);
   check(await panel.getByTestId('voice-sample-start').isDisabled(), '伴随服务没启动时不能采样');
   await mode('ok');
   await panel.locator('[data-testid="voice-companion"][data-state="ok"]').waitFor({ timeout: 8000 });
@@ -577,7 +579,7 @@ export async function voiceSwap(t) {
     const [tab] = await c.tabs.query({ active: true, currentWindow: true });
     return c.tabs.sendMessage(tab.id, { type: 'voice-swap:toggle', on: true });
   });
-  check(direct?.phase === 'error' && direct.on === false && /没有开启换声，原声照常播放/.test(direct.status) && /companion\/run\.py/.test(direct.hint ?? ''), `页面这边也把关：${direct?.status}（${direct?.hint}）`);
+  check(direct?.phase === 'error' && direct.on === false && /没有开启换声，原声照常播放/.test(direct.status) && (direct.hint ?? '').includes(RUN_CMD), `页面这边也把关：${direct?.status}（${direct?.hint}）`);
   await page.evaluate(() => {
     const v = /** @type {HTMLVideoElement} */ (document.querySelector('video'));
     v.currentTime = 18;

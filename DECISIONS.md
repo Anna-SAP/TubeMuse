@@ -2831,3 +2831,21 @@ Web Speech API。检测 `SpeechRecognition.available({processLocally:true})`：�
   - Firefox 的 e2e（`tests/e2e/firefox/run.mjs`）没有改：它没有"这段时间里一个请求都没有"和数大模型请求次数的检查，这次跨 23:00 的那一轮它是过的。
   - 以后新加的"到点就联网"的例行任务（默认开着的），要在 `setup` 里同样关掉或挪开，或者让它的检查不依赖钟点。
 - **日后替换**：要在 e2e 里验"到点自动生成"本身，在那一段里把开关打开、把时间设到一分钟后，验完改回去；不要靠默认的 23:00。
+
+## 105. 换声伴随服务在 Windows 上照着提示就能装好：命令按系统写、Release 页另附 companion.zip、装不上时说清原因（2026-12-08，用户在 Windows 上手测 0.1.0.88 后要求）
+
+- **起因**：用户在 Windows 11 上手测 0.1.0.88 的换声，照侧边栏的提示装伴随服务，连着卡了三处：
+  1. 提示写的是 `python3 companion/install.py`，Windows 上没有 `python3` 这个命令（python.org 装的是 `py` 启动器），报"不是内部或外部命令"；`install.py` 装完最后一行、`run.py` / `selftest.py` / 模型不全时的提示也都写着 `python3`，用户装好后照着又敲了一次 `python3 companion/run.py`。README 只在括号里提了一句 Windows 用 `py`。
+  2. Release 页只有扩展的 .zip / .crx / .xpi，`companion/` 不在里面；从 Release 装扩展的人没有这个文件夹，只能去下整份源码（Source code zip）。
+  3. 依赖装好了，下第一个模型（Hugging Face）时 `WinError 10060`（连接超时）：在中国大陆 Hugging Face 直连不通，浏览器走着代理，命令行里的 Python 没走。脚本只丢出一句 `urlopen error`，看不出是哪个网站、该怎么办。设了 `HTTPS_PROXY` 之后装好，自检、登记、换声都正常（8 线程，换 1 秒声音约 0.6 秒，"延后至少要 2.8 秒"）。
+- **做了什么**
+  - **命令按系统写**：扩展这边 `src/core/voice-swap.ts` 的 `companionCommand` / `companionStartHint`，按浏览器的 UA 认 Windows（Chrome 精简过的 UA 里也留着 "Windows NT"），Windows 上写 `py companion\run.py`、提到 `cd /d`，别的系统写 `python3 companion/run.py`；侧边栏"没有启动"的提示、后台的错误提示、页面脚本"启动伴随服务后再开"都用它。伴随服务这边 `tubemuse_voice.command()` 按 `sys.platform` 写同样的两种，`install.py` / `run.py` / `selftest.py` / 引擎的提示都用它。两边写法一致，各有测试。
+    - 放弃的：`chrome.runtime.getPlatformInfo()`（准，但是异步，页面脚本里也没有）；只写 `python`（Windows 上 Microsoft Store 那个 Python 有 `python` 没有 `py`，但 python.org 的安装包默认带 `py`、而且多个版本并存时 `py` 更可靠；README 写明 `py` 也没有时说明还没装 Python）。
+  - **Release 页另附 `tubemuse-<版本>-companion.zip`**（`scripts/companion.mjs`，`npm run package` 打、`release.yml` 上传）：解压出来是一个 `companion` 文件夹，只有运行要用的（三个脚本、`requirements.txt`、`tubemuse_voice/` 含第三方许可证），不带测试、本机建的 `.venv`、下好的 `models`、缓存——走目录时这些文件夹整个不进去（`zipDirectory` 加了 `prefix` 和 `include`，不想要的文件夹不去走）。打完读回来核对必需的文件都在，少一个就打包失败。每一版都打，和扩展同一个版本号，协议对得上。
+    - 发布页和 README 写明**不要解压进扩展的那个文件夹**：里面有 `__init__.py` 这类下划线开头的文件，Chrome 会拒绝载入含有这类文件的扩展文件夹。
+    - 放弃的：把 `companion/` 塞进扩展的 .zip（同样的下划线问题，而且没用换声的人也得带着）；只在说明里让人去下 Source code（要下整份仓库，找 companion 还得知道它在哪一层）。
+  - **`install.py` 装不上时说清原因**
+    - **连不上下载地址**（`tubemuse_voice/models.py` 的 `DownloadError`）：写明哪个文件、哪个网站（或它转去的下载服务器）、系统的原话；没走代理时说"这台电脑直连不了这个网站（在中国大陆常常如此）"，给出 Windows 的 `set HTTPS_PROXY=…` 或 macOS / Linux 的 `export HTTPS_PROXY=…`、端口去哪里找、或者打开代理软件的 TUN 模式；已经经代理去连了还不通时，说出是哪个代理（只有主机和端口，不显示账号密码）、让核对端口；HTTPS 证书校验没过单独说（多半是公司网络或代理软件在中间换了证书），不说成连不上；对方回了 HTTP 错误码时说"网络是通的"。半截的 `.part` 文件删掉。写盘出的错（磁盘满）照原样报。
+    - **torch 的 DLL 载不进来**：装完试 torch 和 numpy 的那一步改成一段检查脚本，载不进 DLL（`WinError 126 / 127 / 1114`、`DLL load failed`、报错里有 `.dll`）时退出码是 3。Windows 上碰到它就说"多半缺微软的 Visual C++ 运行库"，给出微软的下载链接（`aka.ms/vc14/vc_redist.x64.exe`，ARM 电脑给 arm64 的），而不是原来的"torch 和 numpy 配不到一起、删 .venv 重装"（照那个做没用）。这一条是按 torch 在 Windows 上常见的报错写的，用户这次没有碰到。
+- **没变的**：伴随服务运行时仍不联网；`install.py` 的下载来源、校验和不变，不加镜像站（用不用镜像是用户的选择，校验和照样能挡住被换过的文件，日后要加可以读一个环境变量换 Hugging Face 的地址）；扩展不新增权限、不新增网络出口。
+- **验证**：单元测试覆盖两边的命令写法、Windows UA 的认法、companion.zip 的内容（用仓库里的 `companion/` 真打一个）、发布页的说明；伴随服务的测试覆盖缺 VC++ 运行库与别的 torch 失败分开说（检查脚本用假的 torch / numpy 真跑一遍）、连不上 / 已走代理 / 证书 / HTTP 错误码四种下载失败的说法、代理不显示密码、失败后不留半截文件。本机打出 companion.zip 解压后运行 `run.py`、`selftest.py`（还没装时的提示）；经一个没开的本机代理端口跑下载，看到的提示和预期一致。**没在 Windows 上实跑**（这里没有 Windows），Windows 上的写法以用户下次手测为准。

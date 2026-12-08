@@ -21,6 +21,7 @@ import {
   VOICE_SWAP_PORT,
   VoiceChunker,
   bridgeGap,
+  companionCommand,
   delayedFrameSize,
   duckPlan,
   floatToPcmBase64,
@@ -687,7 +688,7 @@ async function engage(): Promise<void> {
     if (!health || health.state !== 'ok') {
       port.disconnect();
       companion = health ?? { state: 'down', message: '本机的换声伴随服务没有应答。' };
-      return fail({ message: `${companion.message.replace(/。$/, '')}：没有开启换声，原声照常播放`, hint: health?.state === 'loading' ? '等几秒再开。' : '启动伴随服务（python3 companion/run.py）后再开。' });
+      return fail({ message: `${companion.message.replace(/。$/, '')}：没有开启换声，原声照常播放`, hint: health?.state === 'loading' ? '等几秒再开。' : `启动伴随服务（${companionCommand('run')}）后再开。` });
     }
     companion = health;
     if (!want || !video.isConnected) return port.disconnect();

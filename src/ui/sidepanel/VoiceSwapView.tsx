@@ -8,12 +8,12 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { VOICE_SWAP } from '../../config/defaults';
 import {
-  COMPANION_START_HINT,
   StreamResampler,
   VOICE_KEEP_LABELS,
   VOICE_SENSITIVITY_LABELS,
   VOICE_SWAP_FIREFOX_NOTE,
   VOICE_SWAP_MSG,
+  companionStartHint,
   floatToPcmBase64,
   pcmBase64ToFloat,
   sanitizeVoiceSwapSettings,
@@ -131,7 +131,7 @@ function CompanionStatus({ health, onRetry }: { health: CompanionHealth | undefi
       </span>
       {health.state === 'down' && (
         <div class="muted small">
-          {COMPANION_START_HINT}
+          {companionStartHint()}
           换声需要它：它在这台电脑上认人、换声，不联网。
         </div>
       )}

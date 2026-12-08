@@ -8,12 +8,14 @@
 //   tubemuse-<版本>-chrome.crx   Chrome：同一个 zip，用 local/extension-key.pem 签名（CRX3）
 //   tubemuse-<版本>-firefox.xpi  Firefox：about:debugging 临时载入（仓库变量 FIREFOX_SIGNING=on 时，发布后由 scripts/sign-firefox.mjs 另交 Mozilla 签名、
 //                                追加 -signed.xpi，DECISIONS §71；2026-12-06 起默认不交，§101）
+//   tubemuse-<版本>-companion.zip 换声的本机伴随服务（companion/，只在 Chrome 版用；DECISIONS §103、§105）：解压出来是 companion 文件夹
 //   release-notes.md             发布页上的安装说明（不是下载文件；scripts/release-notes.mjs）
 // 需要 local/manifest-key.txt 与 local/extension-key.pem 是同一对密钥（npm run setup 生成；发布时由 scripts/release-key.mjs 从 Secret 写出）。
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { zipCompanion } from './companion.mjs';
 import { manifestKeyOf, packCrx, readCrx } from './crx.mjs';
 import { FIREFOX_ADDON_ID } from './firefox.mjs';
 import { extensionIdFromPublicKey } from './gen-key.mjs';
@@ -106,6 +108,14 @@ if (ffManifest.version !== version) fail(`dist-firefox/manifest.json 的版本�
 const xpiPath = join(releaseDir, `tubemuse-${version}-firefox.xpi`);
 if (!existsSync(xpiPath)) fail(`没有生成 ${relative(root, xpiPath)}`);
 
+// ── 换声的伴随服务：companion/ → zip（扩展的安装包里没有它，DECISIONS §105） ──
+const companionPath = join(releaseDir, `tubemuse-${version}-companion.zip`);
+try {
+  zipCompanion(join(root, 'companion'), companionPath);
+} catch (e) {
+  fail(/** @type {Error} */ (e).message);
+}
+
 // ── 发布页上的说明 ──
 const config = join(root, 'local', 'config.json');
 const clientId = existsSync(config) ? String(JSON.parse(readFileSync(config, 'utf8')).oauthClientId ?? '').trim() : '';
@@ -121,15 +131,16 @@ if (!sha) {
 const zipName = relative(releaseDir, zipPath);
 const crxName = relative(releaseDir, crxPath);
 const xpiName = relative(releaseDir, xpiPath);
+const companionName = relative(releaseDir, companionPath);
 // 这次发布交不交 Mozilla 签名：发布工作流按仓库变量 FIREFOX_SIGNING 设这个环境变量（DECISIONS §101，默认不交）
 const firefoxSigning = process.env.FIREFOX_SIGNING === 'on';
-const notes = releaseNotes({ version, sha, repo, zipName, crxName, xpiName, extensionId, clientId, firefoxSigning });
+const notes = releaseNotes({ version, sha, repo, zipName, crxName, xpiName, companionName, extensionId, clientId, firefoxSigning });
 writeFileSync(join(releaseDir, 'release-notes.md'), notes);
 
 // 在 GitHub Actions 里把版本号交给后面的步骤（发布时用它起标签名）
 if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
 
 console.log(`\n✔ 已打包 TubeMuse ${version}（release/）`);
-for (const p of [zipPath, crxPath, xpiPath]) console.log(`  ${relative(root, p)}（${(statSync(p).size / 1024).toFixed(0)} KB）`);
+for (const p of [zipPath, crxPath, xpiPath, companionPath]) console.log(`  ${relative(root, p)}（${(statSync(p).size / 1024).toFixed(0)} KB）`);
 console.log(`  Chrome 扩展 ID：${extensionId}（.crx 的签名与 .zip 里 manifest 的 key 是同一把密钥）`);
 console.log(`  Firefox 扩展 ID：${FIREFOX_ADDON_ID}`);

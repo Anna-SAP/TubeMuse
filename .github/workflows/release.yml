@@ -1,4 +1,4 @@
-# 自动发布（DECISIONS §70）：每次有改动合并进 main，main 上的 CI 一通过，就打出 Chrome 的 .crx / .zip 和 Firefox 的 .xpi，
+# 自动发布（DECISIONS §70）：每次有改动合并进 main，main 上的 CI 一通过，就打出 Chrome 的 .crx / .zip 和 Firefox 的 .xpi（另有换声伴随服务的 companion.zip，§105），
 # 发布到仓库的 Releases 页。合并后 CI 通常十几秒就结束（这棵文件树在 PR 里已经验过，见 ci.yml 的 gate），所以几乎是立即发布。
 # 也能在 Actions → Release → Run workflow（分支选 main）手动发布当前的 main。
 #
@@ -106,7 +106,7 @@ jobs:
           VERSION: ${{ steps.package.outputs.version }}
         run: |
           tag="v$VERSION"
-          files=("release/tubemuse-$VERSION-chrome.zip" "release/tubemuse-$VERSION-chrome.crx" "release/tubemuse-$VERSION-firefox.xpi")
+          files=("release/tubemuse-$VERSION-chrome.zip" "release/tubemuse-$VERSION-chrome.crx" "release/tubemuse-$VERSION-firefox.xpi" "release/tubemuse-$VERSION-companion.zip")
           state=$(gh release view "$tag" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null || echo none)
           if [ "$state" = "published" ]; then
             echo "$tag 已经发布过（例如重新运行了这次发布），不再重复发布。" | tee -a "$GITHUB_STEP_SUMMARY"
