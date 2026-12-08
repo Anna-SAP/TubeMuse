@@ -1,8 +1,8 @@
 """真正的换声引擎：OpenVoice V2 音色转换器（零样本换声）+ 3D-Speaker CAM++（说话人识别）。
 
 - 换声：把一段声音的"音色"换成目标音色，说的内容、节奏、语调照旧；输出和输入一样长、逐样本对齐。
-- 替换音只能从 models/voices/ 里那几个随模型发布的合成音色里选（voice 是它们的 id）。这里故意没有"从任意录音提取目标音色"的接口：
-  不克隆任何真人，也不克隆被拉黑的人。被拉黑的人只留两个向量（识别用的声纹、换声用的源音色），都由扩展存在浏览器本地，服务不落盘。
+- 替换音只能从 models/voices/ 里那几个随模型发布的合成音色、以及由它们加上固定偏移量派生出来的音色（derived.py，如"中文男声"）里选
+  （voice 是它们的 id）。这里故意没有"从任意录音提取目标音色"的接口：不克隆任何真人，也不克隆被拉黑的人。被拉黑的人只留两个向量（识别用的声纹、换声用的源音色），都由扩展存在浏览器本地，服务不落盘。
 - 说话人识别只回相似度，要不要换由扩展按阈值决定（拿不准就放原声）。
 
 numpy / torch / sherpa-onnx 只在这个文件里用；服务与协议（server.py、protocol.py）只用标准库。
@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from . import HOP, SAMPLE_RATE, command
+from . import HOP, SAMPLE_RATE, command, derived
 from . import models as model_files
 from .protocol import BadRequest, ConvertRequest, ScoreRequest
 
@@ -35,8 +35,8 @@ ENROLL_HOP_SEC = 1.5
 #: 登记：源音色按不超过这么长的段取，再求平均（与 OpenVoice 自己的做法一致）
 TONE_SEGMENT_SEC = 10.0
 
-#: 替换音的说明。它们是 OpenVoice V2 随模型发布的基础说话人音色（MeloTTS 的合成声音，MIT），不是从哪个真人录音克隆的。
-#: 音色不绑定语言：用哪个都能换中文。"音调"一栏是用同一段男声样本实测的中位基频（见 selftest.py）。
+#: 自带替换音的说明。它们是 OpenVoice V2 随模型发布的基础说话人音色（MeloTTS 的合成声音，MIT），不是从哪个真人录音克隆的。
+#: 音色不绑定语言：用哪个都能换中文。2026-12-08 实测（DECISIONS §106）：这 11 个全在女声音域，所以另有派生的"中文男声"（derived.py）。
 VOICE_LABELS: dict[str, str] = {
     "zh": "中文女声",
     "en-us": "英语 · 美式",
@@ -130,12 +130,25 @@ class OpenVoiceEngine:
         self.model = model.eval().to(self.device)
         self.tone_dim = int(config["model"]["gin_channels"])
 
-        self._voices: dict[str, torch.Tensor] = {}
+        shipped: dict[str, torch.Tensor] = {}
         for f in model_files.FILES:
             if f.path.startswith("voices/"):
                 vid = Path(f.path).stem
-                tone = torch.load(root / f.path, map_location="cpu", weights_only=True).float().reshape(1, self.tone_dim, 1)
-                self._voices[vid] = tone.to(self.device)
+                shipped[vid] = torch.load(root / f.path, map_location="cpu", weights_only=True).float().reshape(1, self.tone_dim, 1)
+        # 派生音色（derived.py）：自带音色 + 固定的偏移量。清单写错了就不启动，不悄悄少一个
+        wrong = derived.problems(shipped) + ([] if self.tone_dim == derived.TONE_DIM else [f"换声模型的音色向量是 {self.tone_dim} 维，派生音色是按 {derived.TONE_DIM} 维算的"])
+        if wrong:
+            raise RuntimeError("派生音色的清单有问题：" + "；".join(wrong))
+        self._voices: dict[str, torch.Tensor] = {}
+        self._labels: dict[str, str] = {}
+        for vid, d in derived.ordered(shipped):
+            if d is None:
+                tone = shipped[vid]
+                self._labels[vid] = VOICE_LABELS.get(vid, vid)
+            else:
+                tone = torch.tensor(derived.apply(shipped[d.base].reshape(-1).tolist(), d), dtype=torch.float32).reshape(1, self.tone_dim, 1)
+                self._labels[vid] = d.label
+            self._voices[vid] = tone.to(self.device)
 
         import sherpa_onnx
 
@@ -160,7 +173,7 @@ class OpenVoiceEngine:
         }
 
     def voices(self) -> list[dict[str, str]]:
-        return [{"id": vid, "label": VOICE_LABELS.get(vid, vid)} for vid in self._voices]
+        return [{"id": vid, "label": self._labels[vid]} for vid in self._voices]
 
     def enroll(self, pcm: bytes) -> dict[str, Any]:
         speech = speech_only(pcm_to_float(pcm))

@@ -13,8 +13,8 @@ export const VOICE_SWAP_VIDEO = {
   otherHz: 880,
   switchAt: [8, 16],
 };
-/** 替换音 → 换出来的频率 */
-export const VOICE_SWAP_VOICES = /** @type {Record<string, { label: string; hz: number }>} */ ({ zh: { label: '中文女声', hz: 1320 }, 'en-us': { label: '美式英语', hz: 1760 } });
+/** 替换音 → 换出来的频率（顺序同真的伴随服务：派生的"中文男声"紧跟在"中文女声"后面，DECISIONS §106） */
+export const VOICE_SWAP_VOICES = /** @type {Record<string, { label: string; hz: number }>} */ ({ zh: { label: '中文女声', hz: 1320 }, 'zh-male': { label: '中文男声', hz: 2200 }, 'en-us': { label: '美式英语', hz: 1760 } });
 const RATE = 22050;
 
 /**

@@ -81,8 +81,8 @@ describe('换声伴随服务的 zip（DECISIONS §105）', () => {
   });
 
   it('只打运行要用的：三个脚本、依赖清单、tubemuse_voice（含第三方许可证）；测试、虚拟环境、模型、缓存都不打', () => {
-    for (const keep of ['install.py', 'run.py', 'selftest.py', 'requirements.txt', 'tubemuse_voice/', 'tubemuse_voice/server.py', 'tubemuse_voice/third_party/', 'tubemuse_voice/third_party/LICENSE.openvoice']) expect(companionIncluded(keep), keep).toBe(true);
-    for (const drop of ['tests/', 'tests/test_server.py', '.venv/', 'models/', 'models/converter/checkpoint.pth', 'tubemuse_voice/__pycache__/', 'tubemuse_voice/engine.cpython-313.pyc', 'tubemuse_voice/.DS_Store', '.gitignore', 'notes.txt']) expect(companionIncluded(drop), drop).toBe(false);
+    for (const keep of ['install.py', 'run.py', 'selftest.py', 'requirements.txt', 'tubemuse_voice/', 'tubemuse_voice/server.py', 'tubemuse_voice/derived.py', 'tubemuse_voice/third_party/', 'tubemuse_voice/third_party/LICENSE.openvoice']) expect(companionIncluded(keep), keep).toBe(true);
+    for (const drop of ['tests/', 'tests/test_server.py', 'tools/', 'tools/derive_voice.py', '.venv/', 'models/', 'models/converter/checkpoint.pth', 'tubemuse_voice/__pycache__/', 'tubemuse_voice/engine.cpython-313.pyc', 'tubemuse_voice/.DS_Store', '.gitignore', 'notes.txt']) expect(companionIncluded(drop), drop).toBe(false);
   });
 
   it('用仓库里的 companion/ 打出来：解压就是一个 companion 文件夹，必需的文件都在，本机的 .venv / models 不会混进去', () => {
@@ -90,7 +90,7 @@ describe('换声伴随服务的 zip（DECISIONS §105）', () => {
     const out = join(dir, 'companion.zip');
     const r = zipCompanion(join(root, 'companion'), out);
     expect(r.names.every((n) => n.startsWith('companion/'))).toBe(true);
-    expect(r.names.some((n) => /\/(tests|\.venv|models|__pycache__)\//.test(n) || n.endsWith('.pyc'))).toBe(false);
+    expect(r.names.some((n) => /\/(tests|tools|\.venv|models|__pycache__)\//.test(n) || n.endsWith('.pyc'))).toBe(false);
     const zip = readFileSync(out);
     for (const f of COMPANION_REQUIRED) expect(readZipEntry(zip, `companion/${f}`), f).toBeDefined();
     expect(String(readZipEntry(zip, 'companion/install.py'))).toBe(readFileSync(join(root, 'companion', 'install.py'), 'utf8'));

@@ -509,7 +509,7 @@ function Enroll({ tab, tabId, health, full, enabled }: { tab: VoiceTabState | nu
               加入黑名单
             </button>
           </div>
-          <p class="muted small">替换音都是换声模型自带的合成音色（不是任何真人的声音，也不能用录音另造一个）。说的内容、语速、停顿照原样。</p>
+          <p class="muted small">替换音都是合成音色：换声模型自带的，或由自带音色按固定算法变出来的（"中文男声"是自带的"中文"音色降调得来的）——不是任何真人的声音，也不能用录音另造一个。说的内容、语速、停顿照原样。</p>
         </div>
       )}
       {added && (
