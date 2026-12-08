@@ -181,19 +181,37 @@ export async function setup(base) {
   check((await options.getByTestId('redirect-url').textContent()) === `https://${extId}.chromiumapp.org/`, '设置页显示授权回跳地址');
   await options.screenshot({ path: join(shots, '01-options.png'), fullPage: true });
 
-  // 到点自动生成的每日总结、每周自省在 e2e 里关掉（DECISIONS §104）。它们按这台机器的钟点触发（默认每天 23:00）：
-  // 一轮测试正好跨过那一刻，后台会向大模型多发一次请求（2026-12-07 CI 上「xyz」组因此红了一项）；
+  // e2e 的结果不跟着几点钟跑变（DECISIONS §104）。每日总结、每周自省按这台机器的钟点触发（默认每天 23:00）：
+  // 一轮测试正好跨过那一刻，后台的闹钟会响、向大模型多发一次请求（2026-12-07 CI 上「xyz」组因此红了一项）；
   // 在 23 点之后那一小时里跑，例行任务会抢在主流程"现在生成今天的总结"之前先生成一份（「core」组红三项）。
-  // 检查结果不该跟着几点钟跑变。手动生成（主流程 Phase 2 点的按钮）不看这两个开关；到点、补算的逻辑由单元测试覆盖。
-  const scheduleBoxes = [/每天自动生成学习总结/, /每周生成自省报告/].map((text) => options.locator('#summary label.inline', { hasText: text }).locator('input[type="checkbox"]'));
-  const scheduled = async () => {
-    const { settings } = /** @type {any} */ (await sw.evaluate(() => /** @type {any} */ (globalThis).chrome.storage.local.get('settings')));
-    return [settings?.summary?.enabled, settings?.weekly?.enabled];
+  // 所以开头在设置页做两件事（和用户自己改一样）：① 去掉"每天自动生成学习总结""每周生成自省报告"两个勾；
+  // ② 把生成时间改到 12 小时之后——那个闹钟不管开关都会建、响了还会去补视频的元数据（一次 YouTube 请求），挪走以后这一轮里它不会响。
+  // 手动生成（主流程 Phase 2 点的按钮）不看这两个开关；到点、补算的逻辑由单元测试覆盖。
+  const storedSettings = async () => /** @type {any} */ (await sw.evaluate(() => /** @type {any} */ (globalThis).chrome.storage.local.get('settings'))).settings ?? {};
+  /** 一个一个来：点一下，等存储里真的变了再点下一个（复选框跟着存储重画，连着点会被上一次的重画改回去） */
+  const turnOff = async (/** @type {RegExp} */ label, /** @type {'summary' | 'weekly'} */ key) => {
+    const box = options.locator('#summary label.inline', { hasText: label }).locator('input[type="checkbox"]');
+    const wasOn = await box.isChecked();
+    if (wasOn) await box.click();
+    for (let i = 0; i < 50 && (await storedSettings())[key]?.enabled !== false; i++) await options.waitForTimeout(100);
+    return wasOn && (await storedSettings())[key]?.enabled === false;
   };
-  const onByDefault = scheduleBoxes.length === 2 && (await Promise.all(scheduleBoxes.map((b) => b.isChecked()))).every(Boolean);
-  for (const box of scheduleBoxes) await box.uncheck();
-  for (let i = 0; i < 50 && (await scheduled()).some((on) => on !== false); i++) await options.waitForTimeout(100);
-  check(onByDefault && (await scheduled()).every((on) => on === false), '设置页里关掉"每天自动生成总结""每周生成自省报告"（默认都开着）：到点自动生成按钟点触发，关掉后检查结果不跟着几点钟跑变');
+  const dailyOff = await turnOff(/每天自动生成学习总结/, 'summary');
+  const weeklyOff = await turnOff(/每周生成自省报告/, 'weekly');
+  check(dailyOff && weeklyOff, '设置页里关掉"每天自动生成总结""每周生成自省报告"（默认都开着）：到点自动生成按钟点触发，关掉后检查结果不跟着几点钟跑变');
+  const farTime = await options.evaluate(() => {
+    const d = new Date(Date.now() + 12 * 3600_000);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  });
+  await options.locator('#summary input[type="time"]').fill(farTime);
+  const dailyAlarmIn = async () => {
+    const alarm = /** @type {any} */ (await sw.evaluate(() => /** @type {any} */ (globalThis).chrome.alarms.get('tubemuse-daily')));
+    return alarm ? (alarm.scheduledTime - Date.now()) / 3600_000 : NaN;
+  };
+  const far = (/** @type {number} */ h) => h > 11 && h < 13;
+  for (let i = 0; i < 50 && ((await storedSettings()).summary?.time !== farTime || !far(await dailyAlarmIn())); i++) await options.waitForTimeout(100);
+  const alarmIn = await dailyAlarmIn();
+  check((await storedSettings()).summary?.time === farTime && far(alarmIn), `生成时间改到 12 小时之后（${farTime}）：每日总结的闹钟这一轮里不会响（还有 ${alarmIn.toFixed(1)} 小时）`);
 
   /** @type {import('playwright').Page | undefined} */
   let panel;

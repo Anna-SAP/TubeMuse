@@ -182,7 +182,7 @@ export async function dubFull(t) {
           };
           const a = await load(out);
           const b = await load(bytesOf(/** @type {string} */ (srcB64)));
-          const video = { duration: a.duration, width: a.videoWidth, height: a.videoHeight, same: /** @type {boolean[]} */ ([]), differ: /** @type {boolean[]} */ ([]) };
+          const video = { duration: a.duration, width: a.videoWidth, height: a.videoHeight, same: /** @type {boolean[]} */ ([]), unequal: /** @type {number[]} */ ([]), differ: /** @type {boolean[]} */ ([]) };
           /** @type {Uint8ClampedArray | undefined} */
           let previous;
           // 画面变速时比的是新文件的 t 秒和原文件的 t × 倍速 秒（都避开两帧交界的时刻）
@@ -190,6 +190,8 @@ export async function dubFull(t) {
             const x = await frame(a, at);
             const y = await frame(b, at * sp);
             video.same.push(x.length === y.length && x.every((p, i) => p === y[i]));
+            // 没对上时好知道差在哪一个取样点、差了多少（2026-12-08 本机有一轮红过一次，当时只知道"有不一样的"，DECISIONS §104）
+            video.unequal.push(x.length === y.length ? x.reduce((n, p, i) => n + (p === y[i] ? 0 : 1), 0) : -1);
             // 不同时刻的画面确实不一样（不是每次都比到同一张黑图）
             const before = previous;
             if (before) video.differ.push(x.some((p, i) => p !== before[i]));
@@ -287,7 +289,10 @@ export async function dubFull(t) {
     Math.abs(a2.tone / DUB_FULL_VIDEO.toneAmp - 0.6) < 0.05 && quick.done.includes('原声降 40%'),
     `原声降幅选 40%：新文件里的原声按 60% 保留（200 Hz 的振幅 ${a2.tone.toFixed(3)}，原来 ${DUB_FULL_VIDEO.toneAmp}），界面写明"原声降 40%"`,
   );
-  check(quick.done.includes('中文 1 段') && quick.measured.video.same.every(Boolean), `一段到底；画面仍和原文件逐像素相同：${quick.done}`);
+  check(
+    quick.done.includes('中文 1 段') && quick.measured.video.same.every(Boolean),
+    `一段到底；画面仍和原文件逐像素相同：${quick.done}${quick.measured.video.same.every(Boolean) ? '' : `（各取样点不一样的字节数：${JSON.stringify(quick.measured.video.unequal)}）`}`,
+  );
   await panel.locator('[data-testid="dub-duck-option"][data-pct="20"]').click();
   for (let i = 0; i < 30 && !(await text('dub-full-about')).includes('原声降 20%'); i++) await page.waitForTimeout(100);
   await patchRec({ quickRate: null });
