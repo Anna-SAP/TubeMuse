@@ -609,6 +609,19 @@ describe('换声：伴随服务的回应当不可信输入校验', () => {
     expect(parseHealth({ ...ok, voices: [] }).state).toBe('error');
   });
 
+  it('派生的替换音（"中文男声"，DECISIONS §106）：照伴随服务报的顺序收下，第一个仍是默认的"中文女声"', () => {
+    const voices = [
+      { id: 'zh', label: '中文女声' },
+      { id: 'zh-male', label: '中文男声' },
+      { id: 'en-us', label: '英语 · 美式' },
+    ];
+    const health = parseHealth({ ...ok, version: '0.2.0', voices });
+    expect(health).toMatchObject({ state: 'ok', version: '0.2.0' });
+    expect(health.voices).toEqual(voices);
+    // 旧版伴随服务（没有"中文男声"）照样能用：少一个选项而已
+    expect(parseHealth({ ...ok, voices: [voices[0], voices[2]] }).voices.map((v) => v.id)).toEqual(['zh', 'en-us']);
+  });
+
   it('声纹、分数、换好的声音：格式不对就不用', () => {
     expect(parseEnroll({ ok: true, embedding: vec(192), tone: vec(256), speechSec: 20, selfMin: 0.7, selfMean: 0.8 })).toMatchObject({ speechSec: 20, selfMin: 0.7 });
     expect(parseEnroll({ ok: true, embedding: vec(192) })).toBeUndefined();

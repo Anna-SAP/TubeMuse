@@ -6,7 +6,7 @@
 
 import sys
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 #: 协议版本：扩展和服务对不上时两边都明说，不硬凑
 PROTOCOL = 1

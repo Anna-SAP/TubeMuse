@@ -72,6 +72,20 @@ export async function voiceSwap(t) {
   check(enrolledText.includes('有效说话') && (await panel.getByTestId('voice-self').textContent()) === '0.90' && enrolledText.includes('合成音色'), `样本交给伴随服务算出声纹，显示有效说话秒数和样本一致性；说明替换音都是合成音色（${enrolledText.slice(0, 50)}…）`);
   check(await panel.getByTestId('voice-add').isDisabled(), '没起名字时不能加入黑名单');
   await panel.getByTestId('voice-name').fill('梁文道');
+  const offered = await panel.getByTestId('voice-voice').locator('option').evaluateAll((els) => els.map((el) => `${/** @type {HTMLOptionElement} */ (el).value}=${el.textContent}`));
+  check(
+    offered.join() === Object.entries(VOICE_SWAP_VOICES).map(([id, v]) => `${id}=${v.label}`).join() && offered[0] === 'zh=中文女声' && offered[1] === 'zh-male=中文男声' && (await panel.getByTestId('voice-voice').inputValue()) === 'zh',
+    `"替换成"里照伴随服务报的顺序列出替换音：中文女声下面就是中文男声；默认选的仍是第一个（${offered.join('、')}）`,
+  );
+  // 先试听"中文男声"：交给伴随服务的就是这个音色
+  await panel.getByTestId('voice-voice').selectOption('zh-male');
+  const maleBefore = voiceRequests().filter((r) => r.path === '/voice/v1/convert').length;
+  await panel.getByTestId('voice-preview').click();
+  await panel.getByTestId('voice-preview').filter({ hasText: '停' }).waitFor({ timeout: 8000 });
+  const malePreview = voiceRequests().filter((r) => r.path === '/voice/v1/convert')[maleBefore];
+  check(!!malePreview && JSON.parse(malePreview.body).voice === 'zh-male', '选"中文男声"再试听：交给伴随服务换的就是这个音色');
+  await panel.getByTestId('voice-preview').click();
+  await panel.getByTestId('voice-preview').filter({ hasText: '试听替换音' }).waitFor({ timeout: 8000 });
   await panel.getByTestId('voice-voice').selectOption('zh');
   const convertsBefore = voiceRequests().filter((r) => r.path === '/voice/v1/convert').length;
   await panel.getByTestId('voice-preview').click();

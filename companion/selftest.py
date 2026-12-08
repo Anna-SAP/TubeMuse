@@ -41,6 +41,34 @@ def test_signal(np, seconds: float, rate: int):
     return (0.2 * x / np.max(np.abs(x))).astype(np.float32)
 
 
+def median_pitch(np, x, rate: int) -> float:
+    """有声帧基频的中位数（逐帧自相关，60–420 Hz）。只用来看"换成男声确实比换成女声低"，不是精确的测量。"""
+    n, hop = 1024, 256
+    if x.size < 4 * n:
+        return 0.0
+    frames = np.stack([x[i : i + n] for i in range(0, x.size - n, hop)]).astype(np.float64)
+    frames -= frames.mean(1, keepdims=True)
+    energy = np.sqrt((frames**2).mean(1))
+    window = np.hanning(n)
+    ac = np.fft.irfft(np.abs(np.fft.rfft(frames * window, 2 * n)) ** 2)[:, :n]
+    ac /= np.fft.irfft(np.abs(np.fft.rfft(window, 2 * n)) ** 2)[:n] + 1e-9
+    ac /= ac[:, :1] + 1e-12
+    lo, hi = int(rate / 420), int(rate / 60)
+    part = ac[:, lo:hi]
+    peak = part.max(1)
+    voiced = (peak > 0.55) & (energy > max(float(np.percentile(energy, 95)) * 0.1, 1e-4))
+    if int(voiced.sum()) < 20:
+        return 0.0
+    # 每帧取"够高的峰里周期最短的那个"（免得认成低八度），再爬到它所在的峰顶
+    lags = []
+    for row, top in zip(part[voiced], peak[voiced]):
+        j = int(np.argmax(row > 0.9 * top))
+        while j + 1 < row.size and row[j + 1] > row[j]:
+            j += 1
+        lags.append(j + lo)
+    return float(np.median(rate / np.asarray(lags)))
+
+
 def main() -> int:
     if Path(sys.prefix).resolve() != (HERE / ".venv").resolve() and "--here" not in sys.argv:
         if not PY.exists():
@@ -50,7 +78,7 @@ def main() -> int:
 
     import numpy as np
 
-    from tubemuse_voice import HOP, SAMPLE_RATE
+    from tubemuse_voice import HOP, SAMPLE_RATE, derived
     from tubemuse_voice.engine import OpenVoiceEngine, float_to_pcm, pcm_to_float
     from tubemuse_voice.protocol import ConvertRequest, ScoreRequest, ScoreSpeaker
 
@@ -63,6 +91,7 @@ def main() -> int:
         return 1
     info = engine.info()
     voices = [v["id"] for v in engine.voices()]
+    labels = {v["id"]: v["label"] for v in engine.voices()}
     print(f"✔ 模型载入用了 {time.perf_counter() - started:.1f} 秒（{info['device']}，{info['threads']} 线程）；替换音 {len(voices)} 个：{'、'.join(voices)}")
 
     chunk = CHUNK_HOPS * HOP
@@ -110,7 +139,21 @@ def main() -> int:
         again2 = pcm_to_float(engine.convert(ConvertRequest(float_to_pcm(x[: chunk + 2 * context]), context, chunk, tone, voices[0])))
         same = bool(np.array_equal(again, again2))
         print(f"{'✔' if same else '✘'} 同样的输入两次换出同样的波形")
-        result.update(s=s, c=c, seam_ok=seam_ok, same=same)
+
+        # 派生音色（derived.py，如"中文男声"）：同一段测试声音，换成它应当比换成它的来源低得多，分块换也一样接得上
+        derived_ok = True
+        for d in derived.DERIVED:
+            hz = {}
+            for vid in (d.base, d.id):
+                hz[vid] = median_pitch(np, engine._convert(x[: 8 * SAMPLE_RATE], source, engine._voices[vid]), SAMPLE_RATE)  # noqa: SLF001
+            whole_d = engine._convert(x[chunk - context : 5 * chunk + context], source, engine._voices[d.id])[context : context + 4 * chunk]  # noqa: SLF001
+            joined_d = np.concatenate([engine._convert(x[seq * chunk - context : (seq + 1) * chunk + context], source, engine._voices[d.id])[context : context + chunk] for seq in range(1, 5)])  # noqa: SLF001
+            diff_d = float(np.max(np.abs(joined_d - whole_d)) / (np.max(np.abs(whole_d)) + 1e-9))
+            lower = 0 < hz[d.id] < 0.75 * hz[d.base]
+            ok = lower and diff_d < 0.01
+            derived_ok = derived_ok and ok
+            print(f"{'✔' if ok else '✘'} 「{d.label}」：同一段测试声音换成「{labels[d.base]}」音高约 {hz[d.base]:.0f} Hz，换成「{d.label}」约 {hz[d.id]:.0f} Hz（应当低四分之一以上）；分块换与整段换相差 {diff_d:.5f}")
+        result.update(s=s, c=c, seam_ok=seam_ok, same=same, derived_ok=derived_ok)
 
     import threading
 
@@ -131,7 +174,7 @@ def main() -> int:
         print("✘ 最长的 6 秒也不够：这台电脑换声太慢（换一台有显卡的，或者关掉别的占 CPU 的程序再试）。来不及换的块会照放原声。")
         return 2
     print(f"✔ 建议在侧边栏「换声」页的设置里把延后设成 {fit:g} 秒{'（默认就是 4 秒，不用改）' if fit <= 4 else ''}。")
-    return 0 if seam_ok and same else 2
+    return 0 if seam_ok and same and result["derived_ok"] else 2
 
 
 if __name__ == "__main__":
