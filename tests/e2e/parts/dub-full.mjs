@@ -92,8 +92,14 @@ export async function dubFull(t) {
   const exportSubsSetting = async () => /** @type {any} */ (await panel.evaluate(() => /** @type {any} */ (globalThis).chrome.storage.local.get('settings'))).settings?.dub?.exportSubtitles;
   /** 勾上 / 取消"带上原声字幕"，等它存下 */
   const setSubs = async (/** @type {boolean} */ on) => {
-    if ((await panel.getByTestId('dub-full-subs').isChecked()) !== on) await panel.getByTestId('dub-full-subs').click();
-    for (let i = 0; i < 30 && (await exportSubsSetting()) !== on; i++) await panel.waitForTimeout(100);
+    const box = panel.getByTestId('dub-full-subs');
+    // 这一块面板刚出现时（侧边栏换到这个视频），设置还没读出来的那一瞬间复选框按默认值画成勾着：
+    // 先等它和本机存的一致，再看要不要点——否则会把"还没读出来"当成"已经勾着"而不去点（2026-12-07 本机跑出过一次，DECISIONS §104）
+    const stored = async () => (await exportSubsSetting()) ?? true;
+    for (let i = 0; i < 50 && (await box.isChecked()) !== (await stored()); i++) await panel.waitForTimeout(100);
+    if ((await box.isChecked()) !== on) await box.click();
+    for (let i = 0; i < 50 && ((await stored()) !== on || (await box.isChecked()) !== on); i++) await panel.waitForTimeout(100);
+    if ((await stored()) !== on || (await box.isChecked()) !== on) throw new Error(`"带上原声字幕"没能设成${on ? '勾着' : '不勾'}（存着的：${await stored()}，界面上：${await box.isChecked()}）`);
   };
 
   console.log('\n[保存完整双语视频：入口在「配音」页，不用开启配音、不用播放]');

@@ -181,6 +181,20 @@ export async function setup(base) {
   check((await options.getByTestId('redirect-url').textContent()) === `https://${extId}.chromiumapp.org/`, '设置页显示授权回跳地址');
   await options.screenshot({ path: join(shots, '01-options.png'), fullPage: true });
 
+  // 到点自动生成的每日总结、每周自省在 e2e 里关掉（DECISIONS §104）。它们按这台机器的钟点触发（默认每天 23:00）：
+  // 一轮测试正好跨过那一刻，后台会向大模型多发一次请求（2026-12-07 CI 上「xyz」组因此红了一项）；
+  // 在 23 点之后那一小时里跑，例行任务会抢在主流程"现在生成今天的总结"之前先生成一份（「core」组红三项）。
+  // 检查结果不该跟着几点钟跑变。手动生成（主流程 Phase 2 点的按钮）不看这两个开关；到点、补算的逻辑由单元测试覆盖。
+  const scheduleBoxes = [/每天自动生成学习总结/, /每周生成自省报告/].map((text) => options.locator('#summary label.inline', { hasText: text }).locator('input[type="checkbox"]'));
+  const scheduled = async () => {
+    const { settings } = /** @type {any} */ (await sw.evaluate(() => /** @type {any} */ (globalThis).chrome.storage.local.get('settings')));
+    return [settings?.summary?.enabled, settings?.weekly?.enabled];
+  };
+  const onByDefault = scheduleBoxes.length === 2 && (await Promise.all(scheduleBoxes.map((b) => b.isChecked()))).every(Boolean);
+  for (const box of scheduleBoxes) await box.uncheck();
+  for (let i = 0; i < 50 && (await scheduled()).some((on) => on !== false); i++) await options.waitForTimeout(100);
+  check(onByDefault && (await scheduled()).every((on) => on === false), '设置页里关掉"每天自动生成总结""每周生成自省报告"（默认都开着）：到点自动生成按钟点触发，关掉后检查结果不跟着几点钟跑变');
+
   /** @type {import('playwright').Page | undefined} */
   let panel;
   /** 侧边栏（以标签页方式打开同一页面）。一组里的各部分共用同一个 */
