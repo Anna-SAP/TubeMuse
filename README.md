@@ -42,7 +42,7 @@
 | **自动字幕**（默认免费） | 给没有原生字幕的 YouTube 视频叠加双语字幕（上一行原文、下一行译文）。**默认关闭**，每个视频由你在侧边栏点一下或按 `Alt+Shift+S` 开启。默认用浏览器自带的语音识别（免费，边说边出字；Chrome 能用，Firefox 只在下载了这个语言的本机语音模型后才能用），也可以改用 OpenAI 转写；回看或拖回去时精确对齐；每日花费有上限 |
 | **多语字幕**（免费） | 把视频自带的几种 YouTube 字幕同时叠在播放器底部，一种语言一行（默认：原声语言、English、简体中文；字幕里断开的行接成一行，太长时这一行自动缩小），每种语言按自己的时间轴对准播放进度；视频没有某种语言时用 YouTube 自带的自动翻译补上并标"机翻"。**默认关闭**，在侧边栏 **字幕** 页点一下或按 `Alt+Shift+C` 开启；全屏、剧场模式自动放大 |
 | **中文配音**（免费，不联网；只有"从配音音频识别字幕"要用 OpenAI、花钱） | 给一个 YouTube 视频关联你电脑上的中文配音（`.m4a`，例如小宇宙上同一期节目的中文版）：侧边栏 **配音** 页选一次文件，之后打开同一个视频时工具栏图标标出 **中**、侧边栏顶部提示有中文版；点 **开启配音**，中文跟着视频的播放、暂停、拖动进度和倍速走，原声降 20%（嫌原声还是太响，在 **原声** 一行把降幅调到最多 40%）；偏移手动对齐第一句。中文常比原视频短很多（例如 46 分钟对 1 小时 2 分）：在对不上的地方 **加对齐点**，分段对齐——对齐点之间中文按正常速度放，先说完就停下等画面，说得慢就在下一个对齐点跳过去。对齐好之后，**保存完整双语视频**：选这个视频的原视频文件（MP4，你自己准备），TubeMuse 在本机离线合成——画面原样照搬，声音换成降过音量的原声（默认 80%，跟着你选的降幅）+ 按对齐叠上的中文；不用播放，17 分半的视频二十来秒就出片。对齐图下面有一排 **视频** 按键（暂停 / 播放，后退 5 / 10 / 30 / 60 秒，前进 5 / 10 / 15 / 30 / 60 秒），对着图调对齐时不用回到播放器。配音有字幕时（你选的 .srt / .vtt，或小宇宙里已经生成的那一集）可以 **在视频画面底部显示配音的字幕**：跟着配音实际放到的位置走，字体、字号、颜色、背景、位置都能调。**对齐** 一栏顶上用大字实时写着还差多少秒没对上（全片时长差 − 此刻中文滞后，对完是 0）；**对齐图** 用两条音轨（英文原声、中文配音）画出对齐状态：此刻两边差多少、哪里只有原声、哪里的中文被跳过、照现在的对齐中文在视频哪里放完；在图上左右拖中文就能调这一段。不想一个个加对齐点时用 **快速对齐**：**对齐** 一栏里写着建议的中文倍速（中文时长 ÷ 视频时长，例如 14:38.4 ÷ 17:31.3 ≈ 0.84×），点一下，中文整段按它慢放（音调不变），和原声同时开始、同时结束，"还差多少"直接是 0；手动的偏移和对齐点留着，随时切回。想让中文保持原来的语速时用 **加快英文**：方向相反，中文原速，英文原声连同画面整段按"英文时长 ÷ 中文时长"快放（例如 1:27:15.3 ÷ 1:19:50.7 ≈ 1.09×），同样同时开始、同时结束。对齐之后还能 **整体变速**：英文和中文一起变快 / 变慢（0.5×–2×），对齐不变。**只跟随播放状态 + 手动偏移 / 对齐点，或整段一个倍速；不做逐句对齐**。配音开着时用 **片段** 录一段，录下的是双语混音（原声默认 80%，跟着你选的降幅 + 中文配音）。还能在视频画面底部显示配音的字幕：有字幕文件就选它；没有时点 **从配音音频识别字幕…**，TubeMuse 直接从这段配音里识别出带时间轴的字幕（发往 OpenAI 转写，花费记在"字幕 $"里，先给预计花费）。音频只存在这个浏览器里 |
-| **换声**（免费，声音不出这台电脑；只在 Chrome 版；要先在本机装一个伴随服务） | 受不了某位博主的音色、又想听他讲的内容：侧边栏 **换声** 页把这个人加入黑名单（从正在看的视频里采 20–30 秒他说话的声音，或选一段录音），给他指定一个替换音（11 个合成音色里选，可以先试听）。之后在 YouTube 和片段录制支持的各视频站点 **开启换声**：这个人说话时听到的是替换音，说的内容、语速、停顿照原样；别人的声音不变；侧边栏写着"原说话人是谁"，画面左上角有"换声中"的角标（不写名字）。为了给认人和换声留时间，**画面和声音一起晚 4 秒**（可调 3–6 秒）。认人、换声都由你电脑上的一个小程序（伴随服务，`python3 companion/run.py`）完成，声音只在浏览器和 `127.0.0.1` 之间走，不发往任何云端；它没启动时界面明说，视频照常放原声。拿不准是不是他、来不及换、伴随服务出错时都放原声，宁可漏换也不错换。黑名单只存声纹向量，不存录音。详见 [换声](#voice-swap) |
+| **换声**（免费，声音不出这台电脑；只在 Chrome 版；要先在本机装一个伴随服务） | 受不了某位博主的音色、又想听他讲的内容：侧边栏 **换声** 页把这个人加入黑名单（从正在看的视频里采 20–30 秒他说话的声音，或选一段录音），给他指定一个替换音（11 个合成音色里选，可以先试听）。之后在 YouTube 和片段录制支持的各视频站点 **开启换声**：这个人说话时听到的是替换音，说的内容、语速、停顿照原样；别人的声音不变；侧边栏写着"原说话人是谁"，画面左上角有"换声中"的角标（不写名字）。为了给认人和换声留时间，**画面和声音一起晚 4 秒**（可调 3–6 秒）。认人、换声都由你电脑上的一个小程序（伴随服务，`python3 companion/run.py`；Windows 上是 `py companion\run.py`）完成，声音只在浏览器和 `127.0.0.1` 之间走，不发往任何云端；它没启动时界面明说，视频照常放原声。拿不准是不是他、来不及换、伴随服务出错时都放原声，宁可漏换也不错换。黑名单只存声纹向量，不存录音。详见 [换声](#voice-swap) |
 | **豆瓣评论** | 粘贴豆瓣条目链接即可订阅，侧边栏 **豆瓣** 页以图文卡片展示最新评论（作者、时间、评价星级、正文开头），点"读全文"到豆瓣看完整内容 |
 | **小红书** | 在小红书网页版（xiaohongshu.com / rednote.com）的笔记卡片上，作者那一行直接显示发布时间（精确到分钟）；在页面上把笔记或博主收进 TubeMuse、打自定义标签，在侧边栏 **小红书** 页筛选、改名、删除标签；收藏的博主卡片下列出 TA 最新 5 条笔记（发布日期 + 标题，在小红书上打开 TA 的主页时记下）。只存在本机，不会在小红书上收藏或关注 |
 | **B站** | 在 B 站（`www.bilibili.com`）的视频页上：右侧"接下来播放"列表里每条视频的播放量后面一直显示发布时间，合集列表里每个视频、分 P 列表里每一 P 也显示（默认开着，可在侧边栏 **B站** 页取消勾选 **显示发布时间**；30 天内写"3天前"，更早的写日期），列表刷新、换视频、点"展开"后也在；把感兴趣的视频收进 TubeMuse、打标签（侧边栏"当前视频"，或列表里封面左上角的 **收藏**），在 **B站** 页再看。只存在本机，不会在 B 站上收藏 |
@@ -92,6 +92,7 @@
 | `tubemuse-<版本>-chrome.crx` | Chrome（签过名的安装包） | **Windows / macOS 上的正式版 Chrome 不允许安装 Chrome 应用商店以外的 .crx**（拖进 `chrome://extensions` 会被拒绝或装上后被停用，常见报错 `CRX_REQUIRED_PROOF_MISSING`），这两个系统请用上面的 .zip。用企业策略（`ExtensionInstallForcelist`）部署时可以用它（发布前的自动化测试走的就是这条路） |
 | `tubemuse-<版本>-firefox-signed.xpi` | Firefox 149 及以上 | **2026-12-06 起暂停**（[DECISIONS.md](DECISIONS.md) §101）：发布时默认不再交 Mozilla 签名，之后的版本没有这个文件（0.1.0.79 及以前的 Release 里有；恢复办法见[开发者说明](#release-signing)）。签名打开时：Mozilla 签过名，**永久安装**：`about:addons` → 齿轮 →「从文件安装附加组件…」选它，或直接拖进 Firefox 窗口。发布后几分钟内才出现（要等 Mozilla 签名）；一直没出现就是这一版签名没成功，仓库 Actions 里那次 Release 运行的最后一步写着原因和怎么办。安装时 Firefox 会列出[数据收集声明](#data-consent) |
 | `tubemuse-<版本>-firefox.xpi` | Firefox 149 及以上（签名暂停期间**用这个**） | 未签名的同一份内容：正式版 / Beta 按 [1.5](#firefox) 第 3 步临时载入（第 1 步的构建跳过），重启 Firefox 后要重新载入；想一直装着，用 Firefox Developer Edition 或 Nightly，在 `about:config` 把 `xpinstall.signatures.required` 设为 `false`，再从 `about:addons` → 齿轮 →「从文件安装附加组件…」装它 |
+| `tubemuse-<版本>-companion.zip` | 只在用 [换声](#voice-swap) 时需要（Chrome 版） | 换声的本机伴随服务（[DECISIONS.md](DECISIONS.md) §105）。解压到一个固定的地方，**不要放进上面扩展的那个文件夹**（里面有 `__init__.py` 这类下划线开头的文件，Chrome 会拒绝载入那个扩展文件夹）。解压出来是一个 `companion` 文件夹，之后按 [换声](#voice-swap) 的"第一次"做 |
 
 装好以后：
 
@@ -657,21 +658,19 @@ Chrome 的侧边栏没法直接弹出麦克风授权框，所以要单独授权�
 
 **第一次：装伴随服务（约 5–10 分钟，只做一次）**
 
-需要 Python 3.10 或更新（终端里 `python3 --version` 能看到版本号；Windows 上命令是 `python` 或 `py -3`）。在 TubeMuse 这个文件夹里依次运行：
+1. **拿到 `companion` 文件夹**：从源码构建的，仓库里本来就有。用 Releases 上安装包的：扩展的 .zip 里**没有**它，另外下载和扩展同一版本的 `tubemuse-<版本>-companion.zip`（[1.0](#download)），解压到一个固定的地方（不要放进扩展的文件夹），得到一个 `companion` 文件夹。
+2. **Python 3.10 或更新**：macOS / Linux 上终端里 `python3 --version` 能看到版本号。**Windows 上通常没有 `python3` 这个命令**（敲了报"不是内部或外部命令"）：用 [python.org](https://www.python.org/downloads/windows/) 装的 `py` 启动器，`py --version` 能看到版本号；推荐 Python 3.13（实测过；ARM 的 Windows 电脑要用 3.11–3.13），装的时候勾上 "Add python.exe to PATH"。
+3. 在 `companion` 的**上一层**打开终端（Windows：命令提示符，用 `cd /d 那个文件夹` 进去，不需要管理员），依次运行：
 
-```bash
-python3 companion/install.py
-```
+| 步骤 | macOS / Linux | Windows |
+|---|---|---|
+| 安装（只做一次） | `python3 companion/install.py` | `py companion\install.py` |
+| 自检（推荐） | `python3 companion/selftest.py` | `py companion\selftest.py` |
+| 启动（以后每次用换声前） | `python3 companion/run.py` | `py companion\run.py` |
 
-```bash
-python3 companion/selftest.py
-```
+扩展里、脚本里的提示会按你的系统写出对应的那一种。下面为了简短只写 macOS / Linux 的写法。
 
-```bash
-python3 companion/run.py
-```
-
-- `install.py`：在 `companion/.venv` 里建一个独立的 Python 环境，装 `torch`、`numpy`、`sherpa-onnx`，下载两个模型（共约 160 MB：换音色的 OpenVoice V2、认人的 3D-Speaker CAM++）并核对校验和。**只有这一步联网**（PyPI、PyTorch 下载站、Hugging Face、GitHub Releases），只下载、不上传。
+- `install.py`：在 `companion/.venv` 里建一个独立的 Python 环境，装 `torch`、`numpy`、`sherpa-onnx`，下载两个模型（共约 160 MB：换音色的 OpenVoice V2、认人的 3D-Speaker CAM++）并核对校验和。**只有这一步联网**（PyPI、PyTorch 下载站、Hugging Face、GitHub Releases），只下载、不上传。在中国大陆，Hugging Face 和 GitHub 的下载常常直连不通（PyPI、PyTorch 一般能通），浏览器能上是因为浏览器走了代理：这时它会写明连不上哪个网站，并告诉你怎么让这个窗口也走代理（Windows：`set HTTPS_PROXY=http://127.0.0.1:端口`；macOS / Linux：`export HTTPS_PROXY=http://127.0.0.1:端口`，端口在代理软件的设置里），设好后重新运行，已经下好的不会重下。
 - `selftest.py`：不用浏览器先试一遍，打印这台电脑认一块、换一块声音各要多久，以及"延后至少要设几秒"。数字超过 4 秒的话，到 **换声** 页的 **设置** 里把延后调大（最多 6 秒）；再大就说明这台电脑带不动。
 - `run.py`：启动伴随服务，**保持这个窗口开着**。窗口里写出"就绪（cpu，N 线程）"后，侧边栏 **换声** 页顶部会写"伴随服务已就绪……11 个替换音。声音只在这台电脑上处理。"它只监听 `127.0.0.1:47800`（别的电脑连不上），运行时不联网，不保存任何声音；日志只有"哪个接口、多长的声音、用了多久"。以后每次要用换声时运行这一条就行。
 
@@ -1110,7 +1109,7 @@ YouTube Data API 自 2026-06-01 起分桶计配额：
 | 录好的片段比预想的短 | 广告、暂停、缓冲（含画面卡住）、在后台的时间都不录；到了单段时长上限会自动结束 | 看 **片段** 页"录好了"那一行的结束原因；需要更长就在设置页 **13.** 调高上限 |
 | 片段里没有字幕 | 没勾 **把字幕烧进画面**，或录的时候播放器里没在显示字幕（YouTube 原生字幕要先打开 CC） | 勾选后重录；烧录的是播放器里当时显示的字 |
 | 用快捷键录制时工具栏图标上出现橙色"!" | 录制没能开始（例如不在视频页上、设置里关了录制） | 鼠标悬停在图标上看原因，或打开侧边栏 **片段** 页 |
-| **换声** 页写"本机的换声伴随服务没有启动（连不上 127.0.0.1:47800）" | 伴随服务没在运行（它不随浏览器启动），或还没安装 | 在 TubeMuse 文件夹里运行 `python3 companion/run.py`（第一次先 `python3 companion/install.py`），保持那个窗口开着，再点 **再找一次**。期间视频照常放原声 |
+| **换声** 页写"本机的换声伴随服务没有启动（连不上 127.0.0.1:47800）" | 伴随服务没在运行（它不随浏览器启动），或还没安装 | 在 `companion` 的上一层运行 `python3 companion/run.py`（Windows：`py companion\run.py`；第一次先运行 install，见 [换声](#voice-swap)），保持那个窗口开着，再点 **再找一次**。期间视频照常放原声。还没有 `companion` 文件夹：在 Releases 下载 `tubemuse-<版本>-companion.zip` |
 | **换声** 页写"伴随服务正在载入模型，稍等几秒" | 伴随服务刚启动，正在把模型读进内存（十几秒） | 等它的窗口里出现"就绪" |
 | 换声开着，状态写"伴随服务没在时限内回话……过几秒自动再试" | 它在运行，只是正忙（比如你同时在登记、试听），或这台电脑太慢：连着几块声音都没等到它回话 | 这一会儿放的是原声，不用管，它歇几秒后自己会接着换（换声卡了一次不会让它以后都不换）；老是这样就把 **延后** 调大 |
 | 状态写"伴随服务在认人时出错了 / 在换声时出错了：……" | 伴随服务在运行，但处理这块声音时报了错（后半句是它的原话） | 看运行 `run.py` 的那个窗口里写了什么；多半重启它就好（Ctrl+C 后再运行一次）。期间放的是原声。"换声时出错了"这一句要等换成功一次才撤（认人成功不算好了）；那个人之后一直没再说话的话，十几秒后自己撤掉 |
@@ -1120,7 +1119,11 @@ YouTube Data API 自 2026-06-01 起分桶计配额：
 | 采样采完了，却提示"侧边栏当时没开在这个标签页的「换声」页上，没收到" | 采样期间切到了别的标签页或侧边栏的别的页；样本不保存，所以找不回来 | 再采一次，采的时候别切走 |
 | `python3 companion/install.py` 说"虚拟环境没建成" / "No matching distribution" | 前者：Debian / Ubuntu 上缺 `python3-venv`；后者：这个 Python 版本在这台电脑上没有现成的包（Intel 芯片的 Mac 要用 Python 3.10–3.12） | 照脚本最后那句提示做，然后重新运行（建到一半的虚拟环境会自动重建） |
 | `python3 companion/run.py` 说端口被占用 | 已经有一个伴随服务在运行（另一个终端窗口里），或别的程序占了 47800 | 用已经开着的那个；或关掉占用的程序。端口是固定的，改了扩展就连不上 |
-| `python3 companion/install.py` 下载模型失败 / 校验和对不上 | 网络访问不了 Hugging Face 或 GitHub Releases，或下载中断 | 检查网络 / 代理后重新运行（已经下好的不会重下）；校验和对不上的文件不会被使用 |
+| Windows 上敲 `python3 companion/…` 报"'python3' 不是内部或外部命令" | Windows 上通常没有 `python3` 这个命令 | 用 `py companion\install.py`、`py companion\run.py`（`py` 也没有的话，说明还没装 Python：照 [换声](#voice-swap) 第 2 步装） |
+| `install.py` 说"下载 … 失败：连不上 huggingface.co"（或 github.com），原话里是 `WinError 10060`、超时、连接被拒 | 这台电脑直连不了这个网站（在中国大陆常常如此），命令行窗口没走浏览器用的代理 | 照它说的，在同一个窗口里先 `set HTTPS_PROXY=http://127.0.0.1:端口`（macOS / Linux：`export …`），端口是代理软件里的"HTTP 端口"或"混合端口"；或者打开代理软件的 TUN / 虚拟网卡模式。然后重新运行，已经下好的不会重下。它写"经代理 … 也没连上"时，核对代理软件开着、端口对不对 |
+| `install.py` 说"HTTPS 证书校验没过" | 公司网络或代理软件在中间换了证书（"HTTPS 解密"之类） | 换一个网络，或在代理软件里关掉 HTTPS 解密，再重新运行 |
+| `install.py` 说"torch 装上了，但它要的系统组件（DLL）载不进来" | Windows 上缺微软的 Visual C++ 运行库（报错里有 `WinError 126`、`fbgemm.dll`、`c10.dll` 之类） | 装它给的链接（微软官方的"Visual C++ 可再发行程序包"），再重新运行 install（装好的不会重装） |
+| `install.py` 下载模型时校验和对不上 | 下载中断，或来源的文件变了 | 重新运行一次（对不上的文件不会被保存、不会被使用）；一直对不上就是来源变了，不要用 |
 | 换声开着，但他说话时还是原声，"来不及换"的块数一直涨 | 这台电脑换一块声音的时间超过了留的余量 | **换声** 页 **设置** 把 **延后** 调大；`python3 companion/selftest.py` 会给出这台电脑至少要几秒。关掉别的占 CPU 的程序也有帮助 |
 | 换声开着，他说话时还是原声，统计行里"放原声"的块多、相似度偏低 | 认不出是他：登记的样本里混了别人或音乐，或这个视频里他的声音和样本差别大（电话音、现场收音） | 用这个视频里他单独说话的一段重新登记一次（一个人可以登记两条）；或把 **严格程度** 调成 **宽松** |
 | 别人说话时被换了 | 两个人音色接近，或 **严格程度** 是宽松 | 调成 **严格**；统计行里"最近一块最像谁、相似度多少"能看出是不是擦着线 |
@@ -1541,7 +1544,7 @@ YouTube Data API 自 2026-06-01 起分桶计配额：
 
 **换声（Chrome；先按 [换声](#voice-swap) 装好伴随服务。自动化测试用的是仿的伴随服务和单音"说话人"，下面这些只能由你用真人的声音、真的网站来确认）**
 
-- [ ] `python3 companion/install.py` → 期望：依赖装好，两个模型下好并核对过校验和，最后一行写"装好了。启动：python3 companion/run.py"
+- [ ] `python3 companion/install.py`（Windows：`py companion\install.py`；用 Releases 的安装包时，先下载 `-companion.zip` 解压，在 `companion` 的上一层运行）→ 期望：依赖装好，两个模型下好并核对过校验和，最后一行写"装好了。启动：python3 companion/run.py"（Windows 上写的是 `py companion\run.py`）
 - [ ] `python3 companion/selftest.py` → 期望：打印认人、换声各要多少毫秒，"分块换和整段换的差别"在 1% 以内，以及"延后至少要 N 秒"（N 不超过 4；超过就把延后调大）
 - [ ] `python3 companion/run.py` → 期望：十几秒后窗口里写"就绪"；侧边栏 **换声** 页顶部写"伴随服务已就绪"和"11 个替换音"
 - [ ] 不启动伴随服务打开 **换声** 页 → 期望：写明没有启动、怎么启动；**开启换声** 按不了；视频照常播放原声
@@ -1618,7 +1621,7 @@ npm run e2e:install # 首次运行 e2e 前下载 Playwright 的 Chromium
 npm run e2e         # 构建 dist-e2e/ 并在真实 Chromium 中分组跑通各功能；再构建 dist/ 做冒烟测试
 npm run build:firefox  # Firefox 版：dist-firefox/ + release/tubemuse-<版本>-firefox.xpi
 npm run e2e:firefox    # 构建 dist-firefox-e2e/ 在真实 Firefox 里跑一遍；再把正式版 .xpi 装进去冒烟（要一个 Firefox 149+，见下）
-npm run package     # 发布用的安装包：release/ 下的 Chrome .zip 与 .crx（用 local/extension-key.pem 签名）、Firefox .xpi
+npm run package     # 发布用的安装包：release/ 下的 Chrome .zip 与 .crx（用 local/extension-key.pem 签名）、Firefox .xpi、换声伴随服务的 companion.zip
 npm run lint:firefox   # 用 Mozilla 签名前的同一套校验（web-ext lint）检查 dist-firefox/（首次会装 tools/amo）
 npm run test:sign      # Firefox 签名流程：真的 web-ext 对着本机的假 AMO 走一遍（不连 Mozilla）
 npm run test:companion # 换声伴随服务自己的测试（Python 标准库 + 假引擎，不用装模型、不联网）；npm test 里也会跑（本机没有 Python 3.10+ 时跳过；CI 上找不到算失败，不悄悄跳过）
@@ -1633,7 +1636,7 @@ node tests/e2e/run-e2e.mjs --shard=clips
 - **e2e 的结果不跟着几点钟跑变**（[DECISIONS.md](DECISIONS.md) §104）：每一组开头在设置页把"每天自动生成学习总结""每周生成自省报告"两个勾去掉，并把生成时间改到 12 小时之后——它们按本机钟点触发（默认 23:00），不这样做的话一轮测试跨过那一刻、或在那之后一小时里跑，后台多发的请求、多生成的那份总结会让和它无关的检查变红。手动生成的检查照旧；到点与补算的逻辑由单元测试覆盖。
 - **仓库里不放像 Key 的字符串**（[DECISIONS.md](DECISIONS.md) §73）：真 Key 只在设置页填、只存本机。测试要用像 Key 的假值（例如验证脱敏）时，用 `tests/unit/fake-secrets.ts` 的 `fakeSecret('sk-proj-', 'test…')` 在运行时拼出来——整串写在源码里的话，GitHub 的密钥扫描分不出真假，会当成真 Key 报"已公开泄露"。`npm test` 会把仓库里每个文件（已提交的，加上没提交也没被 `.gitignore` 忽略的）按 `scripts/secret-patterns.mjs` 的格式查一遍，查到就失败，只报文件、行号和开头几个字符。
 - **CI**：指向 `main` 的 PR 和 `main` 上的 push 都由 GitHub Actions（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在 Windows 上跑和 `npm run verify` 同一套检查：类型检查、单元测试、e2e、正式版冒烟，以及 Firefox 版的 e2e 与安装包冒烟（这一个 job 在 Ubuntu 上跑）。为了快，CI 把它们拆成几个 job 同时跑（类型检查 + 单测 + 冒烟一个，e2e 每组一个，Firefox 一个，发布用安装包的打包与 `.crx` 安装冒烟一个），最后由 `verify` 汇总，全部通过才算过。合并进 `main` 后的那一次：文件树和 PR 里验过的一模一样时不重跑，运行摘要里写明是哪一次运行验过的；不一样（例如验完以后 `main` 又进了别的改动）就照常全跑。CI 不需要任何 Secret，扩展密钥在 runner 上临时生成（只有发布要 `CRX_PRIVATE_KEY`，见下）。`main` 有分支保护：`verify` 不通过不能合并，也不能直接 push，管理员不例外。提交前先在本地跑 `npm run verify`。失败时的截图在这次运行的 Artifacts 里（每组一份），保留 7 天。分组与取舍见 DECISIONS §61。
-- **自动发布**（[.github/workflows/release.yml](.github/workflows/release.yml)，[DECISIONS.md](DECISIONS.md) §70）：每次有改动合并进 `main`，`main` 上的 CI 一通过（这棵文件树在 PR 里验过时只要十几秒），就跑 `npm run package` 打出 Chrome 的 `.zip` / `.crx` 和 Firefox 的 `.xpi`，让真的 Chromium 按策略下载、校验、安装一遍这个 `.crx`，然后发布到 [Releases](https://github.com/Anna-SAP/TubeMuse/releases)：标签 `v<版本>`，版本号是 `package.json` 的版本加上这个提交在 `main` 上的提交数（例如 `0.1.0.137`，只增不减）。说明里写着扩展 ID、授权回跳地址和安装方法，后面附上自上一版以来合并的 PR。也可以在 Actions → **Release** → **Run workflow**（分支选 `main`）手动发布当前的 `main`；同一个版本发布过就不再重复。
+- **自动发布**（[.github/workflows/release.yml](.github/workflows/release.yml)，[DECISIONS.md](DECISIONS.md) §70）：每次有改动合并进 `main`，`main` 上的 CI 一通过（这棵文件树在 PR 里验过时只要十几秒），就跑 `npm run package` 打出 Chrome 的 `.zip` / `.crx`、Firefox 的 `.xpi` 和换声伴随服务的 `companion.zip`（§105），让真的 Chromium 按策略下载、校验、安装一遍这个 `.crx`，然后发布到 [Releases](https://github.com/Anna-SAP/TubeMuse/releases)：标签 `v<版本>`，版本号是 `package.json` 的版本加上这个提交在 `main` 上的提交数（例如 `0.1.0.137`，只增不减）。说明里写着扩展 ID、授权回跳地址和安装方法，后面附上自上一版以来合并的 PR。也可以在 Actions → **Release** → **Run workflow**（分支选 `main`）手动发布当前的 `main`；同一个版本发布过就不再重复。
   - **要先配一个 Secret**：`.crx` 要用私钥签名，`.zip` 里 manifest 的 key 也来自它；用你本机 `local/extension-key.pem` 签，装上后的扩展 ID 就和你自己构建的一样，Google Cloud 不用改。到仓库 **Settings → Secrets and variables → Actions → New repository secret**，名字 `CRX_PRIVATE_KEY`，值粘贴 `local/extension-key.pem` 的全文（`-----BEGIN PRIVATE KEY-----` 到 `-----END PRIVATE KEY-----`）。没配时发布失败，运行摘要里写明要怎么做；配好后对那次运行点 **Re-run jobs**，或手动运行一次。私钥只交给发布工作流里载入它的那一步，只写在那台 runner 上；构建脚本会检查安装包里没有私钥。
   - PR 上的 CI 多一个 `package` job：用 runner 上临时生成的密钥把同一条打包路走一遍（包括 Chromium 安装 `.crx`），`verify` 要它也通过，免得合并后才发现发布不出来。本地跑这个冒烟要 Linux：`node tests/e2e/smoke-crx.mjs`，策略目录 `/etc/opt/chrome_for_testing/policies/managed` 要能写。
   - <a id="release-signing"></a>**Firefox 版交给 Mozilla 签名**（[DECISIONS.md](DECISIONS.md) §71）——**2026-12-06 起默认暂停**（§101，用户要求：只有一个人用，不让发布卡在 Mozilla 的审核上）：发布只出未签名的 `.xpi`，运行摘要里写明这次没签。**恢复**：仓库 Settings → Secrets and variables → Actions → **Variables** 里建 `FIREFOX_SIGNING`，值为 `on`（删掉或改成别的值就又暂停）；**只签某一次**：Actions → Release → Run workflow 勾上 `sign_firefox`。签名的脚本、测试（`npm run test:sign`、`npm run lint:firefox`）都留着，CI 照样跑。打开时：发布之后，`scripts/sign-firefox.mjs` 用 Mozilla 官方的 `web-ext sign --channel=unlisted` 把这一版交给 addons.mozilla.org 签名（**自行分发，不公开上架**），连同这个提交的源码包和给审核员的构建说明（代码是 esbuild 打包过的，Mozilla 要求附源码）。签好后核对（有 Mozilla 的签名文件、其余文件和我们打的 `.xpi` 逐个字节相同——`manifest.json` 会被 Mozilla 重新排版，按解析后的内容比——ID 与版本对得上），以 `tubemuse-<版本>-firefox-signed.xpi` 追加到同一个 Release，Firefox 正式版 / Beta 能永久安装。凭据是 Secret `AMO_JWT_ISSUER` / `AMO_JWT_SECRET`（在 addons.mozilla.org → Developer Hub → [Manage API Keys](https://addons.mozilla.org/developers/addon/api/key/) 拿），只交给签名那一步。签名一般几分钟，最多等 25 分钟；失败或超时这一步变红并写明原因，已经发布的文件不受影响。Mozilla 更新分发协议后，在你重新接受之前会拒绝上传（输出里写着 "Please read and accept our Firefox Add-on Distribution Agreement"，2026-12-02 的 0.1.0.80 碰到过）：用拿凭据的那个账号登录 [Manage API Keys](https://addons.mozilla.org/developers/addon/api/key/) 那一页接受协议，再到 Actions 里把这次 Release 失败的作业重新运行一次（那个版本号还没被 Mozilla 收下，可以重交），或者等下一次合并出的新版本；接受过协议、重新运行还被拒，多半是接受协议的账号和这组凭据不是同一个——那一页上的 JWT issuer 要和 Secret `AMO_JWT_ISSUER` 一模一样，不一样就用那一页的凭据更新两个 Secret。同一个版本号在 Mozilla 那边只能提交一次：等不到的那一版，签好后到 [AMO 开发者中心](https://addons.mozilla.org/developers/addons) 下载。签名失败时，报错的第一句就写明是哪一种情况（要先接受协议、凭据不对、版本号交过、等签名超时、校验没过）和该做什么，Mozilla 的原话附在运行摘要里；认不出时列出这几种常见情况。`web-ext` 单独放在 `tools/amo`（自己的锁文件，不进扩展、不影响主项目的 `npm ci`）。PR 上的 `package` job 还会用它跑一遍 Mozilla 的校验（`npm run lint:firefox`），并对着本机的假 AMO 把签名流程走一遍（`npm run test:sign`，不连 Mozilla）。
@@ -1671,7 +1674,7 @@ src/platform.ts    这份构建是 Chrome 版还是 Firefox 版（构建时注�
 scripts/           构建（含 Firefox 版与 .xpi 打包：firefox.mjs、zip.mjs）、生成扩展密钥、生成图标；
                    发布用的打包（package.mjs）与发布页安装说明（release-notes.mjs）、CRX3 签名与校验（crx.mjs）、版本号（version.mjs）、从仓库 Secret 载入签名密钥（release-key.mjs）、
                    Firefox 版交 Mozilla 签名并核对（sign-firefox.mjs）、像真 Key / 令牌的格式（secret-patterns.mjs，构建自检与仓库自检共用）
-companion/         换声的本机伴随服务（Python，DECISIONS §103）：install.py 装依赖和模型、run.py 启动、selftest.py 自检测速；
+companion/         换声的本机伴随服务（Python，DECISIONS §103；发布时另打成 tubemuse-<版本>-companion.zip，scripts/companion.mjs，§105）：install.py 装依赖和模型、run.py 启动、selftest.py 自检测速；
                    tubemuse_voice/ 是服务本身（server.py 只绑 127.0.0.1、protocol.py 协议、engine.py 模型、third_party/ 是抄进来的 OpenVoice 推理代码与它的 MIT 许可）；
                    .venv/ 与 models/ 是安装时生成的，不入库
 tools/amo/         Mozilla 的 web-ext（签名与校验用），单独的 package.json 与锁文件，只给 CI 和发布用

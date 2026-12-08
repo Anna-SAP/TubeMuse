@@ -9,6 +9,8 @@ import {
   VoiceChunker,
   clampVoiceDelay,
   cleanSpeakerName,
+  companionCommand,
+  companionStartHint,
   decideVoice,
   delayedFrameSize,
   duckPlan,
@@ -20,6 +22,7 @@ import {
   frameQueueCapacity,
   floatToPcmBase64,
   frameMinInterval,
+  isWindowsUserAgent,
   parseConvert,
   parseEnroll,
   parseHealth,
@@ -679,6 +682,35 @@ const converted = floatToPcmBase64(new Float32Array(KEEP).fill(0.25));
 async function drain(replies: VoicePortReply[], results: number): Promise<void> {
   for (let i = 0; i < 200 && replies.filter((r) => r.type === 'result').length < results; i++) await new Promise((r) => setTimeout(r, 1));
 }
+
+describe('换声：启动伴随服务的命令跟着这台电脑的系统写', () => {
+  it('认得出 Windows：Chrome 精简过的 UA 里也留着 "Windows NT"；macOS / Linux / ChromeOS 不是', () => {
+    expect(isWindowsUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36')).toBe(true);
+    for (const ua of [
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36',
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36',
+      'Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36',
+      '',
+      undefined,
+    ]) expect(isWindowsUserAgent(ua)).toBe(false);
+  });
+
+  it('Windows 上是 py 启动器和反斜杠（那里通常没有 python3 这个命令），别的系统是 python3', () => {
+    expect(companionCommand('run', true)).toBe('py companion\\run.py');
+    expect(companionCommand('install', true)).toBe('py companion\\install.py');
+    expect(companionCommand('selftest', false)).toBe('python3 companion/selftest.py');
+    const win = companionStartHint(true);
+    expect(win).toContain('py companion\\run.py');
+    expect(win).toContain('py companion\\install.py');
+    expect(win).toContain('cd /d');
+    expect(win).not.toContain('python3');
+    const mac = companionStartHint(false);
+    expect(mac).toContain('python3 companion/run.py');
+    expect(mac).not.toContain('py companion\\');
+    // 第一次用的人还没有 companion：说清它在 Release 页的哪个文件里
+    for (const hint of [win, mac]) expect(hint).toContain('-companion.zip');
+  });
+});
 
 describe('换声：和本机伴随服务打交道（mock fetch）', () => {
   it('伴随服务的地址是这台电脑自己（127.0.0.1）：声音不出本机', () => {

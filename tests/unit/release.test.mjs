@@ -6,6 +6,7 @@ import { createPrivateKey, createPublicKey, generateKeyPairSync, sign } from 'no
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { extensionIdOf, crxIdOf, manifestKeyOf, packCrx, readCrx } from '../../scripts/crx.mjs';
 import { extensionIdFromPublicKey } from '../../scripts/gen-key.mjs';
@@ -15,6 +16,7 @@ import { FIREFOX_ADDON_ID, FIREFOX_DATA_COLLECTION } from '../../scripts/firefox
 import { AMO_API_KEY_PAGE, AMO_DEVELOPER_HUB, approvalNotes, diagnoseSignFailure, verifySignedXpi } from '../../scripts/sign-firefox.mjs';
 import { releaseNotes } from '../../scripts/release-notes.mjs';
 import { readZipEntry, zipDirectory } from '../../scripts/zip.mjs';
+import { COMPANION_REQUIRED, companionIncluded, zipCompanion } from '../../scripts/companion.mjs';
 
 /** @param {'pkcs8' | 'pkcs1'} type */
 const rsaPem = (type = 'pkcs8') => /** @type {string} */ (generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type, format: 'pem' }));
@@ -57,6 +59,51 @@ describe('zip', () => {
     expect(String(readZipEntry(zip, 'chunks/a.js'))).toBe('console.log("中文 ✔");\n'.repeat(50));
     expect(readZipEntry(zip, 'icon.png')).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
     expect(readZipEntry(zip, 'nope.txt')).toBeUndefined();
+  });
+});
+
+describe('换声伴随服务的 zip（DECISIONS §105）', () => {
+  it('zip 里可以套一层文件夹、只打一部分；不打的文件夹整个不进去', () => {
+    const src = join(dir, 'tree');
+    mkdirSync(join(src, 'keep', 'sub'), { recursive: true });
+    mkdirSync(join(src, 'skip'), { recursive: true });
+    writeFileSync(join(src, 'keep', 'a.txt'), 'a');
+    writeFileSync(join(src, 'keep', 'sub', 'b.txt'), 'b');
+    writeFileSync(join(src, 'skip', 'c.txt'), 'c');
+    writeFileSync(join(src, 'top.txt'), 't');
+    /** @type {string[]} */
+    const asked = [];
+    const r = zipDirectory(src, join(dir, 'tree.zip'), { prefix: 'pkg/', include: (rel) => (asked.push(rel), rel !== 'skip/') });
+    expect(r.names).toEqual(['pkg/keep/a.txt', 'pkg/keep/sub/b.txt', 'pkg/top.txt']);
+    expect(asked).not.toContain('skip/c.txt');
+    expect(String(readZipEntry(readFileSync(join(dir, 'tree.zip')), 'pkg/keep/sub/b.txt'))).toBe('b');
+    for (const bad of ['pkg', '../x/', 'a/../', '/abs/', 'a\\b/']) expect(() => zipDirectory(src, join(dir, 'bad.zip'), { prefix: bad })).toThrow(/文件夹名/);
+  });
+
+  it('只打运行要用的：三个脚本、依赖清单、tubemuse_voice（含第三方许可证）；测试、虚拟环境、模型、缓存都不打', () => {
+    for (const keep of ['install.py', 'run.py', 'selftest.py', 'requirements.txt', 'tubemuse_voice/', 'tubemuse_voice/server.py', 'tubemuse_voice/third_party/', 'tubemuse_voice/third_party/LICENSE.openvoice']) expect(companionIncluded(keep), keep).toBe(true);
+    for (const drop of ['tests/', 'tests/test_server.py', '.venv/', 'models/', 'models/converter/checkpoint.pth', 'tubemuse_voice/__pycache__/', 'tubemuse_voice/engine.cpython-313.pyc', 'tubemuse_voice/.DS_Store', '.gitignore', 'notes.txt']) expect(companionIncluded(drop), drop).toBe(false);
+  });
+
+  it('用仓库里的 companion/ 打出来：解压就是一个 companion 文件夹，必需的文件都在，本机的 .venv / models 不会混进去', () => {
+    const root = fileURLToPath(new URL('../../', import.meta.url));
+    const out = join(dir, 'companion.zip');
+    const r = zipCompanion(join(root, 'companion'), out);
+    expect(r.names.every((n) => n.startsWith('companion/'))).toBe(true);
+    expect(r.names.some((n) => /\/(tests|\.venv|models|__pycache__)\//.test(n) || n.endsWith('.pyc'))).toBe(false);
+    const zip = readFileSync(out);
+    for (const f of COMPANION_REQUIRED) expect(readZipEntry(zip, `companion/${f}`), f).toBeDefined();
+    expect(String(readZipEntry(zip, 'companion/install.py'))).toBe(readFileSync(join(root, 'companion', 'install.py'), 'utf8'));
+  });
+
+  it('发布页写明它是什么、别解压进扩展的文件夹，Windows 和 macOS / Linux 的命令分开写', () => {
+    const notes = releaseNotes({ version: '0.1.0.89', sha: '', repo: 'https://github.com/o/r', zipName: 'z.zip', crxName: 'c.crx', xpiName: 'f.xpi', companionName: 'tubemuse-0.1.0.89-companion.zip', extensionId: 'a'.repeat(32), clientId: '', firefoxSigning: false });
+    expect(notes).toContain('`tubemuse-0.1.0.89-companion.zip`');
+    expect(notes).toContain('不要放进上面扩展的那个文件夹');
+    expect(notes).toContain('`py companion\\install.py`');
+    expect(notes).toContain('`python3 companion/install.py`');
+    expect(notes).toContain('`py companion\\run.py`');
+    expect(notes).toContain('https://github.com/o/r#voice-swap');
   });
 });
 
@@ -207,12 +254,12 @@ describe('发布工作流（.github/workflows/release.yml）', () => {
     expect(release).toContain('npm run package -- --build="$(git rev-list --count "$RELEASE_SHA")"');
   });
 
-  it('签名密钥只交给载入它的那一步；发布前让真的 Chromium 装一遍 .crx；三个文件都上传', () => {
+  it('签名密钥只交给载入它的那一步；发布前让真的 Chromium 装一遍 .crx；四个文件都上传（含换声伴随服务的 companion.zip）', () => {
     expect(release.match(/secrets\.CRX_PRIVATE_KEY/g)?.length).toBe(1);
     expect(release).toMatch(/CRX_PRIVATE_KEY: \$\{\{ secrets\.CRX_PRIVATE_KEY \}\}\n\s+run: node scripts\/release-key\.mjs/);
     expect(release.indexOf('node tests/e2e/smoke-crx.mjs')).toBeGreaterThan(0);
     expect(release.indexOf('node tests/e2e/smoke-crx.mjs')).toBeLessThan(release.indexOf('gh release create'));
-    for (const f of ['chrome.zip', 'chrome.crx', 'firefox.xpi']) expect(release).toContain(`release/tubemuse-$VERSION-${f}`);
+    for (const f of ['chrome.zip', 'chrome.crx', 'firefox.xpi', 'companion.zip']) expect(release).toContain(`release/tubemuse-$VERSION-${f}`);
   });
 
   it('只有发布的那个 job 能写仓库；工作流默认只读', () => {
@@ -343,7 +390,7 @@ describe('Firefox 版的 Mozilla 签名（DECISIONS §71）', () => {
   });
 
   it('发布页的安装说明跟着签不签名走：暂停时不提 -signed.xpi，写明怎么临时载入、怎么在 Developer Edition / Nightly 里一直装着', () => {
-    const base = { version: '0.1.0.86', sha: 'abcdef1234567', repo: 'https://github.com/o/r', zipName: 'tubemuse-0.1.0.86-chrome.zip', crxName: 'tubemuse-0.1.0.86-chrome.crx', xpiName: 'tubemuse-0.1.0.86-firefox.xpi', extensionId: 'a'.repeat(32), clientId: '' };
+    const base = { version: '0.1.0.86', sha: 'abcdef1234567', repo: 'https://github.com/o/r', zipName: 'tubemuse-0.1.0.86-chrome.zip', crxName: 'tubemuse-0.1.0.86-chrome.crx', xpiName: 'tubemuse-0.1.0.86-firefox.xpi', companionName: 'tubemuse-0.1.0.86-companion.zip', extensionId: 'a'.repeat(32), clientId: '' };
     const paused = releaseNotes({ ...base, firefoxSigning: false });
     expect(paused).not.toContain('-signed.xpi');
     expect(paused).toContain('这一版没有交 Mozilla 签名');

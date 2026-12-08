@@ -7,11 +7,15 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import os
+import ssl
 import sys
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 _HF = "https://huggingface.co/myshell-ai/OpenVoiceV2/resolve/main"
 _SHERPA = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models"
@@ -68,8 +72,52 @@ def problems(root: Path) -> list[str]:
     return out
 
 
+class DownloadError(RuntimeError):
+    """下载模型时出的、人能看懂的错（连不上哪个网站、怎么办）。"""
+
+
+def proxy_in_use(url: str) -> str | None:
+    """下载这个地址时 urllib 会经哪个代理（环境变量里的，Windows 上还有系统设置里的）：只回"主机:端口"，不回账号密码。"""
+    proxy = urllib.request.getproxies().get(urlsplit(url).scheme)
+    if not proxy:
+        return None
+    parts = urlsplit(proxy if "://" in proxy else f"http://{proxy}")
+    if not parts.hostname:
+        return None
+    return f"{parts.hostname}:{parts.port}" if parts.port else parts.hostname
+
+
+def network_hint(path: str, url: str, err: BaseException, *, windows: bool, proxy: str | None) -> str:
+    """连不上下载地址时说清楚：哪个文件、哪个网站、为什么多半连不上、怎么让这个窗口走代理。
+
+    2026-12-08 在 Windows 上手测：pip 从 PyPI、PyTorch 下载站装依赖都顺利，下到 Hugging Face 的第一个模型就 WinError 10060（连接超时）——
+    浏览器走着代理能上 YouTube，命令提示符里的 Python 没走。原来只丢出一句 urlopen error，看不出是哪个网站、该怎么办。
+    """
+    host = urlsplit(url).hostname or url
+    reason = getattr(err, "reason", None) or err
+    said = f"{type(reason).__name__}: {reason}"
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        return (
+            f"下载 {path} 失败：和 {host} 之间的 HTTPS 证书校验没过（{said}）。\n"
+            "多半是公司网络或代理软件在中间换了证书（\"HTTPS 解密\"之类）：换一个网络，或者在代理软件里关掉它，再重新运行。已经下好的文件不会重下。"
+        )
+    lines = [f"下载 {path} 失败：连不上 {host}（或它转去的下载服务器）。原话：{said}"]
+    if proxy:
+        lines.append(f"现在是经代理 {proxy} 去连的，也没连上：看看代理软件开着没有、端口对不对，再重新运行。")
+    else:
+        assign = "set HTTPS_PROXY=http://127.0.0.1:端口" if windows else "export HTTPS_PROXY=http://127.0.0.1:端口"
+        lines += [
+            "这台电脑直连不了这个网站（在中国大陆常常如此）。浏览器能打开它的话，多半是浏览器走了代理——让这个窗口也走代理，再重新运行：",
+            f"    {assign}",
+            "  端口在代理软件的设置里（\"HTTP 端口\"或\"混合端口\"），把\"端口\"两个字换成那个数字；只对这一个窗口有效。",
+            "  代理软件有 TUN / 虚拟网卡模式的，打开它也行，就不用设这一行了。",
+        ]
+    lines.append("已经下好的文件不会重下。")
+    return "\n".join(lines)
+
+
 def download_all(root: Path) -> None:
-    """下载缺的文件并核对校验和。已经在、校验和也对的不重下。"""
+    """下载缺的文件并核对校验和。已经在、校验和也对的不重下。连不上时抛 DownloadError（说清是哪个网站、怎么办）。"""
     for f in FILES:
         p = root / f.path
         if p.is_file() and sha256_of(p) == f.sha256:
@@ -78,12 +126,23 @@ def download_all(root: Path) -> None:
         tmp = p.with_suffix(p.suffix + ".part")
         print(f"下载 {f.path}（{f.size / 1e6:.1f} MB）…", file=sys.stderr, flush=True)
         req = urllib.request.Request(f.url, headers={"User-Agent": "tubemuse-voice-install"})
-        with urllib.request.urlopen(req, timeout=60) as r, tmp.open("wb") as w:  # noqa: S310 — 地址写死在上面的清单里
-            while True:
-                block = r.read(1 << 20)
-                if not block:
-                    break
-                w.write(block)
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r, tmp.open("wb") as w:  # noqa: S310 — 地址写死在上面的清单里
+                while True:
+                    block = r.read(1 << 20)
+                    if not block:
+                        break
+                    w.write(block)
+        except urllib.error.HTTPError as e:
+            tmp.unlink(missing_ok=True)
+            host = urlsplit(f.url).hostname
+            raise DownloadError(
+                f"下载 {f.path} 失败：{host} 回了 HTTP {e.code}（网络是通的）。过一会儿重新运行；一直这样就是下载地址失效了（清单在 companion/tubemuse_voice/models.py）。"
+            ) from None
+        except (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLError, http.client.HTTPException) as e:
+            # 写盘出的错（磁盘满了之类）不在这里：照原样报
+            tmp.unlink(missing_ok=True)
+            raise DownloadError(network_hint(f.path, f.url, e, windows=sys.platform == "win32", proxy=proxy_in_use(f.url))) from None
         got = sha256_of(tmp)
         if got != f.sha256:
             tmp.unlink(missing_ok=True)

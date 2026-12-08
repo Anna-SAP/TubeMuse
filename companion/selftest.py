@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """装好之后的自检：模型载得起来吗、这台电脑换声够不够快、延后该设几秒。
 
-    python3 companion/selftest.py
+    python3 companion/selftest.py      （Windows：py companion\\selftest.py）
 
 不联网、不需要浏览器、不需要伴随服务开着（它自己载入模型）。用的是一段合成的测试声音，不读你的任何文件。
 """
@@ -17,6 +17,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PY = HERE / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+sys.path.insert(0, str(HERE))
+
+from tubemuse_voice import command  # noqa: E402 — 只用标准库
 
 #: 扩展那边的切块方式（src/config/defaults.ts 的 VOICE_SWAP）：一块 86 帧 ≈ 1 秒，前后各带 43 帧前后文
 CHUNK_HOPS = 86
@@ -41,11 +44,10 @@ def test_signal(np, seconds: float, rate: int):
 def main() -> int:
     if Path(sys.prefix).resolve() != (HERE / ".venv").resolve() and "--here" not in sys.argv:
         if not PY.exists():
-            print("还没安装：先运行 python3 companion/install.py", file=sys.stderr)
+            print(f"还没安装：先运行 {command('install')}", file=sys.stderr)
             return 1
         return subprocess.call([str(PY), str(Path(__file__).resolve()), "--here", *sys.argv[1:]], env={**os.environ, "PYTHONPATH": str(HERE)}, cwd=str(HERE))
 
-    sys.path.insert(0, str(HERE))
     import numpy as np
 
     from tubemuse_voice import HOP, SAMPLE_RATE

@@ -744,7 +744,29 @@ export function speakerFits(speaker: { embedding: readonly number[]; tone: reado
   return !dims || (speaker.embedding.length === dims.embedding && speaker.tone.length === dims.tone);
 }
 
-export const COMPANION_START_HINT = '在终端里运行 python3 companion/run.py（第一次先运行 python3 companion/install.py），保持那个窗口开着。';
+/**
+ * 这台电脑是不是 Windows：只用来把启动伴随服务的命令写对——Windows 上通常没有 python3 这个命令（python.org 装的是 py 启动器），
+ * 路径也写反斜杠（2026-12-08 在 Windows 上手测时照着 python3 敲，报"不是内部或外部命令"）。按浏览器的 UA 判断：精简过的 UA 里也留着 "Windows NT"。
+ */
+export function isWindowsUserAgent(ua: string | undefined): boolean {
+  return /\bWindows\b/.test(ua ?? '');
+}
+
+/** 这个浏览器所在的电脑是不是 Windows（扩展页、后台、页面脚本里都能用；单元测试里是 Node，按不是） */
+export const ON_WINDOWS = isWindowsUserAgent(globalThis.navigator?.userAgent);
+
+export type CompanionScript = 'install' | 'run' | 'selftest';
+
+/** 运行伴随服务的某个脚本的命令：在有 companion 文件夹的那一层运行（和 companion/tubemuse_voice/__init__.py 的 command() 写法一致） */
+export function companionCommand(script: CompanionScript, windows: boolean = ON_WINDOWS): string {
+  return windows ? `py companion\\${script}.py` : `python3 companion/${script}.py`;
+}
+
+/** 伴随服务没启动时怎么启动它；第一次用的人还不知道 companion 从哪里来（扩展的安装包里没有它，Release 页另有一个 zip） */
+export function companionStartHint(windows: boolean = ON_WINDOWS): string {
+  const where = windows ? '在命令提示符里 cd /d 到 companion 的上一层文件夹' : '在终端里 cd 到 companion 的上一层文件夹';
+  return `${where}，运行 ${companionCommand('run', windows)}（第一次先运行 ${companionCommand('install', windows)}），保持那个窗口开着。还没有 companion：到 GitHub 的 Release 页下载和扩展同一版本的 tubemuse-<版本>-companion.zip，解压出来就是。`;
+}
 
 export function parseHealth(raw: unknown): CompanionHealth {
   const r = raw as Record<string, unknown> | null;
@@ -773,7 +795,7 @@ export function parseHealth(raw: unknown): CompanionHealth {
       if (o && typeof o.id === 'string' && ID_RE.test(o.id)) voices.push({ id: o.id, label: typeof o.label === 'string' && o.label.trim() ? o.label.trim().slice(0, 40) : o.id });
     }
   }
-  if (!voices.length) return { state: 'error', message: '伴随服务没有报出任何替换音：重新运行 python3 companion/install.py。', ...(version ? { version } : {}), voices: [] };
+  if (!voices.length) return { state: 'error', message: `伴随服务没有报出任何替换音：重新运行 ${companionCommand('install')}。`, ...(version ? { version } : {}), voices: [] };
   const device = typeof r.device === 'string' ? r.device.slice(0, 20) : undefined;
   const dim = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 8 && v <= 1024 ? v : undefined);
   const embedding = dim(r.embeddingDim);

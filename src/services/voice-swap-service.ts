@@ -4,10 +4,10 @@
 
 import { VOICE_SWAP } from '../config/defaults';
 import {
-  COMPANION_START_HINT,
   VOICE_CHUNK,
   cleanSpeakerName,
   companionErrorMessage,
+  companionStartHint,
   decideVoice,
   findPauses,
   parseConvert,
@@ -89,7 +89,7 @@ function failure(status: number, json: unknown, what: string): AppError {
   return new AppError('voice_swap', `${what}：${said ?? `伴随服务回了 ${status}`}`);
 }
 
-const down = () => new AppError('voice_swap', DOWN_MESSAGE, COMPANION_START_HINT);
+const down = () => new AppError('voice_swap', DOWN_MESSAGE, companionStartHint());
 
 /** 从一段样本（22050 Hz 单声道 16 位 PCM 的 base64）算出声纹和源音色。样本不存。 */
 export async function voiceEnroll(ctx: AppContext, pcm: string): Promise<EnrollResult> {

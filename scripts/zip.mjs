@@ -2,7 +2,7 @@
 // 把一个目录打成 zip（Firefox 的 .xpi 就是 zip，manifest.json 在最上层；Chrome 的 .zip 与 .crx 里也是它，DECISIONS §70），以及从中取出一个文件。不引入依赖：Node 自带的 zlib 做 deflate，CRC-32 自己算。
 // 输出可重复：文件按路径排序，时间戳固定为 2026-01-01 00:00，同样的内容得到一模一样的字节。
 import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { join } from 'node:path';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 
 const CRC_TABLE = (() => {
@@ -22,11 +22,17 @@ export function crc32(buf) {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-/** @param {string} dir @returns {string[]} */
-function walk(dir) {
+/**
+ * dir 下所有文件相对 dir 的路径（/ 分隔）。include 对每个文件问一次，对每个文件夹也问一次（路径以 / 结尾）：回 false 的文件夹整个不进去
+ * （例如本机装好的 companion/.venv，几千个文件，不该去走）。
+ * @param {string} dir @param {(rel: string) => boolean} include @param {string} [base] @returns {string[]}
+ */
+function walk(dir, include, base = '') {
   return readdirSync(dir).flatMap((f) => {
+    const rel = base + f;
     const p = join(dir, f);
-    return statSync(p).isDirectory() ? walk(p) : [p];
+    if (statSync(p).isDirectory()) return include(`${rel}/`) ? walk(p, include, `${rel}/`) : [];
+    return include(rel) ? [rel] : [];
   });
 }
 
@@ -35,13 +41,18 @@ const DOS_TIME = 0;
 const DOS_DATE = ((2026 - 1980) << 9) | (1 << 5) | 1;
 
 /**
- * @param {string} dir 要打包的目录（它的内容放在 zip 的最上层）
+ * @param {string} dir 要打包的目录（它的内容放在 zip 的最上层，或 prefix 指定的文件夹里）
  * @param {string} out 输出文件
- * @returns {{ files: number; bytes: number }}
+ * @param {{ prefix?: string; include?: (name: string) => boolean }} [opts]
+ *   prefix：zip 里套一层文件夹（例如 'companion/'，解压出来就是这个文件夹）；
+ *   include：只打哪些（参数是相对 dir 的路径，用 / 分隔；文件夹也问一次，以 / 结尾，回 false 就整个跳过）
+ * @returns {{ files: number; bytes: number; names: string[] }}
  */
-export function zipDirectory(dir, out) {
-  const files = walk(dir)
-    .map((p) => ({ path: p, name: relative(dir, p).split(sep).join('/') }))
+export function zipDirectory(dir, out, opts = {}) {
+  const { prefix = '', include = () => true } = opts;
+  if (prefix && !(prefix.endsWith('/') && prefix.slice(0, -1).split('/').every((seg) => /^\w[\w.-]*$/.test(seg)))) throw new Error(`zip 里的文件夹名 ${prefix} 不对：要以 / 结尾，每一段以字母或数字开头（不能是 ..）`);
+  const files = walk(dir, include)
+    .map((rel) => ({ path: join(dir, ...rel.split('/')), name: prefix + rel }))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   /** @type {Buffer[]} */
   const chunks = [];
@@ -94,7 +105,7 @@ export function zipDirectory(dir, out) {
   end.writeUInt32LE(offset, 16);
   const all = Buffer.concat([...chunks, ...central, end]);
   writeFileSync(out, all);
-  return { files: files.length, bytes: all.length };
+  return { files: files.length, bytes: all.length, names: files.map((f) => f.name) };
 }
 
 /**

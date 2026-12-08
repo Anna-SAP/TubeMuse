@@ -19,7 +19,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from . import HOP, SAMPLE_RATE
+from . import HOP, SAMPLE_RATE, command
 from . import models as model_files
 from .protocol import BadRequest, ConvertRequest, ScoreRequest
 
@@ -99,7 +99,7 @@ class OpenVoiceEngine:
         root = models_dir or model_files.default_dir()
         bad = model_files.problems(root)
         if bad:
-            raise RuntimeError("模型文件不全：" + "；".join(bad) + "。先运行 python3 companion/install.py")
+            raise RuntimeError("模型文件不全：" + "；".join(bad) + f"。先运行 {command('install')}")
 
         if device == "auto":
             device = "cuda" if torch.cuda.is_available() else "cpu"
