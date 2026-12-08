@@ -117,8 +117,9 @@ try {
         { js: 'content-dub-subs.js', matches: 'https://www.youtube.com/*', world: 'ISOLATED' },
         { js: 'content-suno.js', matches: 'https://suno.com/*', world: 'ISOLATED' },
       ]),
-    '内容脚本与 Chrome 版完全相同：注入的站点、两个页面内助手在页面环境（MAIN）',
+    '内容脚本与 Chrome 版相同（只少换声那一个，DECISIONS §103）：注入的站点、两个页面内助手在页面环境（MAIN）',
   );
+  check(!JSON.stringify(manifest).includes('voice-swap') && !JSON.stringify(manifest).includes('127.0.0.1'), '换声只在 Chrome 版：Firefox 版不带换声脚本，网络出口里也没有本机伴随服务的地址（DECISIONS §103）');
   check(JSON.stringify([...manifest.permissions].sort()) === JSON.stringify(['activeTab', 'alarms', 'contextMenus', 'identity', 'scripting', 'storage', 'unlimitedStorage']), `权限最小化：${manifest.permissions.join(', ')}`);
   check(!manifest.web_accessible_resources, '没有向网页暴露任何扩展文件');
   // Mozilla 签名必填的数据收集声明（DECISIONS §71）：Firefox 认得、原样保留在装好的扩展里
@@ -129,7 +130,7 @@ try {
   const csp = String(manifest.content_security_policy?.extension_pages ?? '');
   const connect = /connect-src ([^;]+)/.exec(csp)?.[1]?.trim().split(/\s+/) ?? [];
   const expected = ['https://www.googleapis.com', 'https://oauth2.googleapis.com', 'https://api.anthropic.com', 'https://api.openai.com', 'https://api.x.com', 'https://www.douban.com', 'https://media.xyzcdn.net', 'https://api.bilibili.com', 'https://www.xiaoyuzhoufm.com'];
-  check(JSON.stringify([...connect].sort()) === JSON.stringify([...expected].sort()), `CSP 生效，网络出口白名单与 Chrome 版相同：${connect.join(' ')}`);
+  check(JSON.stringify([...connect].sort()) === JSON.stringify([...expected].sort()), `CSP 生效，网络出口白名单与 Chrome 版相同（只少换声的本机伴随服务）：${connect.join(' ')}`);
   check(JSON.stringify([...manifest.host_permissions].sort()) === JSON.stringify(expected.map((o) => `${o}/*`).sort()), 'host_permissions 与 connect-src 一致');
   const img = /img-src ([^;]+)/.exec(csp)?.[1]?.trim().split(/\s+/) ?? [];
   check(img.includes('https://cdn2.suno.ai') && !connect.some((o) => /suno\.(?:com|ai)$/.test(o)), 'Suno 的封面 CDN 只出现在 img-src（只作图片加载，DECISIONS §98）');

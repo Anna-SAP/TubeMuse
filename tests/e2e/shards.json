@@ -1,6 +1,6 @@
 {
   "core": ["core", "emails", "muse", "today", "settings"],
   "subtitles": ["subtitles", "story", "bili", "suno", "favorites"],
-  "clips": ["clips"],
+  "clips": ["voice-swap", "clips"],
   "xyz": ["xyz", "dub", "dub-full"]
 }

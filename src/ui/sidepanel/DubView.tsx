@@ -654,6 +654,8 @@ function AlignControl({
   const seg = state.segment ?? { index: -1, fromVideo: 0, offset: rec.delaySec, count: rec.anchors?.length ?? 0 };
   const [draft, setDraft] = useState<{ index: number; offset: number }>();
   const [draftPos, setDraftPos] = useState<number>();
+  // 偏移输入框里正在打的字：视频放着时这一栏每秒重画好几次，不记着的话，字还没打完（还没失焦 / 回车）就被改回原来的数
+  const [typed, setTyped] = useState<string>();
   const [problem, setProblem] = useState<Problem>();
   // 存好的值（经配音脚本报回来）追上了草稿，或者已经换到别的段：草稿作废
   useEffect(() => {
@@ -874,9 +876,14 @@ function AlignControl({
               step={DUB.delayStepSec}
               min={-DUB.maxDelaySec}
               max={DUB.maxDelaySec}
-              value={Number(offset.toFixed(1))}
+              value={typed ?? Number(offset.toFixed(1))}
               aria-label="这一段的偏移（秒）"
-              onChange={(e) => commit(Number(e.currentTarget.value))}
+              onInput={(e) => setTyped(e.currentTarget.value)}
+              onChange={(e) => {
+                setTyped(undefined);
+                commit(Number(e.currentTarget.value));
+              }}
+              onBlur={() => setTyped(undefined)}
             />
             {[...steps].reverse().map(([by, label]) => (
               <button class="btn small" onClick={() => nudge(-by)}>

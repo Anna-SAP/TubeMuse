@@ -23,6 +23,7 @@ export type ErrorKind =
   | 'subtitles_budget' // 达到每日字幕预算
   | 'xyz' // 小宇宙：读音频、认格式
   | 'xyz_scan' // 小宇宙：可变码率 mp3 还在扫描，等一会儿再读
+  | 'voice_swap' // 换声：本机伴随服务连不上、没就绪、处理失败
   | 'network'
   | 'input'
   | 'internal';

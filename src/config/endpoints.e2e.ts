@@ -15,6 +15,8 @@ export const ENDPOINTS: Endpoints = {
   /** e2e：仿小宇宙的节目页在本机 mock 的 /xyz/podcast/<ID> */
   xyzWeb: `${MOCK}/xyz`,
   biliApi: `${MOCK}/biliapi`,
+  /** e2e：仿伴随服务在本机 mock 的 /voice 下（协议相同，"换声"是把声音换成一个单音） */
+  voiceCompanion: `${MOCK}/voice`,
 };
 
 export type { Endpoints };

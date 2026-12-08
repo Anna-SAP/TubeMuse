@@ -572,6 +572,9 @@ export async function core(t) {
   const weekly = panel.locator('.summary-list').nth(1).locator('.summary-card').first();
   await weekly.waitFor({ timeout: 30000 });
   await weekly.getByRole('button').first().click();
+  // 等这次手动生成的内容出来再读：周日 23 点之后装上扩展时，例行任务在开头的"设置"关掉自动生成之前就已经生成过一份空的周报，
+  // 卡片早就在了，不等的话读到的可能还是那一份（DECISIONS §104；按代码推断，没有实跑到）
+  await weekly.filter({ hasText: '标题党' }).waitFor({ timeout: 30000 }).catch(() => undefined);
   const wText = (await weekly.textContent()) ?? '';
   check(wText.includes('标题党') && wText.includes('本周已自动调整了什么') && wText.includes('频道偏好'), '周报含低分共性与"本周已自动调整了什么"');
   await panel.screenshot({ path: join(shots, '10-weekly.png'), fullPage: true });
