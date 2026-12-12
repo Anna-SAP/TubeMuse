@@ -15,7 +15,7 @@ import { CLIP_MSG, type ClipTabState } from './core/clips';
 import { recordSavedClip } from './services/clip-service';
 import { MULTICC_MSG } from './core/multi-captions';
 import { multiCcVideoLanguage } from './services/multi-captions-service';
-import { BILI_PAGES, DOUYIN_PAGES, IG_PAGES, KUBB_PAGES, QQ_PAGES, XHS_PAGES, XYZ_PAGES, X_PAGES, YOUKU_PAGES } from './config/endpoints';
+import { BILI_PAGES, DOUYIN_PAGES, IG_PAGES, IQIYI_PAGES, KUBB_PAGES, QQ_PAGES, XHS_PAGES, XYZ_PAGES, X_PAGES, YOUKU_PAGES } from './config/endpoints';
 import { XYZ_MSG, XYZ_PORT, isXyzMediaUrl } from './core/xyz';
 import { ingestXyzListen, readAudioWindow, xyzSession, type XyzWindowReply } from './services/xyz-service';
 import { toAppError } from './services/errors';
@@ -154,13 +154,18 @@ function fromQqPage(sender: chrome.runtime.MessageSender): boolean {
   return sender.id === chrome.runtime.id && !!sender.tab && !!sender.url && QQ_PAGES.some((p) => sender.url!.startsWith(p));
 }
 
+/** 注入爱奇艺网页版的录制脚本（只认 manifest 里注入它的那些网址） */
+function fromIqiyiPage(sender: chrome.runtime.MessageSender): boolean {
+  return sender.id === chrome.runtime.id && !!sender.tab && !!sender.url && IQIYI_PAGES.some((p) => sender.url!.startsWith(p));
+}
+
 /** 注入小宇宙网页版的脚本（只认 manifest 里注入它的那些网址） */
 function fromXyzPage(sender: chrome.runtime.MessageSender): boolean {
   return sender.id === chrome.runtime.id && !!sender.tab && !!sender.url && XYZ_PAGES.some((p) => sender.url!.startsWith(p));
 }
 
 /** 本扩展自己的页面（设置页、侧边栏），不是注入网页的脚本 */
-/** 注入了换声脚本的页面：片段录制支持的那些站（YouTube 与各视频站） */
+/** 注入了换声脚本的页面：片段录制支持的那些站（YouTube 与各视频站；爱奇艺除外，换声脚本没有注入它，见 DECISIONS §107） */
 function fromVoiceSwapPage(sender: chrome.runtime.MessageSender): boolean {
   return fromTrackedSite(sender) || fromXhsPage(sender) || fromXPage(sender) || fromKubbPage(sender) || fromIgPage(sender) || fromDouyinPage(sender) || fromBiliPage(sender) || fromYoukuPage(sender) || fromQqPage(sender);
 }
@@ -203,9 +208,9 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: Au
     return true;
   }
   // 片段录制：录制脚本存好了一个片段，记一笔（只有元数据；视频文件由浏览器存进下载文件夹，不经过这里）。
-  // 是哪个站的片段按发消息的页面定（YouTube 播放页、小红书网页版、X 网页版、酷播、Instagram 网页版、抖音网页版、B 站网页版、优酷网页版或腾讯视频网页版），不信记录里自己写的
+  // 是哪个站的片段按发消息的页面定（YouTube 播放页、小红书网页版、X 网页版、酷播、Instagram 网页版、抖音网页版、B 站网页版、优酷网页版、腾讯视频网页版或爱奇艺网页版），不信记录里自己写的
   if (m?.type === CLIP_MSG.saved) {
-    const site = fromXhsPage(sender) ? 'xhs' : fromXPage(sender) ? 'x' : fromKubbPage(sender) ? 'kubb' : fromIgPage(sender) ? 'ig' : fromDouyinPage(sender) ? 'douyin' : fromBiliPage(sender) ? 'bilibili' : fromYoukuPage(sender) ? 'youku' : fromQqPage(sender) ? 'qq' : fromTrackedSite(sender) ? 'youtube' : undefined;
+    const site = fromXhsPage(sender) ? 'xhs' : fromXPage(sender) ? 'x' : fromKubbPage(sender) ? 'kubb' : fromIgPage(sender) ? 'ig' : fromDouyinPage(sender) ? 'douyin' : fromBiliPage(sender) ? 'bilibili' : fromYoukuPage(sender) ? 'youku' : fromQqPage(sender) ? 'qq' : fromIqiyiPage(sender) ? 'iqiyi' : fromTrackedSite(sender) ? 'youtube' : undefined;
     if (!site) return false;
     void recordSavedClip(ctx, (m as { record?: unknown }).record, site).catch(() => undefined);
     return false;
@@ -260,7 +265,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: Au
   }
   // 片段录制状态：在工具栏图标上标出正在录（用快捷键录制时不打开侧边栏也看得见）
   if (m?.type === CLIP_MSG.state) {
-    if (!(fromTrackedSite(sender) || fromXhsPage(sender) || fromXPage(sender) || fromKubbPage(sender) || fromIgPage(sender) || fromDouyinPage(sender) || fromBiliPage(sender) || fromYoukuPage(sender) || fromQqPage(sender)) || sender.tab?.id === undefined) return false;
+    if (!(fromTrackedSite(sender) || fromXhsPage(sender) || fromXPage(sender) || fromKubbPage(sender) || fromIgPage(sender) || fromDouyinPage(sender) || fromBiliPage(sender) || fromYoukuPage(sender) || fromQqPage(sender) || fromIqiyiPage(sender)) || sender.tab?.id === undefined) return false;
     showClipBadge(sender.tab.id, (m as { state?: ClipTabState }).state);
     return false;
   }

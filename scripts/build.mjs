@@ -56,7 +56,7 @@ if (!e2e && existsSync(configPath)) {
 // ── 读取网络出口（把 endpoints.ts 临时编译成 JS 再导入）──
 const endpointsFile = join(root, 'src', 'config', e2e ? 'endpoints.e2e.ts' : 'endpoints.ts');
 const compiled = await esbuild.build({ entryPoints: [endpointsFile], bundle: true, write: false, format: 'esm', platform: 'neutral' });
-const { ENDPOINTS, TRACKED_SITES, DOUBAN_IMAGE_ORIGINS, XYZ_IMAGE_ORIGINS, SUNO_IMAGE_ORIGINS, XHS_PAGES, EMAIL_PAGES, X_PAGES, KUBB_PAGES, IG_PAGES, DOUYIN_PAGES, BILI_PAGES, YOUKU_PAGES, QQ_PAGES, XYZ_PAGES, SUNO_PAGES } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`);
+const { ENDPOINTS, TRACKED_SITES, DOUBAN_IMAGE_ORIGINS, XYZ_IMAGE_ORIGINS, SUNO_IMAGE_ORIGINS, XHS_PAGES, EMAIL_PAGES, X_PAGES, KUBB_PAGES, IG_PAGES, DOUYIN_PAGES, BILI_PAGES, YOUKU_PAGES, QQ_PAGES, IQIYI_PAGES, XYZ_PAGES, SUNO_PAGES } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`);
 /** @type {string[]} */
 // 换声的本机伴随服务（127.0.0.1，DECISIONS §103）只在 Chrome 版里：Firefox 版不带这个出口，也不注入换声脚本
 const origins = [...new Set(Object.entries(ENDPOINTS).filter(([name]) => !(firefox && name === 'voiceCompanion')).map(([, u]) => new URL(String(u)).origin))];
@@ -223,6 +223,8 @@ const manifest = {
   // B 站同理（换集、换分 P、连播、从列表里点下一个都不重新加载），匹配整个 www.bilibili.com，脚本自己只认页面的主播放器（DECISIONS §64）
   // 优酷同理（换集、放完自动播下一集都不重新加载），匹配整个 v.youku.com，脚本自己只认播放页 /v_show/id_<视频ID>.html（DECISIONS §89）
   // 腾讯视频同理（换集、放完自动播下一集都不重新加载），匹配整个 v.qq.com，脚本自己只认播放页 /x/cover/<专辑ID>/<视频ID>.html 和 /x/page/<视频ID>.html（DECISIONS §95）
+  // 爱奇艺同理（换集、放完自动播下一集都不重新加载），匹配整个 www.iqiyi.com，脚本自己只认播放页 /v_<视频ID>.html（DECISIONS §107）；
+  // 换声脚本（下面另一条）不注入爱奇艺：那是另一个功能，这次没有要求，也没有在爱奇艺上验证过
   // 多语字幕：页面内助手（world: MAIN）只读字幕轨列表、开关播放器自己的字幕；另一个脚本复用播放器的字幕请求取你选的语言，叠加显示
   // 小红书（DECISIONS §40）：页面内助手（world: MAIN）只读页面数据里的发布时间；另一个脚本在笔记卡片上显示时间、放收藏按钮。都不发网络请求
   // B 站（DECISIONS §92）：视频页"接下来播放"列表每条视频的播放量那一行后面写上发布时间（由后台向 B 站公开接口查，脚本自己不发请求），
@@ -238,7 +240,7 @@ const manifest = {
   content_scripts: [
     { matches: [...TRACKED_SITES].map((o) => match(`${o}/*`)), js: ['content-tracker.js'], run_at: 'document_idle' },
     { matches: [...TRACKED_SITES].map((o) => match(`${o}/*`)), js: ['content-subtitles.js'], run_at: 'document_idle' },
-    { matches: [...new Set([...[...TRACKED_SITES].map((o) => match(`${o}/*`)), ...[...XHS_PAGES, ...X_PAGES, ...KUBB_PAGES, ...IG_PAGES, ...DOUYIN_PAGES, ...BILI_PAGES, ...YOUKU_PAGES, ...QQ_PAGES].map((/** @type {string} */ p) => match(`${p}*`))])], js: ['content-clipper.js'], run_at: 'document_idle' },
+    { matches: [...new Set([...[...TRACKED_SITES].map((o) => match(`${o}/*`)), ...[...XHS_PAGES, ...X_PAGES, ...KUBB_PAGES, ...IG_PAGES, ...DOUYIN_PAGES, ...BILI_PAGES, ...YOUKU_PAGES, ...QQ_PAGES, ...IQIYI_PAGES].map((/** @type {string} */ p) => match(`${p}*`))])], js: ['content-clipper.js'], run_at: 'document_idle' },
     { matches: [...TRACKED_SITES].map((o) => match(`${o}/*`)), js: ['content-multicc-bridge.js'], run_at: 'document_idle', world: 'MAIN' },
     { matches: [...TRACKED_SITES].map((o) => match(`${o}/*`)), js: ['content-multicc.js'], run_at: 'document_idle' },
     { matches: XHS_PAGES.map((/** @type {string} */ p) => match(`${p}*`)), js: ['content-xhs-bridge.js'], run_at: 'document_idle', world: 'MAIN' },

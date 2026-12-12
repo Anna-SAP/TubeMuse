@@ -1,5 +1,5 @@
 // @ts-check
-// 片段录制与 Capture：YouTube，然后是小红书（含发布时间、收藏）、X、Instagram、抖音、酷播、B 站、YouTube Shorts。
+// 片段录制与 Capture：YouTube，然后是小红书（含发布时间、收藏）、X、Instagram、抖音、酷播、B 站、优酷、腾讯视频、爱奇艺、YouTube Shorts。
 // 这几个站放在同一组里按顺序跑：Capture 的序号是跨站连着排的，后面各站的检查接着前面的序号。
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -10,6 +10,7 @@ import { IG_FEED_POST, IG_PLAIN_POST } from '../ig-pages.mjs';
 import { KUBB_AD_SECONDS, KUBB_EPISODE, KUBB_MOVIE, KUBB_SHOW } from '../kubb-pages.mjs';
 import { YOUKU_EP1, YOUKU_EP4, YOUKU_SHOW } from '../youku-pages.mjs';
 import { QQ_AD_SECONDS, QQ_COVER, QQ_EP16, QQ_EP2, QQ_PREVIEW_SECONDS } from '../qq-pages.mjs';
+import { IQIYI_AD_SECONDS, IQIYI_EP1, IQIYI_EP2, IQIYI_PAUSE_AD_SECONDS, IQIYI_PREVIEW_SECONDS } from '../iqiyi-pages.mjs';
 import { SHORT_A, SHORT_B, SHORTS_STALE_WATCH_SECONDS } from '../shorts-pages.mjs';
 import { X_FEED_POST, X_GIF_POST, X_POST, X_TEXT_POST } from '../x-pages.mjs';
 import { XHS_L1, XHS_L2, XHS_L3, XHS_LATEST, XHS_N1, XHS_N2, XHS_N3, XHS_N4, XHS_PINNED, XHS_THEIRS, XHS_UID, XHS_V1 } from '../xhs-pages.mjs';
@@ -1875,6 +1876,248 @@ export async function clips(t) {
     `腾讯视频页面上 TubeMuse 没有发出任何请求（只有页面自己取的视频）${qqPageReqs.length ? `：${[...new Set(qqPageReqs.map((r) => r.path))].join(', ')}` : ''}`,
   );
   await qq.close();
+  await panel.bringToFront();
+
+  // ───────────────────────── 爱奇艺：片段录制 ─────────────────────────
+  console.log('\n[爱奇艺：首页（顶上有自动播放的预览）说明要打开播放页；播放页认得出，这一集的名字来自页面声明的关键词；片头广告（和正片同一个 <video>）时不截图、不让按时间段截取、录制先等着]');
+  const iqReqStart = requests.length;
+  const [iq] = await Promise.all([context.waitForEvent('page'), panel.evaluate((url) => /** @type {any} */ (globalThis).chrome.tabs.create({ url, active: true }), `${MOCK}/iqiyi/`)]);
+  iq.on('pageerror', (e) => consoleErrors.push(`iqiyi pageerror: ${e.message}`));
+  await iq.waitForLoadState('domcontentloaded');
+  await iq.evaluate(() => /** @type {any} */ (window).__previewReady);
+  await panel.bringToFront();
+  await panel.getByRole('tab', { name: '片段', exact: true }).click();
+  // 把侧边栏拿到前台时，当前标签页变成了侧边栏自己：切回爱奇艺那个标签页（就像你点回它）
+  const backToIq = () =>
+    panel.evaluate(async () => {
+      const c = /** @type {any} */ (globalThis).chrome;
+      const [t] = (await c.tabs.query({})).filter((/** @type {any} */ x) => String(x.url).includes('/iqiyi/'));
+      await c.tabs.update(t.id, { active: true });
+    });
+  await backToIq();
+  await clipStatus.filter({ hasText: '不是爱奇艺的播放页' }).waitFor({ timeout: 10000 });
+  check(
+    (await panel.getByTestId('clip-unsupported').count()) === 0 && (await iq.evaluate(() => !(/** @type {HTMLVideoElement} */ (document.querySelector('.iq-mini-player video')).paused))),
+    `爱奇艺首页上（顶上的预览在自动播放，${IQIYI_PREVIEW_SECONDS} 秒）：侧边栏不说"当前标签页不是…"，而是说明要打开播放页；预览不当成能录的视频`,
+  );
+  // 点开用户举的那个播放页（带着 e2、qyTrace；整页加载）：刚打开时标题和关键词是全站通用的，过一会儿才换成这一集的，然后片头广告开始放
+  await iq.goto(`${MOCK}/iqiyi/v_${IQIYI_EP1.id}.html${IQIYI_EP1.query}`);
+  await iq.evaluate(() => /** @type {any} */ (window).__ready);
+  await backToIq();
+  const iqMain = '.iqp-player .iqp-player-videolayer video';
+  /** 对播放器里的那个 <video>（v）做点什么 */
+  const onIqMain = (/** @type {string} */ code) => iq.evaluate(`(() => { const v = window.__main(); ${code} })()`);
+  await panel.getByTestId('clip-title').filter({ hasText: IQIYI_EP1.title }).waitFor({ timeout: 10000 });
+  check(
+    ((await panel.getByTestId('clip-title').textContent()) ?? '') === IQIYI_EP1.title &&
+      (await panel.getByTestId('clip-burn').count()) === 0 &&
+      (await panel.getByTestId('clip-capture').count()) === 1 &&
+      (await panel.getByTestId('clip-unsupported').count()) === 0,
+    `用户举的播放页（/v_${IQIYI_EP1.id}.html，带着 e2、qyTrace）认得出：页面标题里只有剧名，这一集的名字来自页面声明的关键词（"${IQIYI_EP1.title}"），不提供字幕烧录，有 Capture`,
+  );
+  const iqNote = (await panel.getByTestId('clip-no-burn').textContent()) ?? '';
+  check(
+    iqNote.includes('弹幕') && iqNote.includes('右上角带倒计时') && iqNote.includes('别的广告认不出来') && !iqNote.includes('黑边') && iqNote.includes('DRM') && iqNote.includes('没有核实'),
+    '界面写明弹幕不会录进去，认得出带倒计时的贴片广告，别的广告认不出来；受版权保护的片子录不了，别的片子、登录后的清晰度没有核实（不再说"可能带黑边"：画面按正片的尺寸录）',
+  );
+  const iqAdState = /** @type {{ videos: number, playing: boolean, duration: number, countdown: boolean }} */ (
+    await iq.evaluate((sel) => {
+      const all = /** @type {HTMLVideoElement[]} */ ([...document.querySelectorAll(sel)]);
+      return { videos: all.length, playing: !all[0].paused, duration: Math.round(all[0].duration), countdown: !!document.querySelector('.iqp-player .adUIBox .countdown-topright') };
+    }, iqMain)
+  );
+  check(
+    iqAdState.videos === 1 && iqAdState.playing && iqAdState.duration === IQIYI_AD_SECONDS[0] && iqAdState.countdown,
+    `片头广告就在播放器的那个 <video> 里放（${IQIYI_AD_SECONDS[0]} 秒），广告层里有倒计时；<body> 下面那个空的 <video> 没被选中`,
+  );
+  // 侧边栏"当前位置"不带广告的时长：不拿它去量你填的时间段
+  await panel.getByTestId('clip-position').filter({ hasText: /^[^/]*$/ }).waitFor({ timeout: 5000 });
+  const iqSeqAtAd = await captureSeq();
+  await panel.getByTestId('clip-capture').click();
+  await panel.getByRole('alert').filter({ hasText: '正在播广告' }).waitFor({ timeout: 5000 });
+  check((await captureSeq()) === iqSeqAtAd && (await panel.getByTestId('clip-capture-saved').count()) === 0, '片头广告时点 Capture：不截，说明原因，不占序号');
+  // 按时间段截取：起点比这条广告还长，也该说"正在播广告"，而不是拿广告的时长说"起点超出了视频时长"
+  await onIqMain('window.__seeks = 0; v.addEventListener("seeking", () => window.__seeks++);');
+  await panel.getByTestId('clip-mode-range').click();
+  await panel.getByTestId('clip-start-at').fill('0:10');
+  await panel.getByTestId('clip-end-at').fill('0:16');
+  await panel.getByTestId('clip-start').click();
+  await panel.getByRole('alert').filter({ hasText: '广告结束后再开始截取' }).waitFor({ timeout: 5000 });
+  check(
+    (await panel.getByTestId('clip-live').count()) === 0 && (await onIqMain(`return !v.paused && window.__seeks === 0 && Math.round(v.duration) === ${IQIYI_AD_SECONDS[0]};`)) === true,
+    `片头广告时不让按时间段截取（起点 0:10 比这条 ${IQIYI_AD_SECONDS[0]} 秒的广告还长，说的是"正在播广告"，不是"起点超出了视频时长"），也没去动广告的进度`,
+  );
+  await panel.getByRole('radio', { name: '自由录制' }).click();
+  await panel.getByTestId('clip-start').click();
+  await clipStatus.filter({ hasText: '广告中' }).waitFor({ timeout: 10000 });
+  const iqBadge = await sw2.evaluate(async () => {
+    const c = /** @type {any} */ (globalThis).chrome;
+    const [t] = (await c.tabs.query({})).filter((/** @type {any} */ x) => String(x.url).includes('/iqiyi/'));
+    return c.action.getBadgeText({ tabId: t.id });
+  });
+  check(iqBadge === 'REC', `爱奇艺上录制中，工具栏图标也显示 REC（实际："${iqBadge}"）`);
+  await iq.waitForTimeout(1200);
+  check((await recordedSec()) === 0 && ((await clipStatus.textContent()) ?? '').includes('广告中'), '片头广告期间录制等着、不计时');
+  // 换到下一条广告：<video> 先清空一会儿（时长读不到、停着），倒计时不撤——还是广告，这一段没有结束
+  await iq.evaluate(() => /** @type {any} */ (window).__betweenAds());
+  await iq.waitForTimeout(800);
+  check(
+    (await onIqMain('return v.readyState === 0 && Number.isNaN(v.duration);')) === true && (await panel.getByTestId('clip-live').count()) === 1 && (await recordedSec()) === 0 && ((await clipStatus.textContent()) ?? '').includes('广告中'),
+    '两条广告之间这个 <video> 清空着：还算广告，这一段没有结束、没有计时',
+  );
+  await iq.evaluate(() => /** @type {any} */ (window).__nextAd());
+  await iq.waitForTimeout(1200);
+  check(
+    (await onIqMain(`return !v.paused && Math.round(v.duration) === ${IQIYI_AD_SECONDS[1]};`)) === true && (await recordedSec()) === 0 && ((await clipStatus.textContent()) ?? '').includes('广告中'),
+    `第二条广告（同一个 <video> 换了片源，${IQIYI_AD_SECONDS[1]} 秒）期间仍然不计时`,
+  );
+
+  console.log('\n[爱奇艺：片头广告放完、同一个 <video> 换成正片 → 接着录；成片有声音；记录里的链接只留播放页]');
+  await iq.evaluate(() => /** @type {any} */ (window).__endPreroll());
+  await clipStatus.filter({ hasText: '正在录制' }).waitFor({ timeout: 10000 });
+  const iqAppHtml = () => iq.evaluate(() => /** @type {HTMLElement} */ (document.getElementById('app')).outerHTML);
+  const iqAppBefore = await iqAppHtml();
+  await iq.waitForTimeout(3000);
+  const [iqDl] = await Promise.all([iq.waitForEvent('download', { timeout: 15000 }), panel.getByTestId('clip-stop').click()]);
+  const iqName = iqDl.suggestedFilename();
+  check(iqName.startsWith(`${IQIYI_EP1.title}_00m0`) && /_00m\d\ds-00m\d\ds\.(mp4|webm)$/.test(iqName), `停止后保存，文件名用标题与起止时间：${iqName}`);
+  const iqClip = await analyzeClip(iq, /** @type {string} */ (await iqDl.path()));
+  await panel.getByTestId('clip-log').filter({ hasText: iqName }).waitFor({ timeout: 5000 });
+  const iqLog = (await clipLog())[0];
+  check(
+    container(iqClip.head) === iqName.split('.').pop() && iqClip.duration > 3 && iqClip.duration < 8 && iqClip.rms > 0.02,
+    `录到了正片的声音（片源换了三次，音轨接得上），两条广告都没有录进去（成片 ${iqClip.duration.toFixed(1)} 秒，响度 ${iqClip.rms.toFixed(3)}）`,
+  );
+  check(
+    iqLog?.site === 'iqiyi' && iqLog.videoId === IQIYI_EP1.id && iqLog.title === IQIYI_EP1.title && iqLog.url === `${MOCK}/iqiyi/v_${IQIYI_EP1.id}.html` && iqLog.fileName === iqName,
+    `"最近录过的片段"记下这是爱奇艺的视频；链接只留播放页，查询参数（e2、qyTrace）去掉：${iqLog?.url}`,
+  );
+  check(((await panel.getByTestId('clip-log').textContent()) ?? '').includes('爱奇艺 · '), '侧边栏的片段清单标出爱奇艺');
+  check((await iqAppHtml()) === iqAppBefore && (await iq.evaluate(() => /** @type {any} */ (window).__nativeClicks)) === 0, '录制没有往爱奇艺页面里加任何元素，没有点到爱奇艺自己的任何东西');
+
+  console.log('\n[爱奇艺：换一集（网址换成那一集的，<video> 还是同一个、页面标题不变）时这一段自动结束并保存，接下来录的是新的一集]');
+  await panel.getByTestId('clip-start').click();
+  await clipStatus.filter({ hasText: '正在录制' }).waitFor({ timeout: 10000 });
+  await iq.waitForTimeout(1500);
+  const [iqSwitchDl] = await Promise.all([iq.waitForEvent('download', { timeout: 10000 }), iq.evaluate(() => /** @type {any} */ (window).__nextEpisode())]);
+  check(iqSwitchDl.suggestedFilename().startsWith(`${IQIYI_EP1.title}_`), `换集时自动结束这一段并保存，文件名是开录时那一集的：${iqSwitchDl.suggestedFilename()}`);
+  await panel.getByTestId('clip-ready').filter({ hasText: '切到了别的视频' }).waitFor({ timeout: 5000 });
+  await panel.getByTestId('clip-log').filter({ hasText: iqSwitchDl.suggestedFilename() }).waitFor({ timeout: 5000 });
+  check((await clipLog())[0]?.videoId === IQIYI_EP1.id, '这一段记在开录时的那一集名下');
+  await panel.getByTestId('clip-title').filter({ hasText: IQIYI_EP2.title }).waitFor({ timeout: 10000 });
+  await panel.getByTestId('clip-position').filter({ hasText: new RegExp(` 0:(${IQIYI_EP2.seconds - 1}|${IQIYI_EP2.seconds})$`) }).waitFor({ timeout: 5000 });
+  check(
+    (await iq.evaluate(() => document.title)).startsWith('终极笔记-电视剧全集') && (await iq.evaluate((sel) => document.querySelectorAll(sel).length, iqMain)) === 1,
+    `换集后侧边栏跟上新的一集（页面标题没变，这一集的名字来自晚一点才更新的关键词；${IQIYI_EP2.seconds} 秒）：${(await panel.getByTestId('clip-title').textContent()) ?? ''}`,
+  );
+  await clipStatus.filter({ hasText: /可以开始录制|已保存/ }).waitFor({ timeout: 5000 });
+  await panel.getByRole('button', { name: '释放内存' }).click();
+
+  console.log('\n[爱奇艺：暂停时弹出的暂停广告（全屏的那种里面另有一个在放的广告视频；广告层里也画着东西）不挡截图：暂停下来照样能 Capture，截的是正片这一帧]');
+  await useFramedVideo(iq, iqMain);
+  await iq.evaluate(() => /** @type {any} */ (window).__pauseWithAd());
+  await clipStatus.filter({ hasText: '可以开始录制' }).waitFor({ timeout: 5000 });
+  const iqPauseState = /** @type {{ adPlaying: boolean, mainWidth: number, adLayer: number }} */ (
+    await iq.evaluate(() => ({
+      adPlaying: !(/** @type {HTMLVideoElement} */ (document.querySelector('.flash-max1 video')).paused),
+      mainWidth: Math.round(/** @type {any} */ (window).__main().getBoundingClientRect().width),
+      adLayer: /** @type {HTMLElement} */ (document.querySelector('.iqp-player .adUIBox')).childElementCount,
+    }))
+  );
+  const iqSeqBefore = await captureSeq();
+  const iqShot = await capture();
+  const iqShotName = iqShot.suggestedFilename();
+  const iqPng = await readPng(/** @type {string} */ (await iqShot.path()), iq);
+  check(
+    iqShotName.startsWith(`${IQIYI_EP2.title}_00-00-0`) && iqShotName.endsWith(`_original_${String(iqSeqBefore + 1).padStart(5, '0')}.png`) && iqPng.width === 720 && iqPng.height === 1280 && iqPng.left[0] > 150 && iqPng.right[2] > 150,
+    `Capture：截的是正片这一帧，按视频的真实尺寸存（暂停广告把正片缩到了 ${iqPauseState.mainWidth} 像素宽），不带字幕层和暂停广告：${iqShotName}（${iqPng.width}×${iqPng.height}）`,
+  );
+  check(
+    iqPauseState.adPlaying && iqPauseState.mainWidth === 265 && iqPauseState.adLayer === 1,
+    `暂停广告里的广告视频在放（${IQIYI_PAUSE_AD_SECONDS} 秒）、广告层里画着别的东西（不是倒计时）、正片被缩小时：没有被当成"正在播广告"，选中的还是正片的 <video>`,
+  );
+  await iq.evaluate(() => /** @type {any} */ (window).__closePauseAd());
+
+  console.log('\n[爱奇艺：页面刚打开就开始录（播放器里还什么都没载入、标题还没写出来）→ 片头广告开始，倒计时比广告的第一帧晚出来，这零点几秒也不录 → 广告放完录正片：画面按正片的尺寸，标题补记]');
+  /** 直接问录制脚本已经录了多少秒（侧边栏上只显示到整秒） */
+  const iqRecordedSec = async () =>
+    /** @type {number} */ (
+      (
+        await (context.serviceWorkers()[0] ?? sw).evaluate(async (prefix) => {
+          const chrome = /** @type {any} */ (globalThis).chrome;
+          const tab = (await chrome.tabs.query({})).find((/** @type {any} */ x) => (x.url ?? '').startsWith(prefix));
+          return chrome.tabs.sendMessage(tab.id, { type: 'tubemuse:clips:get-state', precise: true });
+        }, `${MOCK}/iqiyi/`)
+      ).recordedSec
+    );
+  // 回到页面刚打开时的样子：播放器的 <video> 还空着（读不到尺寸），标题和关键词是全站通用的。这时开始自由录制：先等着，标题还不知道
+  await iq.evaluate(() => {
+    /** @type {any} */ (window).__clearMain();
+    /** @type {any} */ (window).__blankHead();
+  });
+  await panel.getByTestId('clip-title').filter({ hasNotText: '终极笔记' }).waitFor({ timeout: 10000 });
+  const iqBlankTitle = ((await panel.getByTestId('clip-title').textContent()) ?? '').trim();
+  await panel.getByTestId('clip-start').click();
+  await panel.getByTestId('clip-live').waitFor({ timeout: 10000 });
+  const iqBeforeAd = await iqRecordedSec();
+  // 广告开始放：真实页面上倒计时晚 0.1 秒左右出来，这里放大到 350 毫秒——没有"先等着"的话，这 0.3 秒广告就录进去了
+  const iqLateCountdown = 350;
+  await iq.evaluate((ms) => /** @type {any} */ (window).__preroll(ms), iqLateCountdown);
+  await clipStatus.filter({ hasText: '广告中' }).waitFor({ timeout: 10000 });
+  await iq.waitForTimeout(700);
+  const iqDuringAd = await iqRecordedSec();
+  check(
+    iqBeforeAd === 0 && iqDuringAd < 0.05 && (await onIqMain('return v.currentTime > 0.5 && !v.paused;')) === true,
+    `广告已经在放、倒计时 ${iqLateCountdown} 毫秒后才出来：这一小段也没有录进去（广告放了一秒多，已录 ${iqDuringAd.toFixed(2)} 秒）`,
+  );
+  // 广告放着的时候页面才把这一集的标题和关键词写出来；广告放完，正片（这里用一段 720×1280 的画面）换上来
+  await iq.evaluate((keywords) => {
+    /** @type {any} */ (window).__writeHead(keywords);
+    /** @type {any} */ (window).__clearAfterAds();
+  }, IQIYI_EP2.keywords);
+  await useFramedVideo(iq, iqMain);
+  const [iqAfterAdDl] = await Promise.all([iq.waitForEvent('download', { timeout: 15000 }), onIqMain('return v.play().then(() => true);')]);
+  const iqAfterAdClip = await analyzeClip(iq, /** @type {string} */ (await iqAfterAdDl.path()));
+  await panel.getByTestId('clip-ready').filter({ hasText: '视频播完了' }).waitFor({ timeout: 5000 });
+  check(
+    iqAfterAdClip.width === 720 && iqAfterAdClip.height === 1280 && iqAfterAdClip.duration > 0.3 && iqAfterAdClip.duration < 3,
+    `广告放完接着录正片：开始时读不到画面尺寸（先按默认的 1280×720），真正开录前改成了正片的尺寸，成片不带黑边（${iqAfterAdClip.width}×${iqAfterAdClip.height}，${iqAfterAdClip.duration.toFixed(1)} 秒；这段正片放完自动结束）`,
+  );
+  await panel.getByTestId('clip-log').filter({ hasText: iqAfterAdDl.suggestedFilename() }).waitFor({ timeout: 5000 });
+  check(
+    !iqBlankTitle.includes('终极笔记') && iqAfterAdDl.suggestedFilename().startsWith(`${IQIYI_EP2.title}_00m0`) && (await clipLog())[0]?.title === IQIYI_EP2.title,
+    `开始录制时页面还没写出标题（侧边栏当时显示"${iqBlankTitle}"）：写出来以后补记，文件名和记录里都是这一集的标题，没有退成"iqiyi-<视频ID>"：${iqAfterAdDl.suggestedFilename()}`,
+  );
+  await panel.getByRole('button', { name: '释放内存' }).click();
+
+  console.log('\n[爱奇艺：受版权保护的正片——广告和正片用同一个 <video>，广告时开始录、正片带着保护换上来：停下来说明，不产出黑屏的文件；之后不截图、不让开始]');
+  await iq.evaluate(() => /** @type {any} */ (window).__preroll());
+  await panel.getByTestId('clip-start').click();
+  await clipStatus.filter({ hasText: '广告中' }).waitFor({ timeout: 10000 });
+  const iqProtected = await iq.evaluate(() => /** @type {any} */ (window).__protect());
+  await panel.getByRole('alert').filter({ hasText: '录制出错：这个视频受版权保护（DRM）' }).waitFor({ timeout: 5000 });
+  check(
+    iqProtected === true && (await panel.getByTestId('clip-live').count()) === 0 && (await panel.getByTestId('clip-ready').count()) === 0 && ((await panel.getByRole('alert').textContent()) ?? '').includes('不会绕过'),
+    '开始录之后这个 <video> 才带上版权保护：立刻停下、说明原因，没有生成文件',
+  );
+  await iq.evaluate(() => /** @type {any} */ (window).__endPreroll());
+  await onIqMain('return new Promise((r) => { const tick = () => (v.currentTime > 0.5 ? r(true) : setTimeout(tick, 50)); tick(); });');
+  const iqSeqProtected = await captureSeq();
+  await panel.getByTestId('clip-capture').click();
+  await panel.getByRole('alert').filter({ hasText: '浏览器不允许截图' }).waitFor({ timeout: 5000 });
+  await panel.getByTestId('clip-start').click();
+  await panel.getByRole('alert').filter({ hasText: '浏览器不允许录制', hasNotText: '录制出错' }).waitFor({ timeout: 5000 });
+  check(
+    (await captureSeq()) === iqSeqProtected && (await panel.getByTestId('clip-live').count()) === 0 && (await panel.getByTestId('clip-capture-saved').count()) === 0,
+    '受版权保护的正片：不截图、不让开始录制，都说明原因，不绕过',
+  );
+  check((await iq.evaluate(() => /** @type {any} */ (window).__nativeClicks)) === 0, '全程没有点到爱奇艺自己的任何东西');
+  const iqPageReqs = requests.slice(iqReqStart).filter((r) => String(r.headers.referer ?? '').startsWith(`${MOCK}/iqiyi/`));
+  check(
+    iqPageReqs.every((r) => r.method === 'GET' && (r.path.startsWith('/iqiyi/') || r.path === '/favicon.ico')),
+    `爱奇艺页面上 TubeMuse 没有发出任何请求（只有页面自己取的视频）${iqPageReqs.length ? `：${[...new Set(iqPageReqs.map((r) => r.path))].join(', ')}` : ''}`,
+  );
+  await iq.close();
   await panel.bringToFront();
 
   // ───────────────────────── YouTube Shorts：片段录制 ─────────────────────────

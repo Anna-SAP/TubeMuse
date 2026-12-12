@@ -11,15 +11,17 @@
 // 用的是同一个播放器（用户要求"所有视频"，见 DECISIONS §64）；
 // 2026-11-11 起 YouTube Shorts（/shorts/<ID>）也录，录的是 Shorts 播放器（#shorts-player）里的视频，放完一遍就结束（用户要求，见 DECISIONS §66）；
 // 2026-11-18 起也注入优酷（v.youku.com），录播放页 /v_show/id_<视频ID>.html 播放器里的视频（用户要求，见 DECISIONS §89）；
-// 2026-12-02 起也注入腾讯视频（v.qq.com），录播放页 /x/cover/<专辑ID>/<视频ID>.html、/x/page/<视频ID>.html 播放器里的视频（用户要求，见 DECISIONS §95）：
+// 2026-12-02 起也注入腾讯视频（v.qq.com），录播放页 /x/cover/<专辑ID>/<视频ID>.html、/x/page/<视频ID>.html 播放器里的视频（用户要求，见 DECISIONS §95）；
+// 2026-12-12 起也注入爱奇艺（www.iqiyi.com），录播放页 /v_<视频ID>.html 播放器里的视频（用户要求，见 DECISIONS §107）：
 // 1. 只在你从侧边栏"片段"页或快捷键开始录制后工作：把正在播放的这个视频逐帧画到一块不放进页面的画布上
 //    （开启字幕烧录时再叠加播放器里当时显示的字幕，只限 YouTube），声音经 video.captureStream() 取这个视频的音轨，
 //    交给浏览器自带的 MediaRecorder 编码。不是麦克风、不是整个标签页；不抓取、不下载这些网站的音视频流。
 // 2. 广告（YouTube 认得出；酷播只认得出"不是正片的流、又很短"的片头广告；X 认不出；Instagram 的广告帖子没有帖子链接，不让录；抖音没有片头广告；
 //    B 站实测时没碰到片头广告，有的话认不出；优酷认得出片头的贴片广告和正片开头的品牌头条，别的认不出；
-//    腾讯视频认得出另用 <video> 放的广告（片头广告是这种），别的认不出）、
+//    腾讯视频认得出另用 <video> 放的广告（片头广告是这种），别的认不出；
+//    爱奇艺认得出右上角带倒计时的贴片广告（片头广告是这种，和正片用同一个 <video> 放），别的认不出）、
 //    暂停、缓冲、标签页在后台时自动暂停录制；切到别的视频（小红书：关掉这篇笔记；X：离开这条帖子；酷播：换一部或换一集；
-//    Instagram：离开首页；抖音：划到下一条或关掉这条视频；B 站：换一集、换一 P 或连播到下一个视频；优酷、腾讯视频：换一集或自动播下一集）时这一段自动结束。
+//    Instagram：离开首页；抖音：划到下一条或关掉这条视频；B 站：换一集、换一 P 或连播到下一个视频；优酷、腾讯视频、爱奇艺：换一集或自动播下一集）时这一段自动结束。
 // 3. 录好的片段只在这个页面的内存里；你点"保存"（或开着"停止后直接保存"）时由浏览器存进下载文件夹，
 //    之后只把文件名、时间段、大小交给扩展后台记一笔。本脚本不发任何网络请求、不改动页面
 //    （画布和下载链接都不放进页面），除了自己的下载链接不点击任何东西，构建时自动检查。
@@ -29,6 +31,8 @@
 //    B 站只读播放器状态、页面标题和网址：UP 主、简介、评论、弹幕、推荐列表都不读。
 //    优酷也只读播放器状态、页面标题和网址，外加播放器广告层里"有没有广告在放"（只看在不在，不读广告内容）：简介、评论、弹幕都不读。
 //    腾讯视频同样：播放器状态（含正片的两个 <video> 哪个看得见）、页面标题和网址，外加播放器广告层里"有没有广告的 <video> 在放"（只看在不在）：简介、评论、弹幕都不读。
+//    爱奇艺：播放器状态、页面标题和网址，外加页面自己声明的关键词（<meta name="keywords">，只用来给标题补上这一集的名字：
+//    电视剧的页面标题只有剧名）和播放器广告层里"有没有广告的倒计时"（只看在不在）：简介、评论、弹幕都不读。
 // 5. Capture 截图（用户 2026-11-06 要求，见 DECISIONS §50、§52）：只在你点按钮时，把这一帧按视频的真实尺寸
 //    画到不放进页面的画布上，在本机编成 PNG，由侧边栏取走后交给浏览器保存（这里不保存：从这个页面连续下载，
 //    第二次起会被 Chrome 拦下）。不录声音、不带字幕和播放器控件，广告时不截。
@@ -60,10 +64,13 @@ import {
   formatTimecode,
   feedPostTitle,
   igProfileName,
+  iqiyiFreshSource,
+  iqiyiTitle,
   isBiliPage,
   isDouyinPage,
   isIgHomeUrl,
   isIgPage,
+  isIqiyiPage,
   isKubbAd,
   isKubbPage,
   isQqPage,
@@ -77,6 +84,7 @@ import {
   parseBiliUrl,
   parseDouyinUrl,
   parseIgPostUrl,
+  parseIqiyiUrl,
   parseKubbPlayUrl,
   parseQqUrl,
   parseXStatusUrl,
@@ -111,7 +119,7 @@ type ClipSettings = typeof DEFAULT_SETTINGS.clips;
 
 const FONT = '"YouTube Noto", Roboto, "Noto Sans SC", "PingFang SC", "Microsoft YaHei", "Noto Sans JP", sans-serif';
 
-/** 这个页面是哪个站：小红书网页版（xiaohongshu.com / rednote.com）、X 网页版、酷播（www.kubb.tv）、Instagram 网页版、抖音网页版、B 站网页版、优酷（v.youku.com）、腾讯视频（v.qq.com）或 YouTube */
+/** 这个页面是哪个站：小红书网页版（xiaohongshu.com / rednote.com）、X 网页版、酷播（www.kubb.tv）、Instagram 网页版、抖音网页版、B 站网页版、优酷（v.youku.com）、腾讯视频（v.qq.com）、爱奇艺（www.iqiyi.com）或 YouTube */
 const SITE: ClipSite = xhsPath(location.href)
   ? 'xhs'
   : isXPage(location.href)
@@ -128,7 +136,9 @@ const SITE: ClipSite = xhsPath(location.href)
               ? 'youku'
               : isQqPage(location.href)
                 ? 'qq'
-                : 'youtube';
+                : isIqiyiPage(location.href)
+                  ? 'iqiyi'
+                  : 'youtube';
 /** X 和 Instagram：一页有好几个视频，录的是哪个、属于哪条帖子要从页面上认（见 feedSiteNow） */
 const FEED_SITE = SITE === 'x' || SITE === 'ig';
 
@@ -554,6 +564,46 @@ function qqAdShowing(): boolean {
   });
 }
 
+/**
+ * 爱奇艺播放页上播放器的视频（2026-12-12 实测，未登录）：播放器是 .iqp-player，<video> 在它的画面层 .iqp-player-videolayer 里，
+ * 同源的 blob: 流；换集、放完自动播下一集都用同一个元素，只换片源（网址用 History API 换成那一集的，页面不重新加载）。
+ * 片头的贴片广告也是这个 <video> 放的（见 iqiyiAdShowing）。
+ * 页面上别的 <video> 都不是它：暂停时弹出的"全屏暂停广告"自己的 <video> 在 .flash-max1 里（也在 .iqp-player 里，但不在画面层里）；
+ * <body> 下面另有一个空的（.player_outer_video）；首页、频道页顶上自动播放的预览用的是另一种播放器（.iq-mini-player）。不是播放页时不找。
+ */
+const IQIYI_PLAYER_VIDEO = '.iqp-player .iqp-player-videolayer video';
+
+function iqiyiVideoEl(): HTMLVideoElement | null {
+  return parseIqiyiUrl(location.href) ? document.querySelector<HTMLVideoElement>(IQIYI_PLAYER_VIDEO) : null;
+}
+
+/**
+ * 爱奇艺的广告（2026-12-12 实测，未登录）：片头的贴片广告一组好几条（实测 30 + 15 + 15 + 30 秒），和正片用同一个 <video> 放，
+ * 一条一个片源，两条之间这个 <video> 短暂清空；整组广告期间播放器在广告层 .adUIBox 里放着右上角的倒计时（.countdown-topright，
+ * 两条之间也不撤），放完就撤掉、换成正片。只看这个倒计时在不在，不读广告的内容、也不读倒计时的数字。
+ * 不拿"广告层里有没有东西"来判断：按播放器脚本的写法，暂停时的普通暂停广告、正片上的角标广告也画在这一层里，那时放的是正片——
+ * 暂停下来照样能截图。暂停时弹出的"全屏暂停广告"在 .flash-max1 里，同样不算。
+ * 广告的第一帧出来到倒计时出现之间有 0.1 秒左右的空当：片源刚换上来、又是从头放起的那零点几秒先按广告对待（见 iqiyiFreshSource）。
+ * 认不出的：不带倒计时的广告（按播放器脚本的写法，有几种贴片广告不显示倒计时）；
+ * 做在正片的流里的广告。片中、片尾的贴片广告实测没碰到，按播放器脚本的写法和片头的是同一套倒计时。见 DECISIONS §107。
+ */
+const IQIYI_AD_COUNTDOWN = '.iqp-player .adUIBox .countdown-topright';
+/** 上一次看到这个 <video> 放的是哪个片源、是什么时候看到它换上来的（只用来补上倒计时出来之前的那一小段，见 iqiyiFreshSource） */
+let iqiyiSeenSrc: string | undefined;
+let iqiyiSrcSince = Number.NEGATIVE_INFINITY;
+
+function iqiyiAdShowing(): boolean {
+  const v = iqiyiVideoEl();
+  const src = v?.currentSrc ?? '';
+  if (src !== iqiyiSeenSrc) {
+    // 第一次看到（不知道它已经放了多久）不算"刚换上来"
+    iqiyiSrcSince = iqiyiSeenSrc === undefined ? Number.NEGATIVE_INFINITY : performance.now();
+    iqiyiSeenSrc = src;
+  }
+  if (document.querySelector(IQIYI_AD_COUNTDOWN)) return true;
+  return !!v && iqiyiFreshSource({ hasSrc: src !== '', sinceMs: performance.now() - iqiyiSrcSince, currentTime: v.currentTime, duration: v.duration });
+}
+
 function videoEl(): HTMLVideoElement | null {
   if (SITE === 'youtube') return youtubeVideoEl();
   const now = feedSiteNow();
@@ -562,6 +612,7 @@ function videoEl(): HTMLVideoElement | null {
   if (SITE === 'bilibili') return biliVideoEl();
   if (SITE === 'youku') return youkuVideoEl();
   if (SITE === 'qq') return qqVideoEl();
+  if (SITE === 'iqiyi') return iqiyiVideoEl();
   if (SITE === 'douyin') return douyinItem()?.querySelector('video') ?? null;
   let all = document.querySelectorAll<HTMLVideoElement>(XHS_PLAYER_VIDEO);
   if (!all.length) all = document.querySelectorAll<HTMLVideoElement>(XHS_ANY_VIDEO);
@@ -582,6 +633,7 @@ function stillThisVideo(v: HTMLVideoElement): boolean {
 function adShowing(): boolean {
   if (SITE === 'youku') return youkuAdShowing();
   if (SITE === 'qq') return qqAdShowing();
+  if (SITE === 'iqiyi') return iqiyiAdShowing();
   if (SITE === 'kubb') {
     // 广告和正片用同一个 <video> 放，看它现在放的是什么（判断见 isKubbAd）
     const v = rec?.video ?? kubbVideoEl();
@@ -595,7 +647,8 @@ function adShowing(): boolean {
  * YouTube 的视频 ID（Shorts 的也是，shorts 为 true）；小红书的笔记 ID（网址是笔记详情时）；X 的帖子 ID（网址是帖子页时；首页信息流上是锁定的视频所在的帖子）；
  * 酷播的影片 ID（网址是播放页时，剧集带分集 ID）；Instagram 的帖子短码（首页信息流上锁定的视频所在的帖子）；
  * 抖音的视频 ID（网址里的 modal_id）；B 站的 BV 号（分 P 带第几 P）、番剧或课程的 ep / ss 号，别的带播放器的页面用路径（见 biliPage）；
- * 优酷的视频 ID（网址是播放页时，见 parseYoukuUrl）；腾讯视频的视频 ID（网址是播放页时，见 parseQqUrl）
+ * 优酷的视频 ID（网址是播放页时，见 parseYoukuUrl）；腾讯视频的视频 ID（网址是播放页时，见 parseQqUrl）；
+ * 爱奇艺的视频 ID（网址是播放页时，见 parseIqiyiUrl）
  */
 function currentIds(): { videoId: string | null; shorts: boolean } {
   if (SITE === 'youtube') return videoIdFromUrl(location.href);
@@ -606,6 +659,7 @@ function currentIds(): { videoId: string | null; shorts: boolean } {
   if (SITE === 'bilibili') return { videoId: biliPage()?.id ?? null, shorts: false };
   if (SITE === 'youku') return { videoId: parseYoukuUrl(location.href)?.id ?? null, shorts: false };
   if (SITE === 'qq') return { videoId: parseQqUrl(location.href)?.id ?? null, shorts: false };
+  if (SITE === 'iqiyi') return { videoId: parseIqiyiUrl(location.href)?.id ?? null, shorts: false };
   const link = parseXhsUrl(location.href);
   return { videoId: link?.kind === 'note' ? link.noteId : null, shorts: false };
 }
@@ -615,6 +669,8 @@ function pageTitle(): string | undefined {
   const now = feedSiteNow();
   if (now?.feed) return now.title;
   if (SITE === 'douyin') return douyinTitle();
+  // 爱奇艺：电视剧的页面标题只有剧名，这一集的名字在页面自己声明的关键词里（见 iqiyiTitle）；只读这一个 <meta>
+  if (SITE === 'iqiyi') return iqiyiTitle(document.title || '', document.querySelector('meta[name="keywords"]')?.getAttribute('content') ?? '') || undefined;
   const t = titleFromDocumentTitle(document.title || '', SITE);
   return t && !/^(?:YouTube|小红书|rednote|酷播|bilibili|哔哩哔哩|优酷|腾讯视频)$/i.test(t) ? t : undefined;
 }
@@ -636,7 +692,7 @@ function drmProtected(v: HTMLVideoElement): boolean {
 
 /**
  * 画面读得到吗：来自别的网站、又没有放行的视频，画到画布上会被浏览器标为"不可读"，录不了。
- * YouTube、小红书、X、酷播、B 站、优酷、腾讯视频的视频现在都是同源的 blob: 流；X 的动图（GIF）例外，直接从 video.twimg.com 加载。
+ * YouTube、小红书、X、酷播、B 站、优酷、腾讯视频、爱奇艺的视频现在都是同源的 blob: 流；X 的动图（GIF）例外，直接从 video.twimg.com 加载。
  */
 function framesReadable(v: HTMLVideoElement): boolean {
   try {
@@ -652,6 +708,8 @@ function framesReadable(v: HTMLVideoElement): boolean {
   }
 }
 
+const DRM_BLOCKED = '这个视频受版权保护（DRM），浏览器不允许录制';
+const DRM_HINT = '付费电影、部分音乐视频等受保护的内容录不了；TubeMuse 不会绕过这项保护';
 const UNREADABLE = '浏览器不允许读取这个视频的画面：视频来自别的网站，没有放行';
 const X_GIF_NOTE = 'X 的动图（GIF）是这样，普通视频不受影响';
 
@@ -857,6 +915,7 @@ async function startRecording(req: ClipStartRequest): Promise<void> {
   const maxSec = Math.round(Math.max(1, settings.maxMinutes) * 60);
   // Instagram 和 YouTube Shorts 的视频放到结尾会自己从头再放
   const loops = SITE === 'ig' || shorts;
+  const ad = adShowing();
   const problem = checkClipStart(req, {
     site: SITE,
     feed: onFeed(),
@@ -864,19 +923,19 @@ async function startRecording(req: ClipStartRequest): Promise<void> {
     videoId,
     hasVideo: !!video,
     busy: !!rec,
-    duration: video?.duration ?? 0,
+    // 广告和正片用同一个 <video> 放的站（YouTube、酷播、爱奇艺）：广告时读到的时长、"播完"都是广告的，不拿它们去量你填的时间段、
+    // 也不说"视频已经播完了"（时长未知时不限制起点）；按时间段截取由下面那句说"正在播广告"，自由录制等广告放完
+    duration: ad ? Number.NaN : (video?.duration ?? 0),
     currentTime: video?.currentTime ?? 0,
     // 停在最后一帧也算播完（小红书的播放器不报"播完"）；循环播放的不算：X 的动图只有一两秒，一多半时间都离结尾很近；
     // Instagram、YouTube Shorts 的视频放到结尾自己跳回开头接着放，也不算
-    ended: !!video && !video.loop && !loops && (video.ended || atVideoEnd(video.currentTime, video.duration)),
+    ended: !!video && !ad && !video.loop && !loops && (video.ended || atVideoEnd(video.currentTime, video.duration)),
     maxSec,
   });
   if (problem || !video || !videoId) return fail(problem ?? '没找到播放器里的视频');
   // 跳到起点会改动广告的播放进度：等广告结束再截取
-  if (req.mode === 'range' && adShowing()) return fail('正在播广告：广告结束后再开始截取');
-  if (drmProtected(video)) {
-    return fail('这个视频受版权保护（DRM），浏览器不允许录制', '付费电影、部分音乐视频等受保护的内容录不了；TubeMuse 不会绕过这项保护');
-  }
+  if (req.mode === 'range' && ad) return fail('正在播广告：广告结束后再开始截取');
+  if (drmProtected(video)) return fail(DRM_BLOCKED, DRM_HINT);
   if (!framesReadable(video)) {
     return fail(UNREADABLE, `${SITE === 'x' ? `${X_GIF_NOTE}。` : ''}这种视频录不了；TubeMuse 不会绕过这项限制`);
   }
@@ -952,7 +1011,7 @@ async function startRecording(req: ClipStartRequest): Promise<void> {
     g,
     width: size.width,
     height: size.height,
-    // 小红书的视频没有单独的字幕层（字幕若有，是做在画面里的，会原样录下）；X、酷播、B 站、优酷、腾讯视频播放器里的字幕不读。
+    // 小红书的视频没有单独的字幕层（字幕若有，是做在画面里的，会原样录下）；X、酷播、B 站、优酷、腾讯视频、爱奇艺播放器里的字幕不读。
     // YouTube Shorts 上读的是 Shorts 播放器里的原生字幕和 TubeMuse 多语字幕（自动字幕不在 Shorts 上显示）
     burn: SITE === 'youtube' && settings.burnSubtitles,
     format,
@@ -1014,6 +1073,27 @@ async function startRecording(req: ClipStartRequest): Promise<void> {
  * 文件头里就没有声音轨——声音数据虽在文件里，播放器却读不到（2026-11-02 实测 Chrome 156，见 DECISIONS §39）。
  * 开始之后的暂停（广告、你按暂停）没有这个问题：文件头已经带着两条轨写出了。
  */
+/**
+ * 真正开始录之前（一帧都还没录），把画布改成现在这个视频的尺寸：点开始的时候放的可能是广告（YouTube、酷播、爱奇艺的广告和正片
+ * 用同一个 <video>，广告多半是 16:9），或者视频还没载入（读不到尺寸，先用的是默认尺寸）——等正片出来才知道它多大。
+ * 不改的话正片会被缩进开始那一刻的画布里，四周带黑边。开始录以后就不再改（画面尺寸中途变了的文件有的播放器放不了）。
+ * 返回这一次改没改：改了的话这一轮先不开始，等画布把新尺寸的画面送到录制器——马上开始的话，文件的第一帧还是旧尺寸的
+ * （2026-12-12 在真实的爱奇艺页面上实测：第一帧 1280×720，后面才是 1280×544）。
+ */
+function fitCanvasToVideo(r: Recording): boolean {
+  const v = r.video;
+  if (!(v.videoWidth > 0) || !(v.videoHeight > 0)) return false;
+  const size = outputSize(v.videoWidth, v.videoHeight);
+  if (size.width === r.width && size.height === r.height) return false;
+  r.canvas.width = size.width;
+  r.canvas.height = size.height;
+  r.width = size.width;
+  r.height = size.height;
+  // 改尺寸会清空画布：马上画上这一帧
+  drawFrame(r);
+  return true;
+}
+
 function startRecorder(r: Recording): void {
   r.started = true;
   try {
@@ -1275,7 +1355,20 @@ function tick(): void {
     if (r.recorder.state === 'recording') r.recordedSec += (now - r.lastTick) / 1000;
     r.lastTick = now;
     const v = r.video;
+    // 开始之后这个 <video> 才带上版权保护（爱奇艺的广告和正片用同一个 <video>：广告时开始录，受保护的正片换上来）：
+    // 画上去是黑的，停下来说明，不产出黑屏的文件，也不绕过
+    if (drmProtected(v)) {
+      r.errorText = DRM_BLOCKED;
+      r.errorHint = `${DRM_HINT}；已录到的部分（如果有）仍可保存`;
+      return stopRecording('error');
+    }
     const { videoId } = currentIds();
+    // 开始时页面还没写出这个视频的标题（爱奇艺：页面刚打开的两三秒里标题和关键词都是全站通用的，这时多半在放片头广告）：
+    // 还是这个视频的话，等它写出来再记下，文件名和记录里才有标题，不至于退成"站点-ID"。信息流上标题跟着锁定的帖子走，不在这里补
+    if (r.title === undefined && !FEED_SITE && videoId === r.videoId) {
+      const late = pageTitle();
+      if (late) r.title = late;
+    }
     // Instagram、YouTube Shorts：进度从结尾跳回了开头，算放完了一遍（要在记下这一轮的进度之前比）
     const looped = r.loops && loopedToStart(r.seenTime, v.currentTime, v.duration);
     if (v.currentTime !== r.seenTime || v.paused || v.seeking) {
@@ -1301,12 +1394,16 @@ function tick(): void {
     );
     if (d.kind === 'stop') stopRecording(d.reason);
     else if (d.kind === 'record') {
-      if (!r.started) startRecorder(r);
-      else if (r.recorder.state === 'paused') r.recorder.resume();
-      if (!r.stopping) {
-        r.waiting = undefined;
-        r.mediaFirst ??= v.currentTime;
-        r.mediaLast = v.currentTime;
+      // 还没真正开始、画布刚按现在的视频改了尺寸：下一轮（约 0.1 秒后）再开始，见 fitCanvasToVideo
+      const refit = !r.started && fitCanvasToVideo(r);
+      if (!refit) {
+        if (!r.started) startRecorder(r);
+        else if (r.recorder.state === 'paused') r.recorder.resume();
+        if (!r.stopping) {
+          r.waiting = undefined;
+          r.mediaFirst ??= v.currentTime;
+          r.mediaLast = v.currentTime;
+        }
       }
     } else {
       if (r.recorder.state === 'recording') r.recorder.pause();
@@ -1347,7 +1444,8 @@ function tabState(precise = false): ClipTabState {
     ...(unavailable ? { unavailable } : {}),
     ...(shorts ? { shorts: true } : {}),
     position: precise ? Math.round(t * 10) / 10 : Math.floor(t),
-    duration: video && Number.isFinite(video.duration) ? Math.floor(video.duration) : 0,
+    // 爱奇艺的广告和正片用同一个 <video>：广告时读到的时长是广告的，不报给侧边栏（它会拿去量你填的时间段，说"起点超出了视频时长"）
+    duration: video && Number.isFinite(video.duration) && !(SITE === 'iqiyi' && adShowing()) ? Math.floor(video.duration) : 0,
     phase: r ? (r.stopping ? 'finishing' : 'recording') : 'idle',
     ...(r ? { mode: r.mode } : {}),
     ...(r?.mode === 'range' ? { range: { start: r.start!, end: r.end! } } : {}),
