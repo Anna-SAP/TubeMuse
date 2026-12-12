@@ -66,6 +66,9 @@ export const YOUKU_PAGES: readonly string[] = ['https://v.youku.com/', `${MOCK}/
 /** e2e：本机 mock 的 /qq/ 下是仿腾讯视频网页版的页面（播放页是 /qq/x/cover/<专辑ID>/<视频ID>.html 和 /qq/x/page/<视频ID>.html） */
 export const QQ_PAGES: readonly string[] = ['https://v.qq.com/', `${MOCK}/qq/`];
 
+/** e2e：本机 mock 的 /iqiyi/ 下是仿爱奇艺网页版的页面（播放页是 /iqiyi/v_<视频ID>.html） */
+export const IQIYI_PAGES: readonly string[] = ['https://www.iqiyi.com/', `${MOCK}/iqiyi/`];
+
 /** e2e：本机 mock 的 /suno/ 下是仿 Suno 网页版的页面（底部播放条照 2026-12-05 实测的结构写；歌曲页是 /suno/song/<歌曲 ID>） */
 export const SUNO_PAGES: readonly string[] = ['https://suno.com/', `${MOCK}/suno/`];
 export const SUNO_SONG_BASE = `${MOCK}/suno/song/`;
@@ -87,6 +90,7 @@ export const STORY_SKIP_PAGES: readonly string[] = [
   ...BILI_PAGES,
   ...YOUKU_PAGES,
   ...QQ_PAGES,
+  ...IQIYI_PAGES,
   ...XYZ_PAGES,
   ...SUNO_PAGES,
 ];
