@@ -270,6 +270,97 @@ export async function clips(t) {
   check(true, '侧边栏说明这一段为什么结束');
   await panel.screenshot({ path: join(shots, '24-clip-panel.png'), fullPage: true });
 
+  // 2026-12-13 用户要求（DECISIONS §108）：开始录制之后能放弃这一段
+  console.log('\n[片段录制：取消 → 录制中、暂停着都能取消；不保存、不下载、不记一笔，REC 清掉，面板回到开始录制之前；之后照常能录]');
+  await clipPage.goto(`${MOCK}/watch?v=clipCancel01`);
+  await clipPage.waitForFunction(() => (document.querySelector('video')?.readyState ?? 0) >= 2, null, { timeout: 30000 });
+  await clipPage.evaluate(() => /** @type {HTMLVideoElement} */ (document.querySelector('video')).play());
+  await clipStatus.filter({ hasText: '可以开始录制' }).waitFor({ timeout: 10000 });
+  /** @type {import('playwright').Download[]} */
+  const cancelDownloads = [];
+  clipPage.on('download', (d) => cancelDownloads.push(d));
+  const cancelBadge = () =>
+    sw2.evaluate(async () => {
+      const c = /** @type {any} */ (globalThis).chrome;
+      const [t] = (await c.tabs.query({})).filter((/** @type {any} */ x) => String(x.url).includes('clipCancel01'));
+      return c.action.getBadgeText({ tabId: t.id });
+    });
+  /** 图标上的标记推送过来要一点时间：等它变成 want（最多 5 秒），返回最后看到的 */
+  const waitCancelBadge = async (/** @type {string} */ want) => {
+    let seen = await cancelBadge();
+    for (let i = 0; i < 50 && seen !== want; i++) {
+      await clipPage.waitForTimeout(100);
+      seen = await cancelBadge();
+    }
+    return seen;
+  };
+  const liveButtons = async () => (await panel.getByTestId('clip-live').locator('.row button').allTextContents()).map((s) => s.trim());
+  const cancelPlayerBefore = await clipPlayerHtml();
+  const cancelRequestsBefore = requests.length;
+  const cancelLogBefore = await clipLog();
+  const idleStatus = (await clipStatus.textContent()) ?? '';
+
+  await panel.getByTestId('clip-start').click();
+  await clipStatus.filter({ hasText: '正在录制' }).waitFor({ timeout: 10000 });
+  await clipPage.waitForTimeout(3000);
+  const recordingButtons = await liveButtons();
+  check(JSON.stringify(recordingButtons) === JSON.stringify(['暂停', '■ 停止并保存', 'Capture', '取消']), `"取消"在按钮行 Capture 的右侧：${recordingButtons.join(' | ')}`);
+  check((await panel.getByTestId('clip-cancel').getAttribute('class')) === (await panel.getByTestId('clip-capture').getAttribute('class')), '"取消"和"Capture"同一种次要按钮样式');
+  check((await waitCancelBadge('REC')) === 'REC' && (await recordedSec()) >= 2, '录制中：图标显示 REC，已经录了一段');
+  await panel.screenshot({ path: join(shots, '24b-clip-cancel.png'), fullPage: true });
+  await panel.getByTestId('clip-cancel').click();
+  await panel.getByTestId('clip-live').waitFor({ state: 'detached', timeout: 5000 });
+  // 停止后直接保存是开着的：给可能冒出来的下载留够时间
+  await clipPage.waitForTimeout(1500);
+  check(cancelDownloads.length === 0, '录制中点"取消"：没有保存、没有下载任何文件');
+  check(
+    ((await clipStatus.textContent()) ?? '') === idleStatus && (await panel.getByTestId('clip-start').isVisible()) && (await panel.getByTestId('clip-ready').count()) === 0 && (await panel.locator('.clips [role=alert]').count()) === 0,
+    `面板回到开始录制之前：状态"${idleStatus}"，"● 开始录制"在，没有录好的片段、没有报错`,
+  );
+  const badgeAfterCancel = await waitCancelBadge('');
+  check(badgeAfterCancel === '', `工具栏图标上的 REC 清掉了（实际："${badgeAfterCancel}"）`);
+  check(JSON.stringify(await clipLog()) === JSON.stringify(cancelLogBefore), '"最近录过的片段"没有多记一笔');
+
+  // 取消之后照常能录：新的一段只有它自己，不带取消掉的那 3 秒
+  await panel.getByTestId('clip-start').click();
+  await clipStatus.filter({ hasText: '正在录制' }).waitFor({ timeout: 10000 });
+  await clipPage.waitForTimeout(2000);
+  const [afterCancelDl] = await Promise.all([clipPage.waitForEvent('download', { timeout: 15000 }), panel.getByTestId('clip-stop').click()]);
+  const afterCancel = await analyzeClip(clipPage, /** @type {string} */ (await afterCancelDl.path()));
+  check(afterCancel.duration > 1.4 && afterCancel.duration < 3.5 && afterCancel.rms > 0.02, `取消之后再录一段，照常保存：${afterCancelDl.suggestedFilename()}（${afterCancel.duration.toFixed(1)} 秒，只有这一段，有声音）`);
+  await panel.getByTestId('clip-saved').waitFor({ timeout: 5000 });
+  const logAfterSave = await clipLog();
+  check(logAfterSave.length === cancelLogBefore.length + 1 && logAfterSave[0].fileName === afterCancelDl.suggestedFilename(), '这一段照常记进"最近录过的片段"');
+
+  // 暂停着取消；开始之前已经有一段录好的（刚才存下的）：取消之后它原样还在
+  const readyBeforeCancel = (await panel.getByTestId('clip-ready').textContent()) ?? '';
+  const savedStatus = (await clipStatus.textContent()) ?? '';
+  const downloadsBeforePausedCancel = cancelDownloads.length;
+  await panel.getByTestId('clip-start').click();
+  await clipStatus.filter({ hasText: '正在录制' }).waitFor({ timeout: 10000 });
+  await clipPage.waitForTimeout(1000);
+  await panel.getByTestId('clip-live').getByRole('button', { name: '暂停', exact: true }).click();
+  await clipStatus.filter({ hasText: '已暂停' }).waitFor({ timeout: 5000 });
+  const pausedButtons = await liveButtons();
+  check(JSON.stringify(pausedButtons) === JSON.stringify(['继续', '■ 停止并保存', 'Capture', '取消']), `暂停着也能取消：${pausedButtons.join(' | ')}`);
+  await panel.getByTestId('clip-cancel').click();
+  await panel.getByTestId('clip-live').waitFor({ state: 'detached', timeout: 5000 });
+  await clipPage.waitForTimeout(1500);
+  check(cancelDownloads.length === downloadsBeforePausedCancel, '暂停着点"取消"：同样不保存、不下载');
+  check(
+    ((await clipStatus.textContent()) ?? '') === savedStatus && ((await panel.getByTestId('clip-ready').textContent()) ?? '') === readyBeforeCancel,
+    `开始之前录好的那一段原样还在，状态和开始之前一样（"${savedStatus}"）`,
+  );
+  check((await waitCancelBadge('')) === '', '暂停时图标上的灰色 REC 也清掉了');
+  check(JSON.stringify(await clipLog()) === JSON.stringify(logAfterSave), '"最近录过的片段"没有多记一笔');
+  check(JSON.stringify(await clipPlayerHtml()) === JSON.stringify(cancelPlayerBefore), '取消没有往页面里加任何元素，播放器原样未动');
+  check(requests.slice(cancelRequestsBefore).every((r) => r.path.startsWith('/media/')), '取消不发任何网络请求');
+  const videoAfterCancel = await clipPage.evaluate(() => {
+    const v = /** @type {HTMLVideoElement} */ (document.querySelector('video'));
+    return { paused: v.paused, muted: v.muted, volume: v.volume };
+  });
+  check(!videoAfterCancel.paused && !videoAfterCancel.muted && videoAfterCancel.volume === 1, '取消没有动视频：照常播放，没有静音、没有改音量');
+
   console.log('\n[片段：Capture → 按视频的真实尺寸存无损 PNG，由侧边栏交给浏览器，同时放进系统剪贴板；录制中也能截；广告时不截；不动页面、不发请求]');
   await clipPage.goto(`${MOCK}/watch?v=clipShot0001`);
   await clipPage.waitForFunction(() => (document.querySelector('video')?.readyState ?? 0) >= 2, null, { timeout: 30000 });

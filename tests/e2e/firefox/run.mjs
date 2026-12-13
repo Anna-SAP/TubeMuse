@@ -452,6 +452,52 @@ try {
   })();
   check(!playing.muted && playing.volume === 1, '录制没有把视频静音、没有改音量');
 
+  // 2026-12-13 用户要求（DECISIONS §108）：开始录制之后能放弃这一段
+  console.log('\n[片段录制：取消 → 录制中、暂停着都能取消；Firefox 不存任何文件，REC 清掉，面板回到开始录制之前]');
+  // 从头放起：mock 视频只有 20 秒，别在录的时候放完（放完会自动结束、存下这一段）
+  await b.switchTo(watch);
+  await b.run(`const v = document.querySelector('video'); v.currentTime = 0; await v.play();`);
+  await b.switchTo(handles.panel);
+  const ffClipBadge = () => b.run(`const [t] = (await browser.tabs.query({})).filter((x) => String(x.url).includes('clipFree0001')); return browser.action.getBadgeText({ tabId: t.id });`);
+  const ffStatusBefore = await text('[data-testid=clip-status]');
+  const ffReadyBefore = await text('[data-testid=clip-ready]');
+  for (const paused of [false, true]) {
+    before = downloaded();
+    await tap('[data-testid=clip-start]');
+    await b.waitFor(`document.querySelector('[data-testid=clip-status]')?.textContent.includes('正在录制')`, { what: '正在录制' });
+    await sleep(2000);
+    if (paused) {
+      await tapText('暂停', '[data-testid=clip-live] button');
+      await b.waitFor(`document.querySelector('[data-testid=clip-status]')?.textContent.includes('已暂停')`, { what: '已暂停' });
+    }
+    const ffButtons = await b.exec(`return [...document.querySelectorAll('[data-testid=clip-live] .row button')].map((e) => e.textContent.trim());`);
+    check(JSON.stringify(ffButtons) === JSON.stringify([paused ? '继续' : '暂停', '■ 停止并保存', 'Capture', '取消']), `${paused ? '暂停着' : '录制中'}：按钮行是 ${ffButtons.join(' | ')}`);
+    await tap('[data-testid=clip-cancel]');
+    await b.waitFor(`!document.querySelector('[data-testid=clip-live]') && !!document.querySelector('[data-testid=clip-start]')`, { what: '取消后回到开始录制之前' });
+    // 停止后直接保存是开着的：给可能冒出来的下载留够时间
+    await sleep(2000);
+    check(downloaded().length === before.length, `${paused ? '暂停着' : '录制中'}点"取消"：Firefox 没有存下任何文件`);
+    check(
+      (await text('[data-testid=clip-status]')) === ffStatusBefore && (await text('[data-testid=clip-ready]')) === ffReadyBefore,
+      `状态和开始之前一样（"${ffStatusBefore}"），之前录好的那一段原样还在`,
+    );
+    let ffBadge = await ffClipBadge();
+    for (let i = 0; i < 30 && ffBadge !== ''; i++) {
+      await sleep(100);
+      ffBadge = await ffClipBadge();
+    }
+    check(ffBadge === '', `工具栏图标上的 REC 清掉了（实际："${ffBadge}"）`);
+    const ffLog = await b.run(`return (await browser.storage.local.get('clipLog')).clipLog ?? [];`);
+    check(ffLog.length === 1, '"最近录过的片段"没有多记一笔');
+  }
+  const afterCancelPlaying = await (async () => {
+    await b.switchTo(watch);
+    const r = await b.exec(`const v = document.querySelector('video'); return { muted: v.muted, volume: v.volume, paused: v.paused };`);
+    await b.switchTo(handles.panel);
+    return r;
+  })();
+  check(!afterCancelPlaying.paused && !afterCancelPlaying.muted && afterCancelPlaying.volume === 1, '取消没有动视频：照常播放，没有静音、没有改音量');
+
   console.log('\n[Capture：按视频真实尺寸存 PNG，同时放进剪贴板]');
   // mock 播放页的片源只有声音：现场录一段左红右蓝的 1920×1080 视频换上，页面上只显示 320×180
   await b.switchTo(watch);
