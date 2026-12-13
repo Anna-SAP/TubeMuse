@@ -126,6 +126,8 @@ export const SUBTITLE_VIDEOS = [
   { id: 'clipSpa00001', seconds: 20, captions: 'yes' },
   { id: 'clipPreroll1', seconds: 30, captions: 'yes' },
   { id: 'clipShot0001', seconds: 14, captions: 'yes' },
+  // 取消：录制中、暂停着各取消一次，再照常录一段（够长，中途不会放完）
+  { id: 'clipCancel01', seconds: 40, captions: 'yes' },
 ];
 
 /**

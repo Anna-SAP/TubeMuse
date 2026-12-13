@@ -1,4 +1,4 @@
-// 片段录制：当前标签页这个视频的录制控制（自由录制 / 按时间段截取）、Capture 截图、录好的片段（保存 / 丢弃）、最近录过的片段。
+// 片段录制：当前标签页这个视频的录制控制（自由录制 / 按时间段截取；录制中可暂停、停止或取消）、Capture 截图、录好的片段（保存 / 丢弃）、最近录过的片段。
 // 录制在 YouTube 播放页（含 Shorts）、小红书笔记详情、X 帖子页（或首页信息流）、酷播播放页、Instagram 首页信息流、抖音精选页、搜索结果页、B 站播放页、优酷播放页、腾讯视频播放页或爱奇艺播放页里的录制脚本完成，这里只经消息控制它；录过的片段记录来自本机存储（只有元数据）。
 // Capture 的 PNG 由录制脚本截好传回，在这里交给浏览器保存：下载要算在你刚点过的这个页面上，Chrome 才不会拦（见 DECISIONS §50）。
 // 同一张图同时放进系统剪贴板，切到别的应用可以直接粘贴（见 DECISIONS §62）。
@@ -349,7 +349,8 @@ export function ClipsView() {
                   {state.format}
                   {state.burn ? ' · 带字幕' : ''} · 单段上限 {formatTimecode(state.maxSec)}
                 </div>
-                <div class="row">
+                {/* 四个按钮：侧边栏拉得很窄时折到下一行，不挤出面板 */}
+                <div class="row wrap">
                   {state.waiting === 'user' ? (
                     <button class="btn" disabled={busy || state.phase === 'finishing'} onClick={() => void send({ type: CLIP_MSG.resume })}>
                       继续
@@ -363,6 +364,16 @@ export function ClipsView() {
                     ■ {state.autoSave ? '停止并保存' : '停止'}
                   </button>
                   {captureButton}
+                  {/* 取消（DECISIONS §108）：录制中、暂停着都能点；这一段直接丢掉，不保存、不下载，回到开始录制之前 */}
+                  <button
+                    class="btn"
+                    data-testid="clip-cancel"
+                    disabled={busy || state.phase === 'finishing'}
+                    title="放弃这一段：录到的内容直接丢掉，不保存、不下载"
+                    onClick={() => void send({ type: CLIP_MSG.cancel })}
+                  >
+                    取消
+                  </button>
                 </div>
               </div>
             )}

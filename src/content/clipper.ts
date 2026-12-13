@@ -23,7 +23,8 @@
 //    暂停、缓冲、标签页在后台时自动暂停录制；切到别的视频（小红书：关掉这篇笔记；X：离开这条帖子；酷播：换一部或换一集；
 //    Instagram：离开首页；抖音：划到下一条或关掉这条视频；B 站：换一集、换一 P 或连播到下一个视频；优酷、腾讯视频、爱奇艺：换一集或自动播下一集）时这一段自动结束。
 // 3. 录好的片段只在这个页面的内存里；你点"保存"（或开着"停止后直接保存"）时由浏览器存进下载文件夹，
-//    之后只把文件名、时间段、大小交给扩展后台记一笔。本脚本不发任何网络请求、不改动页面
+//    之后只把文件名、时间段、大小交给扩展后台记一笔。录制中（或暂停着）点"取消"时这一段直接丢掉：不保存、不下载、不记一笔（见 cancelRecording）。
+//    本脚本不发任何网络请求、不改动页面
 //    （画布和下载链接都不放进页面），除了自己的下载链接不点击任何东西，构建时自动检查。
 // 4. 读取的页面信息只有：播放器状态、页面标题（只用来显示和起文件名）、开启字幕烧录时播放器里当时显示的字幕文字；
 //    X、Instagram 首页信息流上另读锁定的视频所在那一条帖子的链接、作者名和正文（显示、起文件名、记下回到帖子的链接），别的帖子不读；
@@ -1139,6 +1140,34 @@ function stopRecording(reason: ClipStopReason): void {
   broadcast();
 }
 
+/**
+ * 取消这一段（用户 2026-12-13 要求，见 DECISIONS §108）：录制中、暂停着（你按的暂停、广告、缓冲等自动暂停）都能取消。
+ * 录到的内容直接丢掉——不生成片段、不保存、不下载、不记一笔；录音机、画布、取来的音视频流、声音处理（含混进来的配音）
+ * 和录到的数据全部释放，状态回到开始录制之前（工具栏的 REC 随下面这次推送清掉）。
+ * 开始之前就有的东西不动：上一段录好、还没释放的片段，Capture 截好的图，视频本身（按时间段截取时跳到的起点不跳回去）。
+ */
+function cancelRecording(): void {
+  const r = rec;
+  if (!r) return;
+  rec = undefined;
+  // 先摘掉回调：录音机停下时还会交来最后一块数据、触发 onstop（finish 会把这一段做成片段，开着"停止后直接保存"时还会存下）
+  r.recorder.ondataavailable = null;
+  r.recorder.onerror = null;
+  r.recorder.onstop = null;
+  if (r.recorder.state !== 'inactive') {
+    try {
+      r.recorder.stop();
+    } catch {
+      // 已经停了
+    }
+  }
+  cleanup(r);
+  r.chunks = [];
+  r.bytes = 0;
+  lastError = undefined;
+  broadcast();
+}
+
 function cleanup(r: Recording): void {
   if (r.frameHandle !== undefined) r.video.cancelVideoFrameCallback(r.frameHandle);
   if (r.fallbackTimer) clearInterval(r.fallbackTimer);
@@ -1546,6 +1575,10 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
       return false;
     case CLIP_MSG.stop:
       stopRecording('user');
+      reply();
+      return false;
+    case CLIP_MSG.cancel:
+      cancelRecording();
       reply();
       return false;
     case CLIP_MSG.save:

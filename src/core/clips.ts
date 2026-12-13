@@ -26,6 +26,8 @@ export const CLIP_MSG = {
   pause: 'tubemuse:clips:pause',
   resume: 'tubemuse:clips:resume',
   stop: 'tubemuse:clips:stop',
+  /** 取消这一段（录制中、暂停着都行）：丢掉录到的内容，不生成片段、不保存、不下载（DECISIONS §108） */
+  cancel: 'tubemuse:clips:cancel',
   save: 'tubemuse:clips:save',
   discard: 'tubemuse:clips:discard',
   /** 快捷键：没在录就开始自由录制，在录就停止 */
