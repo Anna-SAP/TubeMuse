@@ -641,7 +641,11 @@ export async function subtitles(t) {
   const flakyTt = (/** @type {string} */ lang) => ourTt('ccFlaky00007').filter((r) => r.query.lang === lang).length;
   await ccStatus.filter({ hasText: '响应很慢' }).waitFor({ timeout: 30000 });
   const slowText = (await ccStatus.textContent()) ?? '';
-  const slowChip = (await cc.locator('[data-tubemuse="multicc"] .status').textContent()) ?? '';
+  // 侧边栏的状态和播放器里的提示是同一轮里先后各读一次时钟算的"已等几秒"：8 秒的坎正好落在两次之间时，
+  // 侧边栏先说"响应很慢"，播放器里的提示要到下一轮（0.25 秒后）才跟上（2026-12-13 CI 上碰到过）。等它跟上再核对，不是马上读
+  const slowChipEl = cc.locator('[data-tubemuse="multicc"] .status');
+  await slowChipEl.filter({ hasText: '响应很慢' }).waitFor({ timeout: 2000 }).catch(() => undefined);
+  const slowChip = (await slowChipEl.textContent()) ?? '';
   check(/YouTube 的字幕接口响应很慢，已等 \d+ 秒/.test(slowText) && slowChip.includes('响应很慢'), `一种都还没读到、请求等了 8 秒以上：侧边栏与播放器里都说明是 YouTube 那边慢（${slowText}）`);
   await ccStatus.filter({ hasText: '正在显示 1 种语言' }).waitFor({ timeout: 15000 });
   const flakyOpts = (await panel.getByTestId('multicc-langs').textContent()) ?? '';

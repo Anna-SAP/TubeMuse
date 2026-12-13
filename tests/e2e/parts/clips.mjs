@@ -321,13 +321,20 @@ export async function clips(t) {
   check(badgeAfterCancel === '', `工具栏图标上的 REC 清掉了（实际："${badgeAfterCancel}"）`);
   check(JSON.stringify(await clipLog()) === JSON.stringify(cancelLogBefore), '"最近录过的片段"没有多记一笔');
 
-  // 取消之后照常能录：新的一段只有它自己，不带取消掉的那 3 秒
+  // 取消之后照常能录：新的一段只有它自己，不带取消掉的那 3 秒。
+  // 不拿固定的上限去比（机器慢时从点开始到停下本来就不止 2 秒，CI 上录出过 4.1 秒）：比的是这一次从点开始到存下的真实时间——
+  // 取消掉的内容要是混进来，文件会比它长出 3 秒左右
+  const afterCancelStartedAt = Date.now();
   await panel.getByTestId('clip-start').click();
   await clipStatus.filter({ hasText: '正在录制' }).waitFor({ timeout: 10000 });
   await clipPage.waitForTimeout(2000);
   const [afterCancelDl] = await Promise.all([clipPage.waitForEvent('download', { timeout: 15000 }), panel.getByTestId('clip-stop').click()]);
+  const afterCancelWall = (Date.now() - afterCancelStartedAt) / 1000;
   const afterCancel = await analyzeClip(clipPage, /** @type {string} */ (await afterCancelDl.path()));
-  check(afterCancel.duration > 1.4 && afterCancel.duration < 3.5 && afterCancel.rms > 0.02, `取消之后再录一段，照常保存：${afterCancelDl.suggestedFilename()}（${afterCancel.duration.toFixed(1)} 秒，只有这一段，有声音）`);
+  check(
+    afterCancel.duration > 1.4 && afterCancel.duration < afterCancelWall + 1 && afterCancel.rms > 0.02,
+    `取消之后再录一段，照常保存：${afterCancelDl.suggestedFilename()}（${afterCancel.duration.toFixed(1)} 秒，不超过这一次从点开始到存下的 ${afterCancelWall.toFixed(1)} 秒：取消掉的那 3 秒没有混进来；有声音）`,
+  );
   await panel.getByTestId('clip-saved').waitFor({ timeout: 5000 });
   const logAfterSave = await clipLog();
   check(logAfterSave.length === cancelLogBefore.length + 1 && logAfterSave[0].fileName === afterCancelDl.suggestedFilename(), '这一段照常记进"最近录过的片段"');
