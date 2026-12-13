@@ -133,6 +133,15 @@ export const YOUKU_PAGES: readonly string[] = ['https://v.youku.com/'];
 export const QQ_PAGES: readonly string[] = ['https://v.qq.com/'];
 
 /**
+ * 爱奇艺网页版（2026-12-12 新增，见 DECISIONS §107）：片段录制脚本注入的页面，录播放页（/v_<视频ID>.html，剧集、电影、综艺、动漫、纪录片等）
+ * 播放器里正在看的这个视频。站内的 /tvg/to_page_url?… 是服务器跳转到播放页；换集、放完自动播下一集都不重新加载页面（当天实测，
+ * 网址用 History API 换成那一集的），所以注入范围是整个 www.iqiyi.com，脚本自己只认播放页。首页、频道页顶上自动播放的预览不录；
+ * 专辑介绍页（/a_<专辑ID>.html）上没有播放器。
+ * 只用于内容脚本的 matches 与核对消息来源：扩展不向这个站点发任何请求，所以不在 ENDPOINTS（connect-src / host_permissions）里。
+ */
+export const IQIYI_PAGES: readonly string[] = ['https://www.iqiyi.com/'];
+
+/**
  * Suno（2026-12-05 新增，见 DECISIONS §98）：「Suno」页的页面脚本注入的站点。脚本只读页面底部播放条上的这首歌（歌曲 ID、标题、
  * 作者、封面地址）和 Suno 播放器 <audio> 的时长、播放 / 暂停，供侧边栏一键收藏。Suno 是单页应用，在站内换页不重新加载，
  * 播放条一直在，所以注入范围是整个站，脚本自己只看播放条。
@@ -159,7 +168,7 @@ export const XYZ_PAGES: readonly string[] = ['https://www.xiaoyuzhoufm.com/'];
 
 /**
  * 故事（2026-11-18 新增，见 DECISIONS §88）：这些站各有自己的约定（YouTube 只走官方接口；小红书、Gmail、Instagram、抖音、B 站、
- * 小宇宙、酷播、优酷（2026-11-18 起，DECISIONS §89）、腾讯视频（2026-12-02 起，DECISIONS §95）、Suno（2026-12-05 起，DECISIONS §98）的脚本各读什么都写死了），故事的页面读取函数在这些网址上一个字都不读，直接说"这个站不读"。X 帖子页单独处理（只读那一条帖子）。
+ * 小宇宙、酷播、优酷（2026-11-18 起，DECISIONS §89）、腾讯视频（2026-12-02 起，DECISIONS §95）、Suno（2026-12-05 起，DECISIONS §98）、爱奇艺（2026-12-12 起，DECISIONS §107）的脚本各读什么都写死了），故事的页面读取函数在这些网址上一个字都不读，直接说"这个站不读"。X 帖子页单独处理（只读那一条帖子）。
  */
 export const STORY_SKIP_PAGES: readonly string[] = [
   'https://www.youtube.com/',
@@ -173,6 +182,7 @@ export const STORY_SKIP_PAGES: readonly string[] = [
   ...BILI_PAGES,
   ...YOUKU_PAGES,
   ...QQ_PAGES,
+  ...IQIYI_PAGES,
   ...XYZ_PAGES,
   ...SUNO_PAGES,
 ];

@@ -21,10 +21,13 @@ import {
   formatTimecode,
   frameTimestamp,
   igProfileName,
+  iqiyiFreshSource,
+  iqiyiTitle,
   isBiliPage,
   isDouyinPage,
   isIgHomeUrl,
   isIgPage,
+  isIqiyiPage,
   isKubbAd,
   isKubbPage,
   isQqPage,
@@ -38,6 +41,7 @@ import {
   parseBiliUrl,
   parseDouyinUrl,
   parseIgPostUrl,
+  parseIqiyiUrl,
   parseKubbPlayUrl,
   parseQqUrl,
   parseTimecode,
@@ -1753,6 +1757,229 @@ describe('腾讯视频（v.qq.com）', () => {
     const saved = await recordSavedClip(ctx, { ...record, url: `${PAGE}?ptag=abc` }, 'qq');
     expect(saved).toMatchObject({ site: 'qq', videoId: VID, url: PAGE });
     expect((await stores.clipLog.read(ctx.kv)).map((x) => x.id)).toEqual(['clip_qq']);
+  });
+});
+
+describe('爱奇艺（www.iqiyi.com）', () => {
+  // 2026-12-12 实测的 ID：用户举的例子（《终极笔记》）、《拔刺》第 1 集、它放完后自动播的"第2集预告"
+  const VID = '1hgyraojqjc';
+  const VID1 = '1c492yoc6wo';
+  const VID2 = '11yl3fe4xqg';
+  const PAGE = `https://www.iqiyi.com/v_${VID}.html`;
+  const KW_TAIL = '在线观看, 高清, 完整, 免费, 视频播放';
+  const record = {
+    id: 'clip_iqiyi',
+    videoId: VID,
+    title: '终极笔记 第1集 吴邪收到神秘录像带',
+    mode: 'free',
+    start: 40,
+    end: 70,
+    durationSec: 30,
+    bytes: 3_800_000,
+    format: 'WebM（VP9 + Opus）',
+    fileName: '终极笔记 第1集 吴邪收到神秘录像带_00m40s-01m10s.webm',
+    burned: false,
+    savedAt: 1_700_000_000_000,
+  };
+
+  it('判断站点：只认 www.iqiyi.com 本身；别的爱奇艺域名不算', () => {
+    expect(isIqiyiPage(PAGE)).toBe(true);
+    expect(isIqiyiPage('https://www.iqiyi.com/')).toBe(true);
+    expect(isIqiyiPage('https://www.iqiyi.com/dianshiju/')).toBe(true);
+    expect(isIqiyiPage(`https://m.iqiyi.com/v_${VID}.html`)).toBe(false);
+    expect(isIqiyiPage(`https://iqiyi.com/v_${VID}.html`)).toBe(false);
+    expect(isIqiyiPage('https://www.iq.com/play/abc')).toBe(false);
+    expect(isIqiyiPage(`https://www.iqiyi.com.evil.example/v_${VID}.html`)).toBe(false);
+    expect(isQqPage(PAGE)).toBe(false);
+    expect(isYoukuPage(PAGE)).toBe(false);
+  });
+
+  it('播放页（用户举的例子，带着 e2、qyTrace）：ID 是视频 ID，链接只留 /v_<视频ID>.html，查询参数去掉', () => {
+    expect(parseIqiyiUrl(`${PAGE}?e2=1d4e4a8c9b&qyTrace=CgoxNzY1NTEyMzQ1Egd3d3dfcGNh`)).toEqual({ id: VID, url: PAGE });
+    expect(parseIqiyiUrl(PAGE)).toEqual({ id: VID, url: PAGE });
+    expect(parseIqiyiUrl(`${PAGE}?cschn=1&cxid=abc&posterid=1&rpage=home&block=pca_recommend&vfrm=pcw_home#comment`)?.url).toBe(PAGE);
+    // 实测：在选集里点另一集、放完自动播下一集，网址都换成那一集的 /v_<另一个 ID>.html（不重新加载页面）
+    expect(parseIqiyiUrl(`https://www.iqiyi.com/v_${VID1}.html`)).toEqual({ id: VID1, url: `https://www.iqiyi.com/v_${VID1}.html` });
+    // 10 位的 ID 也有
+    expect(parseIqiyiUrl('https://www.iqiyi.com/v_ghn8y6x05s.html')?.id).toBe('ghn8y6x05s');
+  });
+  it('不是播放页、ID 写得不对、不是爱奇艺的网址：不认', () => {
+    for (const url of [
+      'https://www.iqiyi.com/',
+      'https://www.iqiyi.com/dianshiju/',
+      // 专辑介绍页：上面没有播放器
+      'https://www.iqiyi.com/a_19rrhb3xvl.html',
+      // 站内的跳转链接：服务器跳到播放页，到了播放页才认
+      'https://www.iqiyi.com/tvg/to_page_url?album_id=1234567890&cschn=1',
+      // 实测：不带 .html、后面多一个斜杠的都是 404
+      `https://www.iqiyi.com/v_${VID}`,
+      `https://www.iqiyi.com/v_${VID}.html/`,
+      `https://www.iqiyi.com/v_${VID}.html/extra`,
+      `https://www.iqiyi.com/x/v_${VID}.html`,
+      'https://www.iqiyi.com/v_.html',
+      'https://www.iqiyi.com/v_abc.html',
+      'https://www.iqiyi.com/v_1hgy-aojqjc.html',
+      'https://www.iqiyi.com/v_..%2F..%2Fx.html',
+      `https://www.iqiyi.com/w_${VID}.html`,
+      `https://www.iqiyi.com/search?q=v_${VID}.html`,
+      `https://m.iqiyi.com/v_${VID}.html`,
+      `http://www.iqiyi.com/v_${VID}.html`,
+      `https://www.iqiyi.com.evil.example/v_${VID}.html`,
+      `https://www.iqiyi.com@evil.example/v_${VID}.html`,
+      'not a url',
+    ]) {
+      expect(parseIqiyiUrl(url)).toBeUndefined();
+    }
+  });
+
+  it('标题（2026-12-12 真实页面的写法）：电视剧的页面标题只有剧名，这一集的名字来自页面声明的关键词', () => {
+    // 电视剧：页面标题里没有第几集，换集时也不变
+    expect(iqiyiTitle('终极笔记-电视剧全集-完整版视频在线观看-爱奇艺', `爱奇艺, 终极笔记, 第1集 吴邪收到神秘录像带, 电视剧, ${KW_TAIL}`)).toBe('终极笔记 第1集 吴邪收到神秘录像带');
+    expect(iqiyiTitle('拔刺-电视剧全集-完整版视频在线观看-爱奇艺', `爱奇艺, 拔刺, 第1集 殊途命运 由此开始, 电视剧, ${KW_TAIL}`)).toBe('拔刺 第1集 殊途命运 由此开始');
+    // 综艺、动漫
+    expect(iqiyiTitle('《打歌2026·X舞台》第13期-综艺节目-完整版视频在线观看-爱奇艺', `爱奇艺, 打歌2026·X舞台, 第13期 翟潇闻新歌首演沉浸深情日落, 综艺, ${KW_TAIL}`)).toBe('打歌2026·X舞台 第13期 翟潇闻新歌首演沉浸深情日落');
+    expect(iqiyiTitle('《一年一度笑声大会》-综艺节目-完整版视频在线观看-爱奇艺', `爱奇艺, 一年一度笑声大会, “逮个乐子”后台探班直播, 综艺, ${KW_TAIL}`)).toBe('一年一度笑声大会 “逮个乐子”后台探班直播');
+    expect(iqiyiTitle('择日飞升第1集-动漫-全集视频在线观看-爱奇艺', `爱奇艺, 择日飞升, 第1集 捕蛇者许应, 动漫, ${KW_TAIL}`)).toBe('择日飞升 第1集 捕蛇者许应');
+    // 纪录片：页面标题里只有这一集的名字，节目名在关键词里
+    expect(iqiyiTitle('第1集 1个女人和32个男人-纪录片-完整版视频在线观看-爱奇艺', `爱奇艺, 奇闻录, 第1集 1个女人和32个男人, 纪录片, ${KW_TAIL}`)).toBe('奇闻录 第1集 1个女人和32个男人');
+    // 电影：关键词里没有"这一集的名字"那一项
+    expect(iqiyiTitle('疍家风云-电影-完整版视频在线观看-爱奇艺', `爱奇艺, 疍家风云, 电影, ${KW_TAIL}`)).toBe('疍家风云');
+    // 预告：这一集的名字自己带着节目名（中间两个空格），不重复写
+    expect(iqiyiTitle('拔刺-电视剧全集-完整版视频在线观看-爱奇艺', `爱奇艺, 拔刺, 拔刺  第2集预告, 电视剧, ${KW_TAIL}`)).toBe('拔刺 第2集预告');
+    // 这一集的名字里自己带逗号：后面的几段都算它的
+    expect(iqiyiTitle('某节目-综艺节目-完整版视频在线观看-爱奇艺', `爱奇艺, 某节目, 第3期 上, 下, 综艺, ${KW_TAIL}`)).toBe('某节目 第3期 上 下');
+  });
+  it('标题：关键词不是播放页的那种写法时退回页面标题；页面刚打开、首页、频道页不当标题', () => {
+    // 实测：页面刚打开的两三秒里，关键词和标题都是全站通用的那一串
+    const GENERIC_KW = '爱奇艺, 在线观看, 高清视频, 热门电影, 电视剧, 综艺, 动漫, 纪录片, 儿童, 微剧短剧, 资讯';
+    expect(iqiyiTitle('爱奇艺-在线视频网站-海量正版高清视频在线观看', GENERIC_KW)).toBe('');
+    expect(iqiyiTitle('爱奇艺 iQIYI-热门独播剧集在线观看', GENERIC_KW)).toBe('');
+    expect(iqiyiTitle('爱奇艺-电影频道-海量正版高清电影在线观看', '')).toBe('');
+    expect(iqiyiTitle('爱奇艺', '')).toBe('');
+    expect(iqiyiTitle('', '')).toBe('');
+    // 关键词还是通用的那一串、标题已经换好：用页面标题（去掉"-频道-宣传语-爱奇艺"）
+    expect(iqiyiTitle('拔刺-电视剧全集-完整版视频在线观看-爱奇艺', GENERIC_KW)).toBe('拔刺');
+    expect(iqiyiTitle('《打歌2026·X舞台》第13期-综艺节目-完整版视频在线观看-爱奇艺', '')).toBe('《打歌2026·X舞台》第13期');
+    expect(iqiyiTitle('择日飞升第1集-动漫-全集视频在线观看-爱奇艺', '')).toBe('择日飞升第1集');
+    // 标题里自己带连字符：只去掉结尾那三段
+    expect(iqiyiTitle('X-战警-电影-完整版视频在线观看-爱奇艺', '')).toBe('X-战警');
+    // 专辑介绍页那种关键词（没有打头的"爱奇艺"）不认
+    expect(iqiyiTitle('摇着尾巴说爱你-综艺-高清正版视频在线观看-爱奇艺', '摇着尾巴说爱你,摇着尾巴说爱你高清视频,摇着尾巴说爱你全集')).toBe('摇着尾巴说爱你');
+    // 认不出的写法：只去掉结尾的"-爱奇艺"；没有站名的原样留着；开头的通知数去掉
+    expect(iqiyiTitle('某个视频-爱奇艺', '')).toBe('某个视频');
+    expect(iqiyiTitle('没有站名的标题', '')).toBe('没有站名的标题');
+    expect(iqiyiTitle('(3) 疍家风云-电影-完整版视频在线观看-爱奇艺', '')).toBe('疍家风云');
+    // 关键词缺节目名、缺频道：不认，退回页面标题
+    expect(iqiyiTitle('疍家风云-电影-完整版视频在线观看-爱奇艺', `爱奇艺, , 电影, ${KW_TAIL}`)).toBe('疍家风云');
+    expect(iqiyiTitle('疍家风云-电影-完整版视频在线观看-爱奇艺', `爱奇艺, 疍家风云, ${KW_TAIL}`)).toBe('疍家风云');
+  });
+  it('只有页面标题时（titleFromDocumentTitle）：按爱奇艺的规则去掉结尾；别的站的规则不串', () => {
+    expect(titleFromDocumentTitle('疍家风云-电影-完整版视频在线观看-爱奇艺', 'iqiyi')).toBe('疍家风云');
+    expect(titleFromDocumentTitle('爱奇艺-在线视频网站-海量正版高清视频在线观看', 'iqiyi')).toBe('');
+    expect(titleFromDocumentTitle('疍家风云-电影-完整版视频在线观看-爱奇艺')).toBe('疍家风云-电影-完整版视频在线观看-爱奇艺');
+    expect(titleFromDocumentTitle('疍家风云-电影-完整版视频在线观看-爱奇艺', 'qq')).toBe('疍家风云-电影-完整版视频在线观看-爱奇艺');
+  });
+  it('文件名：标题_起点-终点；没有标题时用 iqiyi-ID', () => {
+    expect(clipFileName('终极笔记 第1集 吴邪收到神秘录像带', VID, 40, 70, 'webm', 'iqiyi')).toBe('终极笔记 第1集 吴邪收到神秘录像带_00m40s-01m10s.webm');
+    expect(clipFileName(undefined, VID, 5, 15, 'mp4', 'iqiyi')).toBe(`iqiyi-${VID}_00m05s-00m15s.mp4`);
+    expect(captureFileName('拔刺 第1集 殊途命运 由此开始', VID1, 30.804, 12, 'iqiyi')).toBe('拔刺 第1集 殊途命运 由此开始_00-00-30-804_original_00012.png');
+  });
+
+  it('不能录的原因用人话说：不是播放页 / 没找到视频', () => {
+    expect(clipUnavailable('iqiyi', { enabled: true, videoId: null, hasVideo: false })).toContain('不是爱奇艺的播放页');
+    expect(clipUnavailable('iqiyi', { enabled: true, videoId: VID, hasVideo: false })).toContain('没找到播放器里的视频');
+    expect(clipUnavailable('iqiyi', { enabled: true, videoId: VID, hasVideo: true })).toBeUndefined();
+    expect(clipUnavailable('iqiyi', { enabled: false, videoId: VID, hasVideo: true })).toContain('已在设置中关闭');
+  });
+  it('开始录制：播放页上自由录制、按时间段截取都能开始（广告时不让按时间段截取在录制脚本里，e2e 覆盖）；不是播放页时说明原因', () => {
+    const c: ClipStartContext = { site: 'iqiyi', enabled: true, videoId: VID, hasVideo: true, busy: false, duration: 1199, currentTime: 31, ended: false, maxSec: 600 };
+    expect(checkClipStart({ mode: 'free' }, c)).toBeUndefined();
+    expect(checkClipStart({ mode: 'range', start: 60, end: 90 }, c)).toBeUndefined();
+    // 实测：两条广告之间这个 <video> 短暂清空，时长读不到（NaN）：自由录制照样能开始，等正片
+    expect(checkClipStart({ mode: 'free' }, { ...c, duration: Number.NaN, currentTime: 0 })).toBeUndefined();
+    expect(checkClipStart({ mode: 'free' }, { ...c, videoId: null })).toContain('不是爱奇艺的播放页');
+  });
+  it('Capture：广告时不截；受保护、画面没准备好、不是播放页时说明原因', () => {
+    const ctx: ClipCaptureContext = { site: 'iqiyi', enabled: true, videoId: VID, hasVideo: true, ad: false, drm: false, ready: true };
+    expect(checkCapture(ctx)).toBeUndefined();
+    expect(checkCapture({ ...ctx, ad: true })).toContain('广告');
+    expect(checkCapture({ ...ctx, drm: true })).toContain('DRM');
+    expect(checkCapture({ ...ctx, ready: false })).toContain('画面还没准备好');
+    expect(checkCapture({ ...ctx, videoId: null })).toContain('不是爱奇艺的播放页');
+  });
+  it('片头广告（和正片用同一个 <video> 放，一组好几条）：录制等着，放完接着录；换一集或自动播下一集时这一段结束', () => {
+    const control: ClipControl = { mode: 'free', videoId: VID1, recordedSec: 0, bytes: 0, maxSec: 600, maxBytes: CLIPS.maxBytes, userPaused: false };
+    // 广告在放：这个 <video> 的进度、时长都是广告的
+    const ad: ClipSample = { videoId: VID1, currentTime: 12, paused: false, ended: false, seeking: false, ready: true, ad: true, visible: true, duration: 30 };
+    expect(decideClip(control, ad)).toEqual({ kind: 'wait', why: 'ad' });
+    // 一条广告放到头（万一报"播完"）、两条之间 <video> 清空着：都还是广告，不算视频播完
+    expect(decideClip(control, { ...ad, currentTime: 30, ended: true })).toEqual({ kind: 'wait', why: 'ad' });
+    expect(decideClip(control, { ...ad, currentTime: 0, paused: true, ready: false, duration: Number.NaN })).toEqual({ kind: 'wait', why: 'ad' });
+    // 倒计时撤掉、正片还没换上来的一瞬间：等着，不录
+    expect(decideClip(control, { ...ad, ad: false, currentTime: 0, paused: true, ready: false, duration: Number.NaN }).kind).toBe('wait');
+    // 正片换上来了
+    const main: ClipSample = { ...ad, ad: false, currentTime: 0.4, duration: 1199 };
+    expect(decideClip(control, main)).toEqual({ kind: 'record' });
+    const recording = { ...control, recordedSec: 4, bytes: 1000 };
+    // 换一集、自动播下一集：网址里的视频 ID 变了（<video> 还是同一个）
+    expect(decideClip(recording, { ...main, videoId: VID2 })).toEqual({ kind: 'stop', reason: 'video-changed' });
+    // 离开播放页（回到首页）：认不出 ID
+    expect(decideClip(recording, { ...main, videoId: null })).toEqual({ kind: 'stop', reason: 'video-changed' });
+    expect(decideClip(recording, { ...main, currentTime: 1199, ended: true })).toEqual({ kind: 'stop', reason: 'ended' });
+  });
+
+  it('录制记录：ID 与链接对得上才收，链接规范化；站点由后台定，不信记录自己写的', () => {
+    const raw = { ...record, url: `${PAGE}?e2=abc&qyTrace=def`, site: 'youtube' };
+    expect(sanitizeClipRecord(raw, 'iqiyi')).toEqual({ ...record, site: 'iqiyi', url: PAGE });
+    // 对不上：别的集、别的域名、专辑介绍页、没有链接、ID 不是字符串
+    expect(sanitizeClipRecord({ ...raw, url: `https://www.iqiyi.com/v_${VID1}.html` }, 'iqiyi')).toBeNull();
+    expect(sanitizeClipRecord({ ...raw, url: `https://evil.example/v_${VID}.html` }, 'iqiyi')).toBeNull();
+    expect(sanitizeClipRecord({ ...raw, url: 'https://www.iqiyi.com/a_19rrhb3xvl.html' }, 'iqiyi')).toBeNull();
+    expect(sanitizeClipRecord({ ...raw, url: undefined }, 'iqiyi')).toBeNull();
+    expect(sanitizeClipRecord({ ...raw, videoId: 12345 }, 'iqiyi')).toBeNull();
+    // 同样的记录从腾讯视频页面、优酷页面送来：链接对不上，不收
+    expect(sanitizeClipRecord(raw, 'qq')).toBeNull();
+    expect(sanitizeClipRecord(raw, 'youku')).toBeNull();
+  });
+  it('回到这个视频：用记录里的链接；万一没有链接，按 ID 拼出播放页', () => {
+    expect(clipWatchUrl({ site: 'iqiyi', videoId: VID, url: PAGE, start: 40 })).toBe(PAGE);
+    expect(clipWatchUrl({ site: 'iqiyi', videoId: VID, start: 40 })).toBe(PAGE);
+  });
+  it('后台：爱奇艺的片段存进本地，带上站点和链接', async () => {
+    const ctx = { kv: memoryKV(), locker: memoryLocker() } as unknown as AppContext;
+    const saved = await recordSavedClip(ctx, { ...record, url: `${PAGE}?e2=abc&qyTrace=def` }, 'iqiyi');
+    expect(saved).toMatchObject({ site: 'iqiyi', videoId: VID, url: PAGE });
+    expect((await stores.clipLog.read(ctx.kv)).map((x) => x.id)).toEqual(['clip_iqiyi']);
+  });
+
+  it('片源刚换上来、又从头放起的那零点几秒先按广告对待（倒计时比广告的第一帧晚出来 0.1 秒左右）', () => {
+    const fresh = { hasSrc: true, sinceMs: 0, currentTime: 0, duration: Number.NaN };
+    // 广告刚换上来：时长还不知道、知道了是 15 / 30 秒，都先等着
+    expect(iqiyiFreshSource(fresh)).toBe(true);
+    expect(iqiyiFreshSource({ ...fresh, sinceMs: 120, currentTime: 0.12, duration: 15.04 })).toBe(true);
+    expect(iqiyiFreshSource({ ...fresh, sinceMs: CLIPS.iqiyiFreshSourceMs - 1, currentTime: 0.4, duration: 30 })).toBe(true);
+    // 等够了倒计时还没出来：不是认得出的广告，照常录
+    expect(iqiyiFreshSource({ ...fresh, sinceMs: CLIPS.iqiyiFreshSourceMs, currentTime: 0.45, duration: 30 })).toBe(false);
+    expect(iqiyiFreshSource({ ...fresh, sinceMs: 5000, duration: 30 })).toBe(false);
+  });
+
+  it('不该等的时候不等：长视频时长一出来就放行；回到正片中间、拖过进度；第一次看到；片源清空着', () => {
+    const fresh = { hasSrc: true, sinceMs: 0, currentTime: 0, duration: Number.NaN };
+    // 广告放完正片换上来（45 分钟的一集）：时长一出来就放行，开头一帧不少录
+    expect(iqiyiFreshSource({ ...fresh, sinceMs: 30, duration: 2700 })).toBe(false);
+    expect(iqiyiFreshSource({ ...fresh, duration: CLIPS.iqiyiAdMaxSec })).toBe(false);
+    // 比它短的正片（预告、短片）：开头等那零点几秒
+    expect(iqiyiFreshSource({ ...fresh, duration: CLIPS.iqiyiAdMaxSec - 1 })).toBe(true);
+    // 广告放完回到正片中间（片中广告）、从续播位置开始放：位置不在开头，不等
+    expect(iqiyiFreshSource({ ...fresh, currentTime: 600 })).toBe(false);
+    expect(iqiyiFreshSource({ ...fresh, currentTime: 0.5, duration: 60 })).toBe(false);
+    // 第一次看到这个片源（不知道它放了多久）：录制脚本给的是无穷大
+    expect(iqiyiFreshSource({ ...fresh, sinceMs: Number.POSITIVE_INFINITY })).toBe(false);
+    // 两条广告之间、换成正片之前 <video> 清空着：没有东西可录，不算（这时靠的是倒计时还在）
+    expect(iqiyiFreshSource({ ...fresh, hasSrc: false })).toBe(false);
+    // 时间读不出来时不等：宁可漏判，也不一直不录
+    expect(iqiyiFreshSource({ ...fresh, sinceMs: Number.NaN })).toBe(false);
+    expect(iqiyiFreshSource({ ...fresh, currentTime: Number.NaN })).toBe(false);
   });
 });
 
