@@ -739,6 +739,26 @@ try {
     ffPods.length === 11 && ffPods.every((r) => !r.headers.cookie && !r.headers.referer && Object.keys(r.query).length === 0 && (!r.headers.origin || String(r.headers.origin).startsWith('moz-extension://'))),
     `Firefox：每个节目一次请求（${ffPods.length} 次），由扩展页面发出，只带节目 ID，不带 Cookie、Referer`,
   );
+  // 今天发布的单集显示为宝蓝色（DECISIONS §109）：把记着的"津"最新一集的发布时间改成此刻，这一行（只有这一行）变成宝蓝色
+  await b.run(`const { xyzFollows } = await browser.storage.local.get('xyzFollows'); xyzFollows.feeds['5e285480418a84a046275bf2'].episodes[0].pubAt = Date.now(); await browser.storage.local.set({ xyzFollows });`);
+  await b.waitFor(`document.querySelector('[data-testid=xyz-follow-episode][data-today=true]')`, { what: '今天发布的那一集标出来' });
+  const ffToday = await b.exec(
+    `const pad = (n) => String(n).padStart(2, '0'); const d = new Date();
+     return { dark: matchMedia('(prefers-color-scheme: dark)').matches, today: d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()), top: document.querySelector('[data-testid=today]')?.textContent ?? '',
+       rows: [...document.querySelectorAll('[data-testid=xyz-follow-episode]')].map((li) => ({ pid: li.closest('[data-testid=xyz-follow]').dataset.pid, date: li.querySelector('time').textContent, today: li.dataset.today === 'true', dateColor: getComputedStyle(li.querySelector('time')).color, titleColor: getComputedStyle(li.querySelector('a')).color })) };`,
+  );
+  const ffRoyal = ffToday.dark ? 'rgb(138, 164, 255)' : 'rgb(65, 105, 225)';
+  const ffBlue = ffToday.rows.filter((/** @type {any} */ r) => r.today);
+  const ffRest = ffToday.rows.filter((/** @type {any} */ r) => !r.today);
+  check(
+    ffBlue.length === 1 && ffBlue[0].pid === '5e285480418a84a046275bf2' && ffBlue[0].date === ffToday.today && ffBlue[0].dateColor === ffRoyal && ffBlue[0].titleColor === ffRoyal,
+    `Firefox：发布日期是今天（${ffToday.today}）的那一集，日期和标题都是宝蓝色（${ffBlue[0]?.dateColor}）`,
+  );
+  check(
+    ffRest.length === 54 && ffRest.every((/** @type {any} */ r) => r.date !== ffToday.today && r.dateColor === ffRest[0].dateColor && r.titleColor === ffRest[0].titleColor && r.dateColor !== ffRoyal && r.titleColor !== ffRoyal),
+    `Firefox：其他日期的 54 行保持原来的样式（日期 ${ffRest[0]?.dateColor}、标题 ${ffRest[0]?.titleColor}）`,
+  );
+  await b.screenshot(join(shots, '05-xyz-follows-today.png'));
 
   console.log('\n[中文配音：侧边栏选 .m4a → 存进扩展的 IndexedDB → 事件页读出来交给页面 → 页面里用 blob 地址播放、跟随、原声降 20%]');
   await b.switchTo(handles.panel);

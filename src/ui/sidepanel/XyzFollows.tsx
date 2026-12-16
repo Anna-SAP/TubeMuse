@@ -1,9 +1,11 @@
 // 小宇宙"关注的节目"（DECISIONS §94）：名单里每个节目最新的几集（标题 + 发布日期），打开「小宇宙」页就能看到，不用先打开小宇宙。
 // 内容来自小宇宙的公开节目页（services/xyz-follow-service.ts 读，不带 Cookie）；名单和读到的内容只存在本机。
 // 只展示取出来的标题和时间（文字），不渲染节目页里的任何 HTML。
+// 今天发布的单集整行（日期 + 标题）显示为宝蓝色（DECISIONS §109）："今天"就是顶部日期栏的那个本机日期，开着过了零点跟着换。
 
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { XYZ_FOLLOW } from '../../config/defaults';
+import { civilDayKey } from '../../core/lunar';
 import { dayKey, formatDateTime, formatRelative } from '../../core/time';
 import { episodeUrl, podcastUrl } from '../../core/xyz';
 import { followDue, followLabel, latestFetchedAt, type XyzFollow, type XyzFollowFailure, type XyzFollowFeed } from '../../core/xyz-follow';
@@ -11,10 +13,28 @@ import { stores } from '../../services/repo';
 import { addXyzFollow, refreshXyzFollows, removeXyzFollow, type XyzFollowRefreshOptions } from '../../services/xyz-follow-service';
 import { appCtx, asAppError, useStore } from '../shared/app';
 import { Notice } from '../shared/components';
+import { useToday } from './today';
 
 type Note = { kind: 'warn' | 'ok'; text: string; hint?: string };
 
-function FollowItem({ p, feed, failure, busy, manage, onRemove }: { p: XyzFollow; feed: XyzFollowFeed | undefined; failure: XyzFollowFailure | undefined; busy: boolean; manage: boolean; onRemove: () => void }) {
+function FollowItem({
+  p,
+  feed,
+  failure,
+  busy,
+  manage,
+  todayKey,
+  onRemove,
+}: {
+  p: XyzFollow;
+  feed: XyzFollowFeed | undefined;
+  failure: XyzFollowFailure | undefined;
+  busy: boolean;
+  manage: boolean;
+  /** 本机的今天（YYYY-MM-DD），和顶部日期栏是同一天 */
+  todayKey: string;
+  onRemove: () => void;
+}) {
   const ctx = appCtx();
   const label = followLabel(p, feed);
   return (
@@ -39,17 +59,22 @@ function FollowItem({ p, feed, failure, busy, manage, onRemove }: { p: XyzFollow
       {feed ? (
         feed.episodes.length ? (
           <ol class="xyz-follow-eps">
-            {feed.episodes.map((e) => (
-              <li data-testid="xyz-follow-episode">
-                <time class="xyz-follow-date" dateTime={new Date(e.pubAt).toISOString()} title={`发布于 ${formatDateTime(e.pubAt, ctx.timeZone)}（${formatRelative(e.pubAt, ctx.now())}）`}>
-                  {dayKey(e.pubAt, ctx.timeZone)}
-                </time>
-                {/* 退到结构化摘要时没有单集 ID：只能链到节目页 */}
-                <a class="xyz-follow-ep" href={e.eid ? episodeUrl(e.eid) : podcastUrl(p.pid)} target="_blank" rel="noopener noreferrer">
-                  {e.title}
-                </a>
-              </li>
-            ))}
+            {feed.episodes.map((e) => {
+              const date = dayKey(e.pubAt, ctx.timeZone);
+              // 比的就是这一行显示出来的日期：和顶部的日期是同一天才算今天发布
+              const today = date === todayKey;
+              return (
+                <li class={today ? 'xyz-follow-today' : undefined} data-testid="xyz-follow-episode" data-today={today ? 'true' : undefined}>
+                  <time class="xyz-follow-date" dateTime={new Date(e.pubAt).toISOString()} title={`${today ? '今天发布：' : '发布于 '}${formatDateTime(e.pubAt, ctx.timeZone)}（${formatRelative(e.pubAt, ctx.now())}）`}>
+                    {date}
+                  </time>
+                  {/* 退到结构化摘要时没有单集 ID：只能链到节目页 */}
+                  <a class="xyz-follow-ep" href={e.eid ? episodeUrl(e.eid) : podcastUrl(p.pid)} target="_blank" rel="noopener noreferrer">
+                    {e.title}
+                  </a>
+                </li>
+              );
+            })}
           </ol>
         ) : (
           <p class="muted small">这个节目的节目页上还没有单集。</p>
@@ -71,6 +96,7 @@ export function XyzFollowsPanel() {
   const [link, setLink] = useState('');
   const [name, setName] = useState('');
   const autoTried = useRef(false);
+  const todayKey = civilDayKey(useToday());
 
   const enabled = !!settings?.xyz.enabled;
   const auto = enabled && !!settings?.xyz.followAutoRefresh;
@@ -159,7 +185,7 @@ export function XyzFollowsPanel() {
       {state.podcasts.length ? (
         <ul class="xyz-follow-list" data-testid="xyz-follow-list">
           {state.podcasts.map((p) => (
-            <FollowItem key={p.pid} p={p} feed={state.feeds[p.pid]} failure={state.failures[p.pid]} busy={busy} manage={manage} onRemove={() => void removeXyzFollow(ctx, p.pid)} />
+            <FollowItem key={p.pid} p={p} feed={state.feeds[p.pid]} failure={state.failures[p.pid]} busy={busy} manage={manage} todayKey={todayKey} onRemove={() => void removeXyzFollow(ctx, p.pid)} />
           ))}
         </ul>
       ) : (
@@ -170,7 +196,7 @@ export function XyzFollowsPanel() {
         打开这一页时自动更新（{XYZ_FOLLOW.cacheMinutes} 分钟内读过的不再读）
       </label>
       <p class="muted small" data-testid="xyz-follows-source">
-        每个节目列最新 {XYZ_FOLLOW.episodesShown} 集，日期是发布日期。内容来自小宇宙的公开节目页（{host}/podcast/…）：每个节目一次请求，只发节目 ID，不带 Cookie、不用你的小宇宙账号；读到的只存在本机。这份名单只在 TubeMuse
+        每个节目列最新 {XYZ_FOLLOW.episodesShown} 集，日期是发布日期；今天发布的显示为宝蓝色。内容来自小宇宙的公开节目页（{host}/podcast/…）：每个节目一次请求，只发节目 ID，不带 Cookie、不用你的小宇宙账号；读到的只存在本机。这份名单只在 TubeMuse
         里，和你在小宇宙 App 里的订阅互不相干——TubeMuse 不会替你在小宇宙上订阅或取消订阅。
       </p>
     </section>

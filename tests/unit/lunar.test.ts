@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   calendarDay,
+  civilDayKey,
   civilDayOf,
   dateHint,
   dateLine,
@@ -22,6 +23,7 @@ import {
   zodiacOf,
   type CivilDay,
 } from '../../src/core/lunar';
+import { dayKey } from '../../src/core/time';
 
 const day = (y: number, m: number, d: number): CivilDay => ({ y, m, d });
 const line = (y: number, m: number, d: number) => dateLine(calendarDay(day(y, m, d)));
@@ -210,5 +212,31 @@ describe('今天是哪一天：按本机时间，过零点换', () => {
     expect(msUntilNextDay(new Date(2026, 11, 7, 23, 59, 30))).toBe(30_000);
     expect(msUntilNextDay(new Date(2026, 11, 7, 0, 0, 0))).toBe(86_400_000);
     expect(msUntilNextDay(new Date(2026, 11, 31, 12, 0, 0))).toBe(43_200_000);
+  });
+
+  // 小宇宙"关注的节目"里今天发布的单集标成宝蓝色（DECISIONS §109）：拿这一天的 YYYY-MM-DD 和每一行显示的发布日期比
+  it('今天写成 YYYY-MM-DD，月和日补零', () => {
+    expect(civilDayKey(day(2026, 12, 16))).toBe('2026-12-16');
+    expect(civilDayKey(day(2027, 2, 6))).toBe('2027-02-06');
+    expect(civilDayKey(day(1901, 2, 19))).toBe('1901-02-19');
+  });
+
+  it('和列表里显示的发布日期（本机时区的 dayKey）是同一种写法、同一条日界：当天发布的对得上，前一天、后一天的对不上', () => {
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const today = civilDayKey(civilDayOf(new Date(2026, 11, 16, 10, 30)));
+    expect(today).toBe('2026-12-16');
+    // 用户的例子：当天是 2026-12-16 时，#870、#871（12-16 发布）算今天，#869、#868（12-15）不算
+    expect(dayKey(new Date(2026, 11, 16, 0, 0, 0).getTime(), timeZone)).toBe(today);
+    expect(dayKey(new Date(2026, 11, 16, 8, 0, 0).getTime(), timeZone)).toBe(today);
+    expect(dayKey(new Date(2026, 11, 16, 23, 59, 59).getTime(), timeZone)).toBe(today);
+    expect(dayKey(new Date(2026, 11, 15, 23, 59, 59).getTime(), timeZone)).not.toBe(today);
+    expect(dayKey(new Date(2026, 11, 17, 0, 0, 0).getTime(), timeZone)).not.toBe(today);
+    // 一年里每一天的几个时刻都一致（含月初、月末、夏令时切换的日子）
+    for (let i = 0; i < 366; i++) {
+      for (const h of [0, 3, 12, 23]) {
+        const at = new Date(2026, 0, 1 + i, h, 30);
+        expect(dayKey(at.getTime(), timeZone)).toBe(civilDayKey(civilDayOf(at)));
+      }
+    }
   });
 });
