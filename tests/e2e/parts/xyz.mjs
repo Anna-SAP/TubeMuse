@@ -3,7 +3,7 @@
 // 显示方式、点一句跳过去、整集生成与下载、片段快照（进度条标记、卡片、导出图片 / 音频、复制链接、试听）、收藏、收听记录；
 // 可变码率 mp3 跳转后，字幕按实际在放的声音对齐；以及这一页的红线（只读小宇宙 CDN、不带 Cookie、不点页面按钮、不改页面元素）。
 // 关注的节目（DECISIONS §94）：当前标签页不是小宇宙也列出名单里每个节目最新 5 集（标题 + 发布日期），内容读自（仿）小宇宙的公开节目页；
-// 缓存、手动刷新、增删、读不到时照实说明、自动更新可关；请求只带节目 ID。
+// 缓存、手动刷新、增删、读不到时照实说明、自动更新可关；请求只带节目 ID；今天发布的单集显示为宝蓝色（DECISIONS §109）。
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { check, MOCK, shots } from '../harness.mjs';
@@ -154,6 +154,80 @@ export async function xyz(t) {
   await panel.getByTestId('xyz-follows-updated').filter({ hasText: '2 小时前' }).waitFor({ timeout: 5000 });
   await panel.waitForTimeout(1200);
   check(podReqs().length === beforeOff && (await episodeCount()) === 55, '关掉"打开这一页时自动更新"：过期了也不读，之前读到的照样显示');
+
+  // ── 今天发布的单集显示为宝蓝色（DECISIONS §109）──
+  // 趁"自动更新"关着（另开的这一页不会去读节目页）：把这一个页面的时钟拨到最新一集发布那天（本机时区）零点前 12 秒再打开，
+  // 那天发布的那一集整行是宝蓝色，别的日期不变；开着过了零点，"今天"换了，就都不是了。做法同 parts/today.mjs：只换这个页面里的 Date。
+  console.log('\n[小宇宙：关注的节目——今天发布的单集显示为宝蓝色，其他日期不变，过了零点跟着换]');
+  const newest = new Date(jinPage.episodes[0]?.pubDate ?? 0);
+  const pad2 = (/** @type {number} */ n) => String(n).padStart(2, '0');
+  const newestDay = `${newest.getFullYear()}-${pad2(newest.getMonth() + 1)}-${pad2(newest.getDate())}`;
+  const dayEnd = new Date(newest.getFullYear(), newest.getMonth(), newest.getDate() + 1).getTime();
+  /** 每一行：显示的日期、有没有标成今天、日期和标题各是什么颜色 @param {import('playwright').Page} page */
+  const readRows = (page) =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('[data-testid=xyz-follow-episode]')].map((li) => {
+        const time = /** @type {HTMLElement} */ (li.querySelector('time'));
+        const a = /** @type {HTMLElement} */ (li.querySelector('a'));
+        return { date: time.textContent ?? '', today: li.getAttribute('data-today') === 'true', dateColor: getComputedStyle(time).color, titleColor: getComputedStyle(a).color, hint: time.title, underline: getComputedStyle(a).textDecorationLine };
+      }),
+    );
+  const plain = await readRows(panel);
+  const plainColors = { date: plain[0]?.dateColor, title: plain[0]?.titleColor };
+  check(plain.length === 55 && plain.every((r) => !r.today && r.dateColor === plainColors.date && r.titleColor === plainColors.title), `没有哪一集是今天发布的（仿节目页最新一集在 ${newestDay}）：所有行都是原来的样式`);
+  const dated = await context.newPage();
+  dated.on('pageerror', (e) => consoleErrors.push(`xyz today pageerror: ${e.message}`));
+  await dated.addInitScript((target) => {
+    const Real = Date;
+    const shift = target - Real.now();
+    // @ts-ignore 测试里替换页面的 Date
+    globalThis.Date = class extends Real {
+      /** @param {any[]} args */
+      constructor(...args) {
+        // @ts-ignore
+        super(...(args.length ? args : [Real.now() + shift]));
+      }
+      static now() {
+        return Real.now() + shift;
+      }
+    };
+  }, dayEnd - 12_000);
+  await dated.goto(panel.url());
+  await dated.getByRole('tab', { name: '小宇宙' }).click();
+  await dated.waitForFunction(() => document.querySelectorAll('[data-testid=xyz-follow-episode]').length === 55, null, { timeout: 10000 });
+  const topLine = (await dated.getByTestId('today').textContent()) ?? '';
+  check(topLine.startsWith(`${newest.getFullYear()}年${newest.getMonth() + 1}月${newest.getDate()}日`), `另开一页，时钟拨到 ${newestDay} 零点前：顶部的日期是这一天（${topLine.split(' · ')[0]}）`);
+  const ROYAL = 'rgb(65, 105, 225)';
+  const rows = await readRows(dated);
+  const todays = rows.filter((r) => r.today);
+  check(todays.length === 11 && rows.every((r) => r.today === (r.date === newestDay)), `发布日期和顶部日期相同的行标成今天：11 个节目各 1 集（${todays.length} 行），别的日期一行都没标`);
+  check(todays.every((r) => r.dateColor === ROYAL && r.titleColor === ROYAL && r.hint.startsWith('今天发布：')), `今天发布的行，日期和标题都是宝蓝色（${todays[0]?.dateColor}）`);
+  check(
+    rows.filter((r) => !r.today).every((r) => r.dateColor === plainColors.date && r.titleColor === plainColors.title && r.hint.startsWith('发布于 ')),
+    `其他日期的行保持原来的样式（日期 ${plainColors.date}、标题 ${plainColors.title}）`,
+  );
+  await dated.locator('[data-testid=xyz-follow-episode][data-today=true] a').first().hover();
+  const hovered = (await readRows(dated)).find((r) => r.today);
+  check(hovered?.titleColor === ROYAL && hovered.underline === 'underline', '鼠标停在今天发布的标题上：仍是宝蓝色，只加下划线');
+  await dated.mouse.move(0, 0);
+  await dated.getByTestId('xyz-follows').screenshot({ path: join(shots, '60-xyz-follows-today.png') });
+  await dated.emulateMedia({ colorScheme: 'dark' });
+  const dark = (await readRows(dated)).filter((r) => r.today);
+  check(dark.length === 11 && dark.every((r) => r.dateColor === 'rgb(138, 164, 255)' && r.titleColor === 'rgb(138, 164, 255)'), `深色模式下换成浅一些的宝蓝，暗底上看得清（${dark[0]?.dateColor}）`);
+  await dated.getByTestId('xyz-follows').screenshot({ path: join(shots, '60-xyz-follows-today-dark.png') });
+  await dated.emulateMedia({ colorScheme: 'light' });
+  check(podReqs().length === beforeOff, '标颜色不读节目页：一个请求都没发');
+  // 开着过零点：顶部日期换成第二天，这些行就不是"今天"了，不用重新打开
+  await dated.waitForFunction(() => !document.querySelector('[data-testid=xyz-follow-episode][data-today=true]'), null, { timeout: 30_000, polling: 250 }).catch(() => undefined);
+  const after = await readRows(dated);
+  const topAfter = (await dated.getByTestId('today').textContent()) ?? '';
+  check(
+    !topAfter.startsWith(topLine.split(' · ')[0] ?? '') && after.length === 55 && after.every((r) => !r.today && r.dateColor === plainColors.date && r.titleColor === plainColors.title),
+    `开着过了零点（顶部换成 ${topAfter.split(' · ')[0]}）：昨天发布的那几行自己变回原来的样式`,
+  );
+  await dated.close();
+  await panel.bringToFront();
+
   await panel.getByTestId('xyz-follows-auto').check();
   await panel.getByTestId('xyz-follows-updated').filter({ hasText: '刚刚' }).waitFor({ timeout: 20000 });
   await panel.waitForFunction(() => !document.querySelector('[data-testid=xyz-follows-updated]')?.textContent?.includes('正在更新'), null, { timeout: 20000 });

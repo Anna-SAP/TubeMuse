@@ -192,3 +192,6 @@ export function msUntilNextDay(now: Date): number {
 export const civilDayOf = (now: Date): CivilDay => ({ y: now.getFullYear(), m: now.getMonth() + 1, d: now.getDate() });
 
 export const sameCivilDay = (a: CivilDay, b: CivilDay): boolean => a.y === b.y && a.m === b.m && a.d === b.d;
+
+/** 这一天写成 YYYY-MM-DD（和 core/time.ts 的 dayKey 同一种写法）：拿来和列表里显示的日期比是不是今天 */
+export const civilDayKey = (c: CivilDay): string => `${c.y}-${String(c.m).padStart(2, '0')}-${String(c.d).padStart(2, '0')}`;

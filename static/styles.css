@@ -19,6 +19,8 @@
   --no-soft: #fbe5e3;
   --ref: #6d6862;
   --ref-soft: #efedea;
+  /* 宝蓝色：小宇宙"关注的节目"里今天发布的单集（DECISIONS §109） */
+  --royal: #4169e1;
   --radius: 8px;
   --shadow: 0 1px 2px rgb(0 0 0 / 0.06);
   color-scheme: light;
@@ -45,6 +47,7 @@
     --no-soft: #3d2220;
     --ref: #b5afa8;
     --ref-soft: #2c2a28;
+    --royal: #8aa4ff;
     --shadow: none;
     color-scheme: dark;
   }
@@ -2299,6 +2302,12 @@ a.bili-up:hover {
 .xhs-latest-title:hover {
   color: var(--accent);
   text-decoration: underline;
+}
+/* 今天发布的单集：整行（日期 + 标题）宝蓝色，一眼看出哪些节目今天更新了；鼠标停上去仍是宝蓝色，只加下划线 */
+.xyz-follow-today .xyz-follow-date,
+.xyz-follow-today .xyz-follow-ep,
+.xyz-follow-today .xyz-follow-ep:hover {
+  color: var(--royal);
 }
 .xhs-latest {
   margin-top: 6px;
