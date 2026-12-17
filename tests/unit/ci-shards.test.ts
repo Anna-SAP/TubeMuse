@@ -34,6 +34,11 @@ describe('e2e 分组与 CI 一致', () => {
     expect(group?.length).toBeGreaterThan(1);
   });
 
+  it('qqmusic（DECISIONS §111）也会重启浏览器验证收藏还在：排在所在那一组的最后', () => {
+    const group = Object.values(groups).find((g) => g.includes('qqmusic'));
+    expect(group?.at(-1)).toBe('qqmusic');
+  });
+
   it('verify 仍是汇总结果的那个 job，前面的 job 失败或取消时也会跑', () => {
     const verify = ci.slice(ci.indexOf('\n  verify:'));
     expect(verify).toMatch(/needs: \[gate, checks, e2e, firefox, package\]/);

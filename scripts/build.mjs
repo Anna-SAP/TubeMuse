@@ -56,7 +56,7 @@ if (!e2e && existsSync(configPath)) {
 // ── 读取网络出口（把 endpoints.ts 临时编译成 JS 再导入）──
 const endpointsFile = join(root, 'src', 'config', e2e ? 'endpoints.e2e.ts' : 'endpoints.ts');
 const compiled = await esbuild.build({ entryPoints: [endpointsFile], bundle: true, write: false, format: 'esm', platform: 'neutral' });
-const { ENDPOINTS, TRACKED_SITES, DOUBAN_IMAGE_ORIGINS, XYZ_IMAGE_ORIGINS, SUNO_IMAGE_ORIGINS, XHS_PAGES, EMAIL_PAGES, X_PAGES, KUBB_PAGES, IG_PAGES, DOUYIN_PAGES, BILI_PAGES, YOUKU_PAGES, QQ_PAGES, IQIYI_PAGES, XYZ_PAGES, SUNO_PAGES } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`);
+const { ENDPOINTS, TRACKED_SITES, DOUBAN_IMAGE_ORIGINS, XYZ_IMAGE_ORIGINS, SUNO_IMAGE_ORIGINS, XHS_PAGES, EMAIL_PAGES, X_PAGES, KUBB_PAGES, IG_PAGES, DOUYIN_PAGES, BILI_PAGES, YOUKU_PAGES, QQ_PAGES, IQIYI_PAGES, XYZ_PAGES, SUNO_PAGES, QQ_MUSIC_PAGES } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`);
 /** @type {string[]} */
 // 换声的本机伴随服务（127.0.0.1，DECISIONS §103）只在 Chrome 版里：Firefox 版不带这个出口，也不注入换声脚本
 const origins = [...new Set(Object.entries(ENDPOINTS).filter(([name]) => !(firefox && name === 'voiceCompanion')).map(([, u]) => new URL(String(u)).origin))];
@@ -133,6 +133,7 @@ await esbuild.build({
     'content-dub': join(root, 'src', 'content', 'dub.ts'),
     'content-dub-subs': join(root, 'src', 'content', 'dub-subtitles.ts'),
     'content-suno': join(root, 'src', 'content', 'suno.ts'),
+    'content-qqmusic': join(root, 'src', 'content', 'qqmusic.ts'),
     ...(firefox ? {} : { 'content-voice-swap': join(root, 'src', 'content', 'voice-swap.ts') }),
   },
   outdir,
@@ -251,6 +252,7 @@ const manifest = {
     { matches: [...TRACKED_SITES].map((o) => match(`${o}/*`)), js: ['content-dub.js'], run_at: 'document_idle' },
     { matches: [...TRACKED_SITES].map((o) => match(`${o}/*`)), js: ['content-dub-subs.js'], run_at: 'document_idle' },
     { matches: SUNO_PAGES.map((/** @type {string} */ p) => match(`${p}*`)), js: ['content-suno.js'], run_at: 'document_idle' },
+    { matches: QQ_MUSIC_PAGES.map((/** @type {string} */ p) => match(`${p}*`)), js: ['content-qqmusic.js'], run_at: 'document_idle' },
     // 换声（DECISIONS §103，只在 Chrome 版）：和片段录制同一批站。你开启后才接入这个视频的声音、叠一张延后画面的画布；不发网络请求
     ...(firefox
       ? []
@@ -467,6 +469,40 @@ for (const bad of [
 // 扩展不向 Suno 发任何请求（网站、接口、音频与图片 CDN 都不进 connect-src / host_permissions）；封面图片 CDN 只进 img-src
 if (origins.some((o) => /suno\.(com|ai)$/i.test(new URL(o).hostname))) fail('Suno 的域名不应出现在网络出口里：扩展不向 Suno 发请求，封面只作图片加载（img-src）。');
 if (SUNO_IMAGE_ORIGINS.some((/** @type {string} */ o) => /suno/i.test(o) && o !== 'https://cdn2.suno.ai')) fail('Suno 只有封面图片 CDN（cdn2.suno.ai）可以进 img-src。');
+
+// QQ 音乐（2026-12-17 新增，DECISIONS §111）：注入 y.qq.com 的脚本只读网址、canonical 链接和单曲页顶上的歌名、歌手、专辑，交给侧边栏收藏。
+// 不得发任何网络请求、不得往页面写任何东西（一个元素都不加、不改文字和属性）、不得点击或模拟事件（不会替你播放、收藏、下载）、
+// 不得碰播放器或采集声音、不得碰 Cookie / 页面存储 / 登录状态、不得读页面数据（__INITIAL_DATA__）、不得直接写扩展存储、
+// 不得触发下载或跳转、不得动态执行代码
+const qqMusicScript = readFileSync(join(outdir, 'content-qqmusic.js'), 'utf8');
+for (const bad of [
+  /\bfetch\(/,
+  /XMLHttpRequest/,
+  /\bWebSocket\b/,
+  /sendBeacon/,
+  /\bEventSource\b/,
+  /\bimport\(/,
+  /innerHTML|outerHTML|insertAdjacent/,
+  /appendChild\(|\.append\(|\.prepend\(|insertBefore\(|replaceChildren\(|replaceWith\(|removeChild\(|\.remove\(\)/,
+  /createElement\(|attachShadow\(/,
+  /setAttribute\(|removeAttribute\(|toggleAttribute\(|classList\.(add|remove|toggle)\(/,
+  /\.(textContent|innerText|nodeValue|value|src|href|title)\s*=[^=]/,
+  /\.click\(\)|dispatchEvent\(|\.focus\(\)|\.submit\(\)/,
+  /\.play\(\)|\.pause\(\)|\.load\(\)|\.currentTime\s*=[^=]|\.volume\s*=[^=]|\.muted\s*=[^=]|\.playbackRate\s*=[^=]/,
+  /getUserMedia|getDisplayMedia|captureStream|createMediaElementSource/,
+  /document\.cookie|cookieStore/,
+  /localStorage|sessionStorage|indexedDB/,
+  /__INITIAL_DATA__|__INITIAL_STATE__/,
+  /chrome\.storage\.local\.(set|remove|clear)\(/,
+  /\beval\(|new Function\(/,
+  /window\.open\(|location\.(assign|replace|reload)\(|location(\.href)?\s*=[^=]|history\.(pushState|replaceState|back|forward|go)\(/,
+  /\.download\s*=/,
+]) {
+  if (bad.test(qqMusicScript)) fail(`QQ 音乐脚本里出现了不允许的操作（${bad}）：它只能读单曲页上这首歌的歌名、歌手、专辑，告诉侧边栏。`);
+}
+// 扩展不向 QQ 音乐发任何请求，也不显示它的图片：y.qq.com 与 QQ 音乐的图片域名都不进 connect-src / host_permissions / img-src
+if (origins.some((o) => /(^|\.)y\.qq\.com$|(^|\.)gtimg\.cn$/i.test(new URL(o).hostname))) fail('QQ 音乐的域名不应出现在网络出口里：扩展不向 QQ 音乐发请求（DECISIONS §111）。');
+if (imgOrigins.some((o) => /(^|\.)y\.qq\.com$|(^|\.)gtimg\.cn$/i.test(new URL(o).hostname))) fail('QQ 音乐的域名不应出现在 img-src 里：收藏列表不显示封面（DECISIONS §111）。');
 
 // eMails（2026-11-04 新增，DECISIONS §44）：注入 Gmail 的脚本只读打开的这封邮件：不得发网络请求、不得写页面（一个元素都不加）、
 // 不得点击或模拟事件（不会替你归档、删除、标记）、不得碰 Cookie / 本地存储 / 扩展存储、不得读收件人与发件人地址、不得自己观察页面

@@ -21,6 +21,7 @@ import { dubFull } from './parts/dub-full.mjs';
 import { emails } from './parts/emails.mjs';
 import { favorites } from './parts/favorites.mjs';
 import { muse } from './parts/muse.mjs';
+import { qqmusic } from './parts/qqmusic.mjs';
 import { settings } from './parts/settings.mjs';
 import { story } from './parts/story.mjs';
 import { subtitles } from './parts/subtitles.mjs';
@@ -30,7 +31,7 @@ import { voiceSwap } from './parts/voice-swap.mjs';
 import { xyz } from './parts/xyz.mjs';
 
 /** @type {Record<string, (t: import('./harness.mjs').Harness) => Promise<void>>} */
-const PARTS = { core, subtitles, clips, emails, muse, settings, xyz, dub, 'dub-full': dubFull, story, bili, suno, favorites, today, 'voice-swap': voiceSwap };
+const PARTS = { core, subtitles, clips, emails, muse, settings, xyz, dub, 'dub-full': dubFull, story, bili, suno, qqmusic, favorites, today, 'voice-swap': voiceSwap };
 /** @type {Record<string, string[]>} */
 const SHARDS = JSON.parse(readFileSync(new URL('./shards.json', import.meta.url), 'utf8'));
 
