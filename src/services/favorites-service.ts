@@ -1,4 +1,4 @@
-// 收藏的导出 / 导入（DECISIONS §99）：小红书、小宇宙、Suno 各自一个文件。只读写本机存储，不联网。
+// 收藏的导出 / 导入（DECISIONS §99、§112）：小红书、小宇宙、Suno、QQ 音乐各自一个文件。只读写本机存储，不联网。
 // 导入时每一块数据在自己的锁里读改写（和侧边栏、页面脚本的收藏操作用同一把锁），合并规则见 core/favorites-file.ts。
 
 import {
@@ -24,6 +24,7 @@ const STORES: { [K in FavoritesKey]: Store<FavoritesStates[K]> } = {
   xyzSaved: stores.xyzSaved,
   xyzFollows: stores.xyzFollows,
   suno: stores.suno,
+  qqMusic: stores.qqMusic,
 };
 
 /** 这一页现在的收藏（读出来的都校验过） */

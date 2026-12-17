@@ -2,6 +2,7 @@
 // 当前标签页是 QQ 音乐网页版（y.qq.com）的单曲页时，上面显示这首歌（歌名、歌手、专辑），一键"收藏这首"（收藏时就能打标签）；
 // 收藏按网址里的歌曲 ID 记。下面是收藏的歌：按标签、关键词筛选，加减标签，改名 / 删除标签，移出（可撤销），
 // 点歌名或"在 QQ 音乐打开"在新标签页打开这首歌的单曲页。
+// 最下面是收藏的导出 / 导入（FavoritesBackup.tsx，DECISIONS §99、§112）：换浏览器时把收藏带过去。
 // 只读写本机存储，不联网，不显示封面；不会在 QQ 音乐上收藏、点赞或下载。
 
 import { useEffect, useState } from 'preact/hooks';
@@ -23,6 +24,7 @@ import { appCtx, useStore } from '../shared/app';
 import { Notice } from '../shared/components';
 import { useActiveTabState } from '../shared/tab-state';
 import { TagChips, TagEditor, TagFilterBar, TagManager } from '../shared/tags';
+import { FavoritesBackup } from './FavoritesBackup';
 
 async function run(raw: Record<string, unknown>): Promise<string | undefined> {
   const op = parseQqMusicOp(raw);
@@ -224,6 +226,7 @@ export function QqMusicView() {
           {total === 0 ? '还没有收藏。在 QQ 音乐网页版打开一首歌的单曲页，上面会出现它，点"收藏这首"。' : '没有符合筛选条件的收藏。'}
         </p>
       )}
+      <FavoritesBackup platform="qqMusic" />
     </div>
   );
 }
