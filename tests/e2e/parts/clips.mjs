@@ -368,6 +368,219 @@ export async function clips(t) {
   });
   check(!videoAfterCancel.paused && !videoAfterCancel.muted && videoAfterCancel.volume === 1, '取消没有动视频：照常播放，没有静音、没有改音量');
 
+  // 2026-12-17 用户要求（DECISIONS §110）：没在录的时候，把当前视频快进 / 后退 1–10 分钟（每分钟一档）或自定义的间隔
+  console.log('\n[片段录制：快进 / 后退 → « 后退 [间隔 ▾] 前进 » 在 Capture 右边；1–10 分钟每档都对、自定义、记住选的间隔、停在开头 / 结尾、广告和录制中不跳；只改播放位置]');
+  await clipPage.goto(`${MOCK}/watch?v=clipJump0001`);
+  await clipPage.waitForFunction(() => (document.querySelector('video')?.readyState ?? 0) >= 2 && Number.isFinite(document.querySelector('video')?.duration), null, { timeout: 30000 });
+  await clipStatus.filter({ hasText: '可以开始录制' }).waitFor({ timeout: 10000 });
+  const jumpVideo = () =>
+    clipPage.evaluate(() => {
+      const v = /** @type {HTMLVideoElement} */ (document.querySelector('video'));
+      return { t: v.currentTime, paused: v.paused, muted: v.muted, volume: v.volume, rate: v.playbackRate, duration: v.duration };
+    });
+  const setJumpVideoTime = (/** @type {number} */ t) =>
+    clipPage.evaluate(async (t) => {
+      const v = /** @type {HTMLVideoElement} */ (document.querySelector('video'));
+      v.currentTime = t;
+      await new Promise((r) => (v.seeking ? v.addEventListener('seeked', r, { once: true }) : r(undefined)));
+    }, t);
+  /** 点了之后等页面跳完（seeked）再读位置 */
+  const jumpClick = async (/** @type {'back' | 'forward'} */ dir) => {
+    const before = await jumpVideo();
+    const clickedAt = Date.now();
+    await panel.getByTestId(`clip-jump-${dir}`).click();
+    await clipPage.waitForFunction((t0) => {
+      const v = /** @type {HTMLVideoElement} */ (document.querySelector('video'));
+      return !v.seeking && v.currentTime !== t0;
+    }, before.t, { timeout: 5000 }).catch(() => undefined);
+    const after = await jumpVideo();
+    /** 从点下去到读到落点过了几秒（放着的视频这期间接着走） */
+    const wall = (Date.now() - clickedAt) / 1000;
+    return { before, after, wall };
+  };
+  const jumpSetting = () => panel.evaluate(() => /** @type {any} */ (globalThis).chrome.storage.local.get('settings').then((/** @type {any} */ r) => r.settings?.clips?.jumpSec));
+  const waitJumpSetting = (/** @type {number} */ want) =>
+    panel.waitForFunction((want) => /** @type {any} */ (globalThis).chrome.storage.local.get('settings').then((/** @type {any} */ r) => r.settings?.clips?.jumpSec === want), want, { timeout: 5000 });
+  const jumpAlert = () => panel.locator('.clips [role=alert]').first();
+  const jumpPlayerBefore = await clipPlayerHtml();
+  const jumpRequestsBefore = requests.length;
+  const jumpStart = await jumpVideo();
+  check(jumpStart.paused && jumpStart.t === 0 && Math.round(jumpStart.duration) === 1500, `仿播放页：25 分钟的视频，停在开头（${jumpStart.duration} 秒）`);
+
+  // 位置和样子：在"● 开始录制""Capture"那一行，Capture 右边；后退在左、前进在右，中间是间隔
+  const idleRow = await panel.getByTestId('clip-start').evaluate((b) =>
+    [.../** @type {HTMLElement} */ (b.parentElement).querySelectorAll('button, select')].map((e) =>
+      e instanceof HTMLSelectElement ? `[${e.selectedOptions[0]?.textContent ?? ''} ▾]` : (e.textContent ?? '').trim(),
+    ),
+  );
+  check(JSON.stringify(idleRow) === JSON.stringify(['● 开始录制', 'Capture', '« 后退', '[1 分钟 ▾]', '前进 »']), `快进 / 后退在 Capture 右边：${idleRow.join(' | ')}`);
+  const jumpOptions = (await panel.getByTestId('clip-jump-step').locator('option').allTextContents()).map((s) => s.trim());
+  check(
+    JSON.stringify(jumpOptions) === JSON.stringify(['1 分钟', '2 分钟', '3 分钟', '4 分钟', '5 分钟', '6 分钟', '7 分钟', '8 分钟', '9 分钟', '10 分钟', '自定义…']),
+    `间隔：1 到 10 分钟每分钟一档，外加"自定义…"（${jumpOptions.join('、')}）`,
+  );
+  const captureClass = await panel.getByTestId('clip-capture').getAttribute('class');
+  check(
+    (await panel.getByTestId('clip-jump-back').getAttribute('class')) === captureClass && (await panel.getByTestId('clip-jump-forward').getAttribute('class')) === captureClass,
+    '后退、前进和 Capture 是同一种次要按钮',
+  );
+  // 面板宽时这一组排在 Capture 右边；面板窄（侧边栏默认三四百像素）时整组一起换到下一行，不拆开。
+  const [captureBox, ...jumpBoxes] = await Promise.all(['clip-capture', 'clip-jump-back', 'clip-jump-step', 'clip-jump-forward'].map(async (id) => /** @type {{ x: number; y: number; width: number; height: number }} */ (await panel.getByTestId(id).boundingBox())));
+  const centerY = (/** @type {{ y: number; height: number }} */ b) => b.y + b.height / 2;
+  const jumpSameRow = jumpBoxes.every((b) => Math.abs(centerY(b) - centerY(jumpBoxes[0])) <= 1.5);
+  const jumpBesideCapture = Math.abs(centerY(jumpBoxes[0]) - centerY(captureBox)) <= 1.5 && jumpBoxes[0].x > captureBox.x + captureBox.width;
+  const jumpBelowCapture = jumpBoxes[0].y >= captureBox.y + captureBox.height;
+  check(
+    jumpSameRow && (jumpBesideCapture || jumpBelowCapture) && [captureBox, ...jumpBoxes].every((b) => Math.abs(b.height - captureBox.height) <= 3),
+    `后退、间隔、前进排在一行、不拆开，${jumpBesideCapture ? '就在 Capture 右边' : '面板窄，整组换到 Capture 下一行'}；和 Capture 一样高（${[captureBox, ...jumpBoxes].map((b) => `${Math.round(b.height)}px`).join(' / ')}）`,
+  );
+  check((await jumpSetting()) === undefined || (await jumpSetting()) === 60, '默认间隔 1 分钟');
+
+  // 默认的 1 分钟：点一下前进
+  const first = await jumpClick('forward');
+  check(first.after.t === 60 && first.after.paused, `前进 1 分钟：0:00 → ${first.after.t} 秒，视频仍停着（不替你播放）`);
+  await panel.getByTestId('clip-position').filter({ hasText: '1:00 / 25:00' }).waitFor({ timeout: 3000 });
+  check(true, '跳完"当前位置"马上更新（1:00 / 25:00）');
+
+  // 每一档各前进、后退一次：秒数都对；选过的那一档存进设置
+  /** @type {string[]} */
+  const presetResults = [];
+  let presetsOk = true;
+  for (let m = 1; m <= 10; m++) {
+    await panel.getByTestId('clip-jump-step').selectOption(String(m * 60));
+    await waitJumpSetting(m * 60);
+    const fwd = await jumpClick('forward');
+    const back = await jumpClick('back');
+    const good = fwd.after.t === 60 + m * 60 && back.after.t === 60 && fwd.after.paused && back.after.paused;
+    presetsOk &&= good;
+    presetResults.push(`${m} 分钟：1:00 → ${fwd.after.t} → ${back.after.t}${good ? '' : ' ✗'}`);
+  }
+  check(presetsOk, `每一档都按选的分钟数前进、后退（${presetResults.join('；')}），选的那一档记进设置`);
+  check((await panel.getByTestId('clip-jump-forward').getAttribute('title')) === '视频前进 10 分钟' && (await panel.getByTestId('clip-jump-back').getAttribute('title')) === '视频后退 10 分钟', '按键的提示写着这一次跳多少');
+
+  // 自定义：输入框里先填着现在的间隔；分钟数、带小数、m:ss 都认；填得不对时说原因、按键停用
+  await panel.getByTestId('clip-jump-step').selectOption('custom');
+  const customInput = panel.getByTestId('clip-jump-custom');
+  await customInput.waitFor({ timeout: 3000 });
+  const customPrefill = await customInput.inputValue();
+  const customFocused = await customInput.evaluate((el) => el === document.activeElement);
+  check(customPrefill === '10' && customFocused, `选"自定义…"：输入框出现在下拉后面，先填着现在的 10（分钟）（实际"${customPrefill}"），光标在里面（${customFocused}）`);
+  await customInput.fill('15');
+  await waitJumpSetting(900);
+  const custom15 = await jumpClick('forward');
+  check(custom15.after.t === 960, `自定义 15 分钟：1:00 → ${custom15.after.t} 秒`);
+  await customInput.fill('2:30');
+  await waitJumpSetting(150);
+  const custom230 = await jumpClick('back');
+  check(custom230.after.t === 810, `自定义写成 2:30：后退 2 分 30 秒，16:00 → ${custom230.after.t} 秒`);
+  await customInput.fill('abc');
+  await panel.getByTestId('clip-jump-problem').waitFor({ timeout: 3000 });
+  check(
+    ((await panel.getByTestId('clip-jump-problem').textContent()) ?? '').includes('认不出"abc"') &&
+      (await panel.getByTestId('clip-jump-forward').isDisabled()) &&
+      (await panel.getByTestId('clip-jump-back').isDisabled()) &&
+      (await customInput.getAttribute('aria-invalid')) === 'true' &&
+      (await jumpSetting()) === 150,
+    '填了认不出的字：下面写明怎么填，前进 / 后退停用，存下的间隔不变（还是 2:30）',
+  );
+  await customInput.fill('0');
+  check(((await panel.getByTestId('clip-jump-problem').textContent()) ?? '').includes('间隔至少 6 秒'), '填 0：写明最短 6 秒');
+  await customInput.fill('2.5');
+  await waitJumpSetting(150);
+  check((await panel.getByTestId('clip-jump-problem').count()) === 0 && (await panel.getByTestId('clip-jump-forward').isEnabled()), '改成 2.5：提示消失，按键可用');
+  await panel.screenshot({ path: join(shots, '24c-clip-jump.png'), fullPage: true });
+
+  // 记住选的间隔：换到别的页再回来（片段页重新打开），自定义的 2.5 还在；再换回一档，输入框收起
+  await panel.getByRole('tab', { name: '找片', exact: true }).click();
+  await panel.getByRole('tab', { name: '片段', exact: true }).click();
+  await panel.getByTestId('clip-jump-step').waitFor({ timeout: 5000 });
+  check((await panel.getByTestId('clip-jump-step').inputValue()) === 'custom' && (await panel.getByTestId('clip-jump-custom').inputValue()) === '2.5', '重新打开片段页：还是"自定义"的 2.5 分钟（记在设置里）');
+  await panel.getByTestId('clip-jump-step').selectOption('300');
+  await waitJumpSetting(300);
+  check((await panel.getByTestId('clip-jump-custom').count()) === 0, '换回 5 分钟一档：输入框收起');
+  await panel.getByRole('tab', { name: '找片', exact: true }).click();
+  await panel.getByRole('tab', { name: '片段', exact: true }).click();
+  await panel.getByTestId('clip-jump-step').waitFor({ timeout: 5000 });
+  check((await panel.getByTestId('clip-jump-step').inputValue()) === '300', '再打开：5 分钟那一档选着');
+
+  // 跳过头：停在开头 / 结尾，照实说没跳满；已经在开头 / 结尾时不跳，说原因
+  await setJumpVideoTime(130);
+  const toStart = await jumpClick('back');
+  await panel.getByTestId('clip-jump-note').waitFor({ timeout: 3000 });
+  check(toStart.after.t === 0 && ((await panel.getByTestId('clip-jump-note').textContent()) ?? '').trim() === '离开头不到 5 分钟：退到了开头（0:00）', `2:10 后退 5 分钟：停在开头，写明"${(await panel.getByTestId('clip-jump-note').textContent())?.trim()}"`);
+  await panel.getByTestId('clip-jump-back').click();
+  await jumpAlert().waitFor({ timeout: 3000 });
+  check(((await jumpAlert().textContent()) ?? '').includes('已经在开头了，没法再后退') && (await jumpVideo()).t === 0 && (await panel.getByTestId('clip-jump-note').count()) === 0, '已经在开头还点后退：不跳，写明"已经在开头了"');
+  await setJumpVideoTime(1400);
+  const toEnd = await jumpClick('forward');
+  await panel.getByTestId('clip-jump-note').waitFor({ timeout: 3000 });
+  check(
+    Math.abs(toEnd.after.t - 1500) < 0.01 && (await panel.locator('.clips [role=alert]').count()) === 0 && ((await panel.getByTestId('clip-jump-note').textContent()) ?? '').trim() === '离结尾不到 5 分钟：跳到了结尾（25:00）',
+    '23:20 前进 5 分钟：停在结尾，写明没跳满，上一条报错清掉了',
+  );
+  await panel.getByTestId('clip-jump-forward').click();
+  await jumpAlert().waitFor({ timeout: 3000 });
+  check(((await jumpAlert().textContent()) ?? '').includes('已经到结尾了，没法再前进'), '已经在结尾还点前进：不跳，写明"已经到结尾了"');
+  const fromEnd = await jumpClick('back');
+  check(Math.abs(fromEnd.after.t - 1200) < 0.01 && (await panel.locator('.clips [role=alert]').count()) === 0, `在结尾后退 5 分钟：到 ${fromEnd.after.t} 秒`);
+
+  // 放着的时候跳：照常往下放（不暂停）
+  await clipPage.evaluate(() => /** @type {HTMLVideoElement} */ (document.querySelector('video')).play());
+  await clipPage.waitForTimeout(300);
+  const playingJump = await jumpClick('back');
+  await clipPage.waitForTimeout(500);
+  const afterPlaying = await jumpVideo();
+  // 放着的视频：点下去那一刻落在"原位置 − 5 分钟"，之后接着走，读到时最多再走了从点下去到读到的这几秒
+  const playingTarget = playingJump.before.t - 300;
+  check(
+    playingJump.after.t >= playingTarget - 0.3 && playingJump.after.t <= playingTarget + playingJump.wall + 0.5 && !afterPlaying.paused && afterPlaying.t > playingJump.after.t,
+    `放着时后退 5 分钟：${playingJump.before.t.toFixed(1)} → ${playingJump.after.t.toFixed(1)} 秒（落点 ${playingTarget.toFixed(1)}，读到时已过 ${playingJump.wall.toFixed(1)} 秒），接着往下放`,
+  );
+
+  // 广告期间不跳（不替你跳过广告）
+  await clipPage.evaluate(() => /** @type {HTMLElement} */ (document.getElementById('movie_player')).classList.add('ad-showing'));
+  const adBefore = await jumpVideo();
+  await panel.getByTestId('clip-jump-forward').click();
+  await jumpAlert().waitFor({ timeout: 3000 });
+  const adAfter = await jumpVideo();
+  check(((await jumpAlert().textContent()) ?? '').includes('正在放广告：等广告放完再前进 / 后退') && adAfter.t - adBefore.t < 2, '广告期间点前进：不跳，写明等广告放完');
+  await clipPage.evaluate(() => /** @type {HTMLElement} */ (document.getElementById('movie_player')).classList.remove('ad-showing'));
+
+  // 录制中：这一组不显示；直接发消息也不跳
+  await panel.getByTestId('clip-start').click();
+  await clipStatus.filter({ hasText: '正在录制' }).waitFor({ timeout: 10000 });
+  check((await panel.getByTestId('clip-jump').count()) === 0, '录制中不显示快进 / 后退（跳了会把这一段剪开）');
+  const recBefore = await jumpVideo();
+  const recReply = await panel.evaluate(async () => {
+    const c = /** @type {any} */ (globalThis).chrome;
+    const [tab] = (await c.tabs.query({})).filter((/** @type {any} */ x) => String(x.url).includes('clipJump0001'));
+    return c.tabs.sendMessage(tab.id, { type: 'tubemuse:clips:jump', by: 300 });
+  });
+  const recAfter = await jumpVideo();
+  check(!recReply.ok && recReply.message === '正在录这一段：先停止或取消，再前进 / 后退' && recAfter.t - recBefore.t < 2, `录制中直接发跳转消息：不跳（"${recReply.message}"）`);
+  await panel.getByTestId('clip-cancel').click();
+  await panel.getByTestId('clip-live').waitFor({ state: 'detached', timeout: 5000 });
+  await panel.getByTestId('clip-jump').waitFor({ timeout: 3000 });
+  check(true, '取消这一段后快进 / 后退回来了');
+
+  // 不像样的消息不理
+  const badReplies = await panel.evaluate(async () => {
+    const c = /** @type {any} */ (globalThis).chrome;
+    const [tab] = (await c.tabs.query({})).filter((/** @type {any} */ x) => String(x.url).includes('clipJump0001'));
+    const out = [];
+    for (const by of [0, '60', 1e9, null]) out.push(await c.tabs.sendMessage(tab.id, { type: 'tubemuse:clips:jump', by }));
+    return out;
+  });
+  check(badReplies.every((r) => !r.ok && r.message === '没认出要跳多少'), '跳 0 秒、字符串、超长、没给秒数：一律不跳');
+
+  const jumpEnd = await jumpVideo();
+  check(!jumpEnd.muted && jumpEnd.volume === 1 && jumpEnd.rate === 1, '快进 / 后退只改播放位置：没有静音、没改音量和倍速');
+  check(JSON.stringify(await clipPlayerHtml()) === JSON.stringify(jumpPlayerBefore), '没有往页面里加任何元素，播放器原样未动');
+  check(requests.slice(jumpRequestsBefore).every((r) => r.path.startsWith('/media/')), '快进 / 后退不发任何网络请求（只有播放器自己取媒体）');
+  await clipPage.evaluate(() => /** @type {HTMLVideoElement} */ (document.querySelector('video')).pause());
+  await panel.getByTestId('clip-jump-step').selectOption('60');
+  await waitJumpSetting(60);
+
   console.log('\n[片段：Capture → 按视频的真实尺寸存无损 PNG，由侧边栏交给浏览器，同时放进系统剪贴板；录制中也能截；广告时不截；不动页面、不发请求]');
   await clipPage.goto(`${MOCK}/watch?v=clipShot0001`);
   await clipPage.waitForFunction(() => (document.querySelector('video')?.readyState ?? 0) >= 2, null, { timeout: 30000 });

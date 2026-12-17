@@ -2,7 +2,7 @@
 // 以及 Capture 截图的文件名、截图前检查和跨进程传输时的编解码。
 // 录制本身（画布、MediaRecorder、保存）在 content/clipper.ts；侧边栏"片段"页只经消息控制它。
 
-import { CLIPS } from '../config/defaults';
+import { CLIPS, DEFAULT_SETTINGS } from '../config/defaults';
 import { BILI_PAGES, DOUYIN_PAGES, IG_PAGES, IQIYI_PAGES, KUBB_PAGES, QQ_PAGES, XHS_PAGES, X_PAGES, YOUKU_PAGES } from '../config/endpoints';
 import { videoIdFromUrl } from './watch';
 import { canonicalXhsUrl, isXhsId } from './xhs';
@@ -40,6 +40,8 @@ export const CLIP_MSG = {
   capture: 'tubemuse:clips:capture',
   /** 侧边栏 → 内容脚本：取截好的 PNG 的第 index 块（base64） */
   captureChunk: 'tubemuse:clips:capture-chunk',
+  /** 侧边栏 → 内容脚本：把正在看的视频前进（by 为正）或后退（by 为负）by 秒，回复 ClipJumpReply（DECISIONS §110） */
+  jump: 'tubemuse:clips:jump',
 } as const;
 
 // ── 时间码 ──
@@ -995,6 +997,107 @@ export function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
+}
+
+// ── 快进 / 后退（用户 2026-12-17 要求，见 DECISIONS §110）──
+// 「录制片段」卡片里一组：« 后退 [间隔 ▾] 前进 »。间隔是下拉里的一档（1–10 分钟）或自定义；跳只改这个 <video> 的播放位置，
+// 和你拖进度条一样，不暂停、不播放。没在录的时候才能跳（录制中跳会把这一段剪开，按时间段截取时还会出了时间段）。
+
+/** 下拉里的档位（秒）：1–10 分钟，每分钟一档 */
+export const CLIP_JUMP_PRESETS: readonly number[] = CLIPS.jump.presetMinutes.map((m) => m * 60);
+
+/** 这个间隔是不是下拉里的一档 */
+export const isJumpPreset = (sec: number): boolean => CLIP_JUMP_PRESETS.includes(sec);
+
+/** 设置里存的间隔（clips.jumpSec，导入的数据也走这里）：取整到秒、夹到自定义允许的范围里；不是数时回到默认 */
+export function sanitizeJumpSec(x: unknown): number {
+  if (typeof x !== 'number' || !Number.isFinite(x)) return DEFAULT_SETTINGS.clips.jumpSec;
+  return Math.min(CLIPS.jump.customMaxSec, Math.max(CLIPS.jump.customMinSec, Math.round(x)));
+}
+
+/** 间隔怎么说："1 分钟""2.5 分钟""2 分 20 秒""45 秒"（半分钟写小数，别的写几分几秒） */
+export function jumpLabel(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  if (s < 60) return `${s} 秒`;
+  if (s % 60 === 0) return `${s / 60} 分钟`;
+  if (s % 30 === 0) return `${(s / 60).toFixed(1)} 分钟`;
+  return `${Math.floor(s / 60)} 分 ${s % 60} 秒`;
+}
+
+/** 切到"自定义"时输入框里先填什么：整分钟、0.1 分钟写分钟数（"15""2.5"），别的写成 m:ss（"2:20"） */
+export function jumpInputText(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  if (s % 6 === 0) return (s / 60).toFixed(1).replace(/\.0$/, '');
+  return formatTimecode(s);
+}
+
+/** 全角数字、小数点、冒号换成半角：中文输入法下直接打也认 */
+const halfWidth = (s: string) => s.replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/[．。]/g, '.').replace(/：/g, ':');
+
+/**
+ * 你在"自定义"里填的间隔：分钟数（可带小数，"15""2.5"），或写成 m:ss / h:mm:ss（"2:30"）。
+ * 认得出、又在范围里时给出秒数（取整到秒）；不然给出用人话说的原因
+ */
+export function checkJumpInput(input: string): { sec: number } | { problem: string } {
+  const s = halfWidth(input.trim());
+  if (!s) return { problem: '填上间隔：分钟数（如 15、2.5），或写成 2:30' };
+  let sec: number | null = null;
+  if (/^\d+(?:\.\d+)?$/.test(s)) sec = Number(s) * 60;
+  else if (s.includes(':')) sec = parseTimecode(s);
+  if (sec === null || !Number.isFinite(sec)) return { problem: `认不出"${input.trim()}"：填分钟数（如 15、2.5），或写成 2:30` };
+  sec = Math.round(sec);
+  if (sec < CLIPS.jump.customMinSec) return { problem: `间隔至少 ${jumpLabel(CLIPS.jump.customMinSec)}（${jumpInputText(CLIPS.jump.customMinSec)} 分钟）` };
+  if (sec > CLIPS.jump.customMaxSec) return { problem: `间隔最长 ${jumpLabel(CLIPS.jump.customMaxSec)}` };
+  return { sec };
+}
+
+/** 侧边栏发来的跳转秒数：有限、不为 0、一次不超过自定义允许的最长间隔；别的不认 */
+export function parseClipJump(by: unknown): number | undefined {
+  return typeof by === 'number' && Number.isFinite(by) && by !== 0 && Math.abs(by) <= CLIPS.jump.customMaxSec ? by : undefined;
+}
+
+export interface ClipJumpContext extends Pick<ClipStartContext, 'site' | 'feed' | 'enabled' | 'videoId' | 'hasVideo'> {
+  /** 正在录一段（含暂停着、正在收尾） */
+  recording: boolean;
+  /** 正在放广告（认得出的那些，见各站的 adShowing） */
+  ad: boolean;
+  /** 视频已经载入到能跳的程度（知道时长、读得到位置） */
+  loaded: boolean;
+}
+
+/** 跳之前的检查：返回问题说明（用人话），没问题返回 undefined */
+export function checkJump(c: ClipJumpContext): string | undefined {
+  const unavailable = clipUnavailable(c.site ?? 'youtube', c);
+  if (unavailable) return unavailable;
+  if (c.recording) return '正在录这一段：先停止或取消，再前进 / 后退';
+  // 广告和正片在同一个播放器里：广告期间改播放位置等于替你跳过广告，不做
+  if (c.ad) return '正在放广告：等广告放完再前进 / 后退';
+  if (!c.loaded) return '视频还没载入好：等它能播放了再前进 / 后退';
+  return undefined;
+}
+
+/**
+ * 从 currentTime 前进 / 后退 by 秒落在哪里。seekable 是能跳到的范围（<video>.seekable；直播是可回看的那一段，读不到时传 0 到时长）。
+ * 越过开头 / 结尾时停在开头 / 结尾，并标明（界面上照实说"不够 N 分钟"）；已经在开头还要后退、已经在结尾还要前进时不跳，说明原因
+ */
+export function clipJumpTarget(currentTime: number, by: number, seekable: { start: number; end: number }): { to: number; clamped?: 'start' | 'end' } | { problem: string } {
+  const lo = Number.isFinite(seekable.start) ? Math.max(0, seekable.start) : 0;
+  const hi = Number.isFinite(seekable.end) && seekable.end > lo ? seekable.end : Number.POSITIVE_INFINITY;
+  const at = Number.isFinite(currentTime) ? currentTime : lo;
+  if (by < 0 && at <= lo + CLIPS.jump.edgeSlackSec) return { problem: '已经在开头了，没法再后退' };
+  if (by > 0 && at >= hi - CLIPS.jump.edgeSlackSec) return { problem: '已经到结尾了，没法再前进' };
+  const want = at + by;
+  if (want < lo) return { to: lo, clamped: 'start' };
+  if (want > hi) return { to: hi, clamped: 'end' };
+  return { to: want };
+}
+
+/** 内容脚本对 CLIP_MSG.jump 的回复：跳了的话从哪到哪（秒）、有没有停在开头 / 结尾 */
+export type ClipJumpReply = { ok: true; from: number; to: number; clamped?: 'start' | 'end' } | { ok: false; message: string };
+
+/** 跳到了开头 / 结尾、没跳满时界面上的那句话 */
+export function clipJumpClampText(by: number, to: number, clamped: 'start' | 'end'): string {
+  return clamped === 'start' ? `离开头不到 ${jumpLabel(-by)}：退到了开头（${formatTimecode(to)}）` : `离结尾不到 ${jumpLabel(by)}：跳到了结尾（${formatTimecode(to)}）`;
 }
 
 // ── 录 / 等 / 停 ──

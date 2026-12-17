@@ -128,6 +128,8 @@ export const SUBTITLE_VIDEOS = [
   { id: 'clipShot0001', seconds: 14, captions: 'yes' },
   // 取消：录制中、暂停着各取消一次，再照常录一段（够长，中途不会放完）
   { id: 'clipCancel01', seconds: 40, captions: 'yes' },
+  // 快进 / 后退（DECISIONS §110）：25 分钟，1–10 分钟各档都跳得开；只用来跳、不录声音，用安静的 8 kHz 声音（约 12 MB）
+  { id: 'clipJump0001', seconds: 1500, captions: 'yes', silent: true },
 ];
 
 /**
@@ -893,7 +895,7 @@ export function startMockServer() {
             ? (dubToneWav ??= toneWav(DUB_VIDEO.seconds, DUB_VIDEO.toneHz, DUB_VIDEO.toneAmp))
             : w === DUB_FULL_VIDEO
               ? (dubFullToneWav ??= toneWav(DUB_FULL_VIDEO.seconds, DUB_FULL_VIDEO.toneHz, DUB_FULL_VIDEO.toneAmp))
-              : WATCH_VIDEOS.includes(/** @type {any} */ (w))
+              : WATCH_VIDEOS.includes(/** @type {any} */ (w)) || /** @type {any} */ (w).silent
               ? silentWav(w.seconds)
               : speechWav(w.seconds);
         const range = /bytes=(d+)-(d*)/.exec(String(req.headers.range ?? ''));

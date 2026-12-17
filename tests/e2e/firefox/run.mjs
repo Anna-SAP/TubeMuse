@@ -533,6 +533,51 @@ try {
   check(clip.types.includes('image/png') && clip.width === 1920 && clip.height === 1080, `剪贴板里是这张 PNG（${clip.types.join(', ')}；${clip.width}×${clip.height}）`);
   await closeTab(watch);
 
+  // 2026-12-17 用户要求（DECISIONS §110）：没在录的时候，把当前视频快进 / 后退 1–10 分钟或自定义的间隔
+  console.log('\n[片段录制：快进 / 后退 → 1–10 分钟一档或自定义；Firefox 里同样只改播放位置]');
+  const jumpTab = await openActiveTab(`${MOCK}/watch?v=clipJump0001`);
+  await b.switchTo(jumpTab);
+  await b.waitFor(`(document.querySelector('video')?.readyState ?? 0) >= 2 && Number.isFinite(document.querySelector('video').duration)`, { timeout: 30_000, what: '25 分钟的视频可以播放' });
+  await b.switchTo(handles.panel);
+  await b.waitFor(`document.querySelector('[data-testid=clip-status]')?.textContent.includes('可以开始录制')`, { what: '可以开始录制' });
+  /** 等视频跳到 want 秒（跳完、不在 seeking）再回侧边栏 @param {number} want @param {string} what */
+  const ffJumpLanded = async (want, what) => {
+    await b.switchTo(jumpTab);
+    await b.waitFor(`const v = document.querySelector('video'); return Math.abs(v.currentTime - arguments[0]) < 0.01 && !v.seeking;`, { args: [want], what });
+    const r = await b.exec(`const v = document.querySelector('video'); return { t: v.currentTime, paused: v.paused };`);
+    await b.switchTo(handles.panel);
+    return r;
+  };
+  /** 在下拉里选一档（或 'custom'），和你在下拉里点一样发 change @param {string} value */
+  const ffPickStep = (value) =>
+    b.exec(`const el = document.querySelector('[data-testid=clip-jump-step]'); el.value = arguments[0]; el.dispatchEvent(new Event('change', { bubbles: true })); return true;`, [value]);
+  const ffJumpRow = await b.exec(
+    `return [...document.querySelector('[data-testid=clip-start]').parentElement.querySelectorAll('button, select')].map((e) => e instanceof HTMLSelectElement ? '[' + e.selectedOptions[0].textContent + ' ▾]' : e.textContent.trim());`,
+  );
+  check(JSON.stringify(ffJumpRow) === JSON.stringify(['● 开始录制', 'Capture', '« 后退', '[1 分钟 ▾]', '前进 »']), `快进 / 后退在 Capture 右边：${ffJumpRow.join(' | ')}`);
+  await tap('[data-testid=clip-jump-forward]');
+  const ffFirst = await ffJumpLanded(60, '前进 1 分钟');
+  check(ffFirst.paused, '默认 1 分钟：前进到 1:00，视频仍停着');
+  await ffPickStep('300');
+  await tap('[data-testid=clip-jump-forward]');
+  await ffJumpLanded(360, '前进 5 分钟');
+  await tap('[data-testid=clip-jump-back]');
+  await ffJumpLanded(60, '后退 5 分钟');
+  check(true, '选 5 分钟：前进到 6:00、后退回 1:00');
+  await ffPickStep('custom');
+  await b.waitFor(`document.querySelector('[data-testid=clip-jump-custom]')?.value === '5'`, { what: '自定义输入框先填着 5' });
+  await fill('[data-testid=clip-jump-custom]', '2.5');
+  await tap('[data-testid=clip-jump-forward]');
+  await ffJumpLanded(210, '自定义前进 2.5 分钟');
+  const ffJumpSec = await b.run(`return (await browser.storage.local.get('settings')).settings?.clips?.jumpSec;`);
+  check(ffJumpSec === 150, `自定义 2.5 分钟：1:00 → 3:30，间隔记进设置（${ffJumpSec} 秒）`);
+  await ffPickStep('600');
+  await tap('[data-testid=clip-jump-back]');
+  await ffJumpLanded(0, '后退 10 分钟停在开头');
+  await b.waitFor(`document.querySelector('[data-testid=clip-jump-note]')?.textContent.includes('退到了开头')`, { what: '写明退到了开头' });
+  check(true, '3:30 后退 10 分钟：停在开头，写明"离开头不到 10 分钟：退到了开头"');
+  await closeTab(jumpTab);
+
   console.log('\n[多语字幕：页面环境（MAIN）助手 ↔ 内容脚本通话；复用播放器的字幕请求（内容脚本的同源 fetch）；叠在播放器里]');
   await tapText('字幕', '[role=tab]');
   const cc = await openActiveTab(`${MOCK}/watch?v=ccMulti0001`);

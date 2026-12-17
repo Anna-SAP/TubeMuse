@@ -200,6 +200,8 @@ export const DEFAULT_SETTINGS = {
     autoSave: true,
     /** 单段时长上限（分钟）：片段在保存前全部在内存里 */
     maxMinutes: 10,
+    /** 「录制片段」卡片里快进 / 后退的间隔（秒）：上次选的那一档或自定义的值，下次打开直接点（DECISIONS §110） */
+    jumpSec: 60,
   },
   /**
    * 小红书网页版（用户 2026-11-03 要求，见 DECISIONS §40）：笔记卡片上显示发布时间；在页面上把博主 / 笔记收进 TubeMuse 并打标签。
@@ -829,6 +831,13 @@ export const CLIPS = {
   captureHoldMs: 30_000,
   /** Capture：PNG 交给浏览器后，写进系统剪贴板最多等多久；超过就说明没放进去，不让 Capture 按钮一直卡在"截图中" */
   captureClipboardTimeoutMs: 5_000,
+  /**
+   * 「录制片段」卡片里的快进 / 后退（用户 2026-12-17 要求，见 DECISIONS §110）。
+   * presetMinutes：下拉里的档位（1–10 分钟，每分钟一档）；自定义间隔最短 customMinSec 秒、最长 customMaxSec 秒（再长也只是停在结尾）；
+   * edgeSlackSec：离开头 / 结尾不到这么多秒时，再往那边跳就照实说"已经在开头 / 结尾了"，不假装跳了。
+   * 默认间隔（第一次打开时选中的那一档）在 DEFAULT_SETTINGS.clips.jumpSec
+   */
+  jump: { presetMinutes: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], customMinSec: 6, customMaxSec: 36_000, edgeSlackSec: 0.5 },
   /** 编码格式，按优先级：MP4 通用性最好，浏览器不支持时退回 WebM */
   formats: [
     { mimeType: 'video/mp4;codecs=avc1.640028,mp4a.40.2', ext: 'mp4', label: 'MP4（H.264 + AAC）' },
