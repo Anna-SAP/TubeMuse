@@ -1,13 +1,14 @@
-// 收藏的导出 / 导入（2026-12-06 新增，用户要求，见 DECISIONS §99）：小红书、小宇宙、Suno 的收藏只存在这个浏览器里，
+// 收藏的导出 / 导入（2026-12-06 新增，用户要求，见 DECISIONS §99；2026-12-17 起 QQ 音乐也有，见 DECISIONS §112）：
+// 小红书、小宇宙、Suno、QQ 音乐的收藏只存在这个浏览器里，
 // 换浏览器时在旧浏览器导出成一个 JSON 文件，在新浏览器导入，和那边已有的收藏合并去重。纯逻辑，单测直接覆盖。
 //
-// 文件里每一块数据用的是存储里同一个键名（xhs、xyzSaved、xyzFollows、suno）、同一种结构，所以设置页"导出全部数据"的文件也能拿来导入
+// 文件里每一块数据用的是存储里同一个键名（xhs、xyzSaved、xyzFollows、suno、qqMusic）、同一种结构，所以设置页"导出全部数据"的文件也能拿来导入
 // （只取这一页的那一块）。导入的文件当不可信输入：逐条过存储读取时用的同一套校验，坏的条目丢掉并照实说跳过了几条。
 //
 // 合并规则（"与本机已有收藏合并去重"）：按 ID 去重，同一条只留一条，什么都不删——
 //   标签：两边的并在一起（不分大小写去重，本机的在前）；超过每条的上限时多出的不加，并说明有几条这样。
 //   收藏时间：取最早的那个（第一次收藏的时间）。
-//   其余信息（标题、作者、封面、时长…）：以本机的为准，本机缺的用文件里的补上。
+//   其余信息（标题、作者、封面、时长…）：以本机的为准，本机缺的用文件里的补上（QQ 音乐的歌手名单是列表：本机的是空的才用文件里的）。
 //   小红书笔记的发布时间：页面数据里的比由笔记 ID 推算的准，本机只有推算的、文件里有页面数据的就换上；打开笔记的链接本机没带
 //   xsec_token、文件里带了就换上（不带令牌从外面打开会显示"暂时无法浏览"）。博主卡片下的最新笔记：取记下得晚的那一份。
 //   小宇宙"关注的节目"：本机名单在前、文件里多出的接在后面；你起的名称以本机为准（本机没起的用文件里的）；各节目最近读到的几集取读得晚的。
@@ -15,17 +16,21 @@
 //   合并进去会把你在旧浏览器里删掉的节目又加回来。
 //   收藏条数到上限时，多出的不导入，并说明有几条。
 
-import { FAVORITES, SUNO, TAGS, XHS, XYZ, XYZ_FOLLOW } from '../config/defaults';
+import { FAVORITES, QQ_MUSIC, SUNO, TAGS, XHS, XYZ, XYZ_FOLLOW } from '../config/defaults';
 import { mergeTags } from './collection';
+import { sanitizeQqMusicState, type QqMusicState, type QqSavedSong } from './qqmusic';
 import { sanitizeSunoState, type SunoSavedSong, type SunoState } from './suno';
 import { formatDateTime } from './time';
 import { sanitizeXhsState, type XhsSavedNote, type XhsSavedUser, type XhsState } from './xhs';
 import { sanitizeXyzSaved, type XyzSaved, type XyzSavedEpisode, type XyzSavedPodcast } from './xyz';
 import { sanitizeXyzFollows, type XyzFollow, type XyzFollowFeed, type XyzFollowState } from './xyz-follow';
 
-export type FavoritesPlatform = 'xhs' | 'xyz' | 'suno';
+export type FavoritesPlatform = 'xhs' | 'xyz' | 'suno' | 'qqMusic';
 
-export const FAVORITES_PLATFORM_LABELS: Record<FavoritesPlatform, string> = { xhs: '小红书', xyz: '小宇宙', suno: 'Suno' };
+export const FAVORITES_PLATFORM_LABELS: Record<FavoritesPlatform, string> = { xhs: '小红书', xyz: '小宇宙', suno: 'Suno', qqMusic: 'QQ 音乐' };
+
+/** 侧边栏里那一页的标签名（"到「…」页导入"用）：QQ 音乐那一页叫「QQ」，别的和平台名一样 */
+export const FAVORITES_PLATFORM_TABS: Record<FavoritesPlatform, string> = { xhs: '小红书', xyz: '小宇宙', suno: 'Suno', qqMusic: 'QQ' };
 
 /** 文件里的各块数据：键名与存储里的一样 */
 export interface FavoritesStates {
@@ -33,6 +38,7 @@ export interface FavoritesStates {
   xyzSaved: XyzSaved;
   xyzFollows: XyzFollowState;
   suno: SunoState;
+  qqMusic: QqMusicState;
 }
 
 export type FavoritesKey = keyof FavoritesStates;
@@ -43,6 +49,7 @@ export const PLATFORM_KEYS: Record<FavoritesPlatform, readonly FavoritesKey[]> =
   xhs: ['xhs'],
   xyz: ['xyzSaved', 'xyzFollows'],
   suno: ['suno'],
+  qqMusic: ['qqMusic'],
 };
 
 /** 导出的文件 */
@@ -73,6 +80,7 @@ const PARTS = {
   podcasts: { label: '收藏的节目', unit: '个' },
   follows: { label: '关注的节目', unit: '个' },
   songs: { label: '歌', unit: '首' },
+  qqSongs: { label: '单曲', unit: '首' },
 } as const satisfies Record<string, PartSpec>;
 
 /** 各块数据里有几条（按界面上的说法分开数） */
@@ -92,6 +100,8 @@ export function favoritesCounts(platform: FavoritesPlatform, data: FavoritesPayl
       ];
     case 'suno':
       return [{ ...PARTS.songs, count: n(data.suno?.songs) }];
+    case 'qqMusic':
+      return [{ ...PARTS.qqSongs, count: n(data.qqMusic?.songs) }];
   }
 }
 
@@ -109,12 +119,13 @@ export function favoritesTotal(platform: FavoritesPlatform, data: FavoritesPaylo
 
 // ── 导出 ──
 
-const FILE_SLUG: Record<FavoritesPlatform, string> = { xhs: 'xiaohongshu', xyz: 'xiaoyuzhou', suno: 'suno' };
+const FILE_SLUG: Record<FavoritesPlatform, string> = { xhs: 'xiaohongshu', xyz: 'xiaoyuzhou', suno: 'suno', qqMusic: 'qqmusic' };
 
 const NOTES: Record<FavoritesPlatform, string> = {
   xhs: '收藏的笔记与博主：标题、链接、作者、发布时间、标签、收藏时间，以及博主卡片下记下的最新笔记。',
   xyz: '「收藏」里的单集与节目（标签、收藏时间），以及「关注的节目」名单（你起的名称、各节目最近读到的几集）。',
   suno: '收藏的歌：歌曲 ID、标题、作者、时长、封面地址、标签、收藏时间；没有音频。',
+  qqMusic: '收藏的单曲：歌曲 ID、歌名、歌手、专辑、标签、收藏时间；没有音频。',
 };
 
 /** 这一页的收藏文件；day 是本地日期（YYYY-MM-DD），起文件名用 */
@@ -128,13 +139,14 @@ export function buildFavoritesFile(platform: FavoritesPlatform, states: Favorite
     else (data as Record<string, unknown>)[key] = v;
   }
   const label = FAVORITES_PLATFORM_LABELS[platform];
+  const tab = FAVORITES_PLATFORM_TABS[platform];
   const file: FavoritesFile = {
     app: 'TubeMuse',
     kind: 'favorites',
     platform,
     formatVersion: FAVORITES.formatVersion,
     exportedAt: new Date(now).toISOString(),
-    note: `TubeMuse 的${label}收藏：${NOTES[platform]}在另一个浏览器的 TubeMuse 侧边栏「${label}」页点"导入收藏"选这个文件，和那边已有的收藏合并去重（同一条只留一条，标签合在一起、收藏时间取最早的，什么都不删）。`,
+    note: `TubeMuse 的${label}收藏：${NOTES[platform]}在另一个浏览器的 TubeMuse 侧边栏「${tab}」页点"导入收藏"选这个文件，和那边已有的收藏合并去重（同一条只留一条，标签合在一起、收藏时间取最早的，什么都不删）。`,
     summary: favoritesCountText(platform, data),
     data,
   };
@@ -181,6 +193,11 @@ function readKey(key: FavoritesKey, raw: unknown, now: number): { state: Favorit
       const state = sanitizeSunoState(raw);
       return { state, invalid: entries(raw.songs) - entries(state.songs) };
     }
+    case 'qqMusic': {
+      if (!isObj(raw.songs)) return undefined;
+      const state = sanitizeQqMusicState(raw);
+      return { state, invalid: entries(raw.songs) - entries(state.songs) };
+    }
   }
 }
 
@@ -200,8 +217,8 @@ export function parseFavoritesFile(text: string, platform: FavoritesPlatform, no
   if (raw.formatVersion !== 1 || !isObj(raw.data)) return { problem: '这个文件的格式认不出来（不是 TubeMuse 导出的收藏文件，或者文件坏了）' };
   let source: ParsedFavorites['source'];
   if (raw.kind === 'favorites') {
-    const other = Object.entries(FAVORITES_PLATFORM_LABELS).find(([p]) => p === raw.platform && p !== platform)?.[1];
-    if (other) return { problem: `这是${other}的收藏文件：请到侧边栏「${other}」页导入` };
+    const other = (Object.keys(FAVORITES_PLATFORM_LABELS) as FavoritesPlatform[]).find((p) => p === raw.platform && p !== platform);
+    if (other) return { problem: `这是${FAVORITES_PLATFORM_LABELS[other]}的收藏文件：请到侧边栏「${FAVORITES_PLATFORM_TABS[other]}」页导入` };
     if (raw.platform !== platform) return { problem: '这个文件的格式认不出来（不是 TubeMuse 导出的收藏文件，或者文件坏了）' };
     source = 'favorites';
   } else if (raw.kind === undefined) {
@@ -350,6 +367,18 @@ export function mergeSunoFavorites(local: SunoState, incoming: SunoState): KeyMe
   return { state: { songs: songs.items }, parts: [songs.part], tagsTrimmed: songs.tagsTrimmed };
 }
 
+/** 同一首两边都有：本机的为准、缺的补上；歌手名单是列表，本机的是空的（收藏时歌名还没读到）才用文件里的 */
+function combineQqSong(local: QqSavedSong, incoming: QqSavedSong): QqSavedSong {
+  const out = fillMissing(local, incoming, ['singers']);
+  if (!local.singers.length && incoming.singers.length) out.singers = incoming.singers;
+  return out;
+}
+
+export function mergeQqMusicFavorites(local: QqMusicState, incoming: QqMusicState): KeyMerge<QqMusicState> {
+  const songs = mergeCollection<QqSavedSong>(local.songs, incoming.songs, PARTS.qqSongs, { cap: QQ_MUSIC.maxItems, maxTags: TAGS.maxPerItem, combine: combineQqSong });
+  return { state: { songs: songs.items }, parts: [songs.part], tagsTrimmed: songs.tagsTrimmed };
+}
+
 /** 这个浏览器里的"关注的节目"还是没动过的预置名单（节目、顺序、名称都和预置的一样，也没有自己加过的） */
 export function isPresetFollows(state: XyzFollowState): boolean {
   const d = XYZ_FOLLOW.defaults;
@@ -424,6 +453,7 @@ const MERGERS: { [K in FavoritesKey]: (local: FavoritesStates[K], incoming: Favo
   xyzSaved: mergeXyzSavedFavorites,
   xyzFollows: mergeXyzFollowFavorites,
   suno: mergeSunoFavorites,
+  qqMusic: mergeQqMusicFavorites,
 };
 
 /** 一块数据和本机的合并 */

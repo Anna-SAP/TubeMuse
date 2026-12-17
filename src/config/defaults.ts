@@ -998,7 +998,7 @@ export const XYZ_FOLLOW = {
 } as const;
 
 /**
- * 收藏的导出 / 导入（小红书、小宇宙、Suno 各自一个文件；用户 2026-12-06 要求，见 DECISIONS §99）：
+ * 收藏的导出 / 导入（小红书、小宇宙、Suno 各自一个文件；用户 2026-12-06 要求，见 DECISIONS §99；2026-12-17 起 QQ 音乐也是，见 DECISIONS §112）：
  * 换浏览器时在旧浏览器导出、在新浏览器导入，和那边已有的收藏合并去重。
  */
 export const FAVORITES = {

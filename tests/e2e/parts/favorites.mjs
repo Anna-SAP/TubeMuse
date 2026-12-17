@@ -1,8 +1,9 @@
 // @ts-check
-// 收藏的导出 / 导入（DECISIONS §99）：「小红书」「小宇宙」「Suno」页最下面导出成文件 → 换一个"浏览器"（把存储换成另一份已有的收藏）→
+// 收藏的导出 / 导入（DECISIONS §99、§112）：「小红书」「小宇宙」「Suno」「QQ」页最下面导出成文件 → 换一个"浏览器"（把存储换成另一份已有的收藏）→
 // 选文件导入 → 先列出会怎样、点确认才写 → 和已有的收藏合并去重（标签并在一起、收藏时间取最早、什么都不删）；
 // 导入到空的浏览器时原样回来；选错文件说清楚；导出、导入都不发网络请求。
-// 收藏本身怎么存进来在别的部分（suno.mjs、clips.mjs 里的小红书、xyz.mjs）测过，这里直接往存储里放好数据。
+// 收藏本身怎么存进来在别的部分（suno.mjs、qqmusic.mjs、clips.mjs 里的小红书、xyz.mjs）测过，这里直接往存储里放好数据。
+// 跑完把 QQ 音乐的收藏清掉：同一组里接着跑的 qqmusic.mjs 从"还没有收藏"开始。
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,6 +27,9 @@ const P9 = '6a0000000000000000000009';
 const S1 = '3f2a1b9c-0d4e-4f5a-8b6c-7d8e9f0a1b2c';
 const S2 = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
 const S3 = '226e9571-0e3b-49fd-9432-3eb2f4d66597';
+const Q1 = '000UmAJY2n3GsM';
+const Q2 = '0023yoQL46TVa4';
+const Q3 = '004ceag51jj8Eb';
 
 /** @param {import('../harness.mjs').Harness} t */
 export async function favorites(t) {
@@ -218,6 +222,70 @@ export async function favorites(t) {
   await confirm();
   check(eq(await get('suno'), sunoOld), '导入到空的浏览器：和导出时一模一样（收藏时间、标签、时长都在）');
   await panel.screenshot({ path: join(shots, '72-favorites-suno.png'), fullPage: true });
+
+  // ───────────────────────── QQ 音乐 ─────────────────────────
+  console.log('\n[收藏导出 / 导入：QQ 音乐——「QQ」页和 Suno 一样：导出收藏的单曲；导入合并；导入到空的浏览器原样回来；选错文件说清楚该去哪一页]');
+  const qq = (/** @type {string} */ id, /** @type {Record<string, unknown>} */ over = {}) => ({ id, title: '던 (DAWN)', singers: ['Stupid Cool'], album: '던 (DAWN)', savedAt: now - 10 * DAY, tags: ['K-pop'], ...over });
+  const qqOld = { songs: { [Q1]: qq(Q1), [Q2]: qq(Q2, { title: '合唱的歌', singers: ['李宗斌', '一凡'], tags: [] }) } };
+  await set({ qqMusic: qqOld });
+  await openTab('QQ');
+  await backup().getByTestId('fav-export').filter({ hasText: '单曲 2 首' }).waitFor({ timeout: 5000 });
+  const qqIntro = (await backup().textContent()) ?? '';
+  check(
+    (await backup().getAttribute('data-platform')) === 'qqMusic' && qqIntro.includes('侧边栏「QQ」页点"导入收藏"') && qqIntro.includes('歌曲 ID、歌名、歌手、专辑') && qqIntro.includes('合并去重') && qqIntro.includes('不联网'),
+    '「QQ」页最下面也有"导出 / 导入收藏"，和 Suno 页同一块：写明导入到哪一页、文件里有什么、会合并去重、不联网',
+  );
+  const qqFile = await exportFile();
+  check(
+    /^tubemuse-qqmusic-favorites-\d{4}-\d{2}-\d{2}\.json$/.test(qqFile.name) &&
+      qqFile.json.kind === 'favorites' &&
+      qqFile.json.platform === 'qqMusic' &&
+      qqFile.json.summary === '单曲 2 首' &&
+      eq(qqFile.json.data.qqMusic, await get('qqMusic')) &&
+      Object.keys(qqFile.json.data).join() === 'qqMusic',
+    `导出的文件里是收藏的单曲（歌名、几位歌手、专辑、标签、收藏时间），没有别的：${qqFile.name}`,
+  );
+
+  await pick(sunoFile.path);
+  await backup().getByTestId('fav-note').filter({ hasText: '这是Suno的收藏文件：请到侧边栏「Suno」页导入' }).waitFor({ timeout: 5000 });
+  check((await backup().getByTestId('fav-preview').count()) === 0, '在「QQ」页选了 Suno 的文件：说清楚该去哪一页导入，不导入');
+  await openTab('Suno');
+  await pick(qqFile.path);
+  await backup().getByTestId('fav-note').filter({ hasText: '这是QQ 音乐的收藏文件：请到侧边栏「QQ」页导入' }).waitFor({ timeout: 5000 });
+  check((await backup().getByTestId('fav-preview').count()) === 0, '反过来在「Suno」页选了 QQ 音乐的文件：指明去「QQ」页（标签上写的名字），不导入');
+  await openTab('QQ');
+
+  // "另一个浏览器"：已经收藏了 Q1（歌名还没读到、歌手一位都没有、别的标签、收藏得晚）和 Q3
+  const q1There = { id: Q1, title: '', singers: [], savedAt: now - DAY, tags: ['夜跑'] };
+  await set({ qqMusic: { songs: { [Q1]: q1There, [Q3]: qq(Q3, { title: '别的歌', singers: ['别的歌手'] }) } } });
+  await backup().getByTestId('fav-export').filter({ hasText: '单曲 2 首' }).waitFor({ timeout: 5000 });
+  await pick(qqFile.path);
+  const qqPreview = await preview();
+  check(qqPreview.includes(qqFile.name) && qqPreview.includes('单曲：新增 1 首；1 首本机已有、合并成一条，其中 1 首会补上标签或信息'), `先列出会怎样，还没写：${qqPreview.slice(0, 160)}…`);
+  check(eq((await get('qqMusic')).songs[Q1], q1There), '点"确认导入"之前本机的收藏一点没动');
+  const qqResult = await confirm();
+  const qqNow = await get('qqMusic');
+  check(
+    eq(qqNow.songs[Q1], { ...qq(Q1), tags: ['夜跑', 'K-pop'] }) && eq(qqNow.songs[Q2], qqOld.songs[Q2]) && eq(qqNow.songs[Q3], qq(Q3, { title: '别的歌', singers: ['别的歌手'] })) && qqResult.includes('新增了 1 首'),
+    '合并去重：同一首只留一条（本机缺的歌名、歌手、专辑补上，标签并在一起、收藏时间取最早），新的加进来，本机原有的留着',
+  );
+  await panel.waitForFunction(() => document.querySelectorAll('[data-testid="qqmusic-item"]').length === 3, null, { timeout: 5000 });
+  check(((await panel.locator(`[data-testid="qqmusic-item"][data-id="${Q1}"]`).textContent()) ?? '').includes('던 (DAWN)'), '列表马上显示合并后的 3 首（补上的歌名也显示出来）');
+
+  await set({ qqMusic: { songs: {} } });
+  await backup().getByTestId('fav-export').filter({ hasText: '单曲 0 首' }).waitFor({ timeout: 5000 });
+  check(await backup().getByTestId('fav-export').isDisabled(), '没有收藏时"导出"按钮是灰的');
+  await pick(qqFile.path);
+  await preview();
+  await backup().getByTestId('fav-cancel').click();
+  check((await backup().getByTestId('fav-preview').count()) === 0 && eq(await get('qqMusic'), { songs: {} }), '点"取消"：什么都不导入');
+  await pick(qqFile.path);
+  await preview();
+  await confirm();
+  check(eq(await get('qqMusic'), qqOld), '导入到空的浏览器：和导出时一模一样（几位歌手、专辑、标签、收藏时间都在）');
+  await panel.waitForFunction(() => document.querySelectorAll('[data-testid="qqmusic-item"]').length === 2, null, { timeout: 5000 });
+  await panel.screenshot({ path: join(shots, '73-favorites-qq.png'), fullPage: true });
+  await panel.evaluate(async () => /** @type {any} */ (globalThis).chrome.storage.local.remove('qqMusic'));
 
   console.log('\n[收藏导出 / 导入：只在本机读写，不发请求]');
   check(panelRequests.length === 0, `导出、导入时侧边栏没有发任何网络请求${panelRequests.length ? `：${panelRequests.join(', ')}` : ''}`);
