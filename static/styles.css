@@ -1614,6 +1614,32 @@ a.db-title:hover {
 .clip-file {
   overflow-wrap: anywhere;
 }
+/* 快进 / 后退（DECISIONS §110）：« 后退 [间隔 ▾] 前进 »，和"● 开始录制""Capture"同一行、同样高；放不下时整组折到下一行 */
+.clip-jump {
+  display: inline-flex;
+  /* 下拉、输入框拉到和按钮一样高（下拉自己的高度比按钮矮 2px） */
+  align-items: stretch;
+  gap: 4px;
+  white-space: nowrap;
+}
+.clip-jump .input {
+  font-variant-numeric: tabular-nums;
+}
+.clip-jump-custom {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 3px;
+}
+.clip-jump-custom .muted {
+  align-self: center;
+}
+.clip-jump-custom .input {
+  width: 4.5em;
+  text-align: right;
+}
+.clip-jump-custom .input.invalid {
+  border-color: var(--no);
+}
 .clip-log {
   list-style: none;
   margin: 0 0 8px;

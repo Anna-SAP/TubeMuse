@@ -44,6 +44,9 @@
 // 7. 中文配音（用户 2026-11-13 要求，见 DECISIONS §76）：YouTube 上配音开着时，录下的片段是双语混音——原声按你选的降幅（默认 80%，和你听到的一样）
 //    加中文配音。配音的 <audio> 由同一个隔离环境里的配音脚本交过来（core/dub-mix.ts），这里对它调 captureStream()，
 //    和对视频做的一样；混音后过一道限幅，免得两路声音叠在一起削波。配音关着时录音和以前完全一样。
+// 8. 快进 / 后退（用户 2026-12-17 要求，见 DECISIONS §110）：只在你点「录制片段」卡片里的快进 / 后退、又没在录的时候，
+//    把正在看的这个视频的播放位置往前 / 往后改这么多秒（只改 currentTime，和你拖进度条一样）。不暂停、不播放、不点击、不模拟按键；
+//    广告期间（认得出的那些）不跳，不替你跳过广告。
 // 受版权保护（DRM）的视频浏览器不允许录制或截图，本脚本不绕过。
 
 import { CLIPS, DEFAULT_SETTINGS, DUB, MUSE } from '../config/defaults';
@@ -59,6 +62,8 @@ import {
   bytesToBase64,
   checkCapture,
   checkClipStart,
+  checkJump,
+  clipJumpTarget,
   clipFileName,
   clipUnavailable,
   decideClip,
@@ -85,6 +90,7 @@ import {
   parseBiliUrl,
   parseDouyinUrl,
   parseIgPostUrl,
+  parseClipJump,
   parseIqiyiUrl,
   parseKubbPlayUrl,
   parseQqUrl,
@@ -103,6 +109,7 @@ import {
   type BurnLine,
   type ClipCaptureReply,
   type ClipFormat,
+  type ClipJumpReply,
   type ClipMode,
   type ClipRecord,
   type ClipSite,
@@ -1307,6 +1314,42 @@ function shotChunk(id: unknown, index: unknown): string | undefined {
   return part;
 }
 
+// ── 快进 / 后退（用户 2026-12-17 要求，见 DECISIONS §110）──
+
+/** 这个视频能跳到的范围：<video>.seekable 的头尾（直播是可回看的那一段）；还读不到时用 0 到时长 */
+function seekableRange(v: HTMLVideoElement): { start: number; end: number } {
+  const r = v.seekable;
+  if (r && r.length > 0) return { start: r.start(0), end: r.end(r.length - 1) };
+  return { start: 0, end: v.duration };
+}
+
+/**
+ * 你在「录制片段」卡片里点了快进 / 后退：把正在看的这个 <video> 往前 / 往后跳 by 秒。
+ * 只改 currentTime——和你自己拖进度条一样：不暂停、不播放，不点击或模拟点击播放器的按钮、不模拟按键。
+ * 跳的是片段录制认出的那一个视频（首页信息流上是正在播放、开着声音的那个）。录制中、广告期间不跳；做不成时说原因，不假装跳了
+ */
+function jump(by: number | undefined): ClipJumpReply {
+  if (by === undefined) return { ok: false, message: '没认出要跳多少' };
+  const video = videoEl();
+  const { videoId } = currentIds();
+  const problem = checkJump({
+    site: SITE,
+    feed: onFeed(),
+    enabled: settings.enabled,
+    videoId,
+    hasVideo: !!video,
+    recording: !!rec,
+    ad: adShowing(),
+    loaded: !!video && video.readyState >= 1 && Number.isFinite(video.currentTime),
+  });
+  if (problem || !video) return { ok: false, message: problem ?? '没找到播放器里的视频' };
+  const target = clipJumpTarget(video.currentTime, by, seekableRange(video));
+  if ('problem' in target) return { ok: false, message: target.problem };
+  const from = video.currentTime;
+  video.currentTime = target.to;
+  return { ok: true, from, to: target.to, ...(target.clamped ? { clamped: target.clamped } : {}) };
+}
+
 // ── 「问 muse」──
 
 /**
@@ -1543,7 +1586,7 @@ function num(v: unknown): number | undefined {
 
 chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id) return false;
-  const msg = raw as { type?: string; mode?: unknown; start?: unknown; end?: unknown; precise?: unknown; id?: unknown; index?: unknown } | undefined;
+  const msg = raw as { type?: string; mode?: unknown; start?: unknown; end?: unknown; precise?: unknown; id?: unknown; index?: unknown; by?: unknown } | undefined;
   const reply = () => sendResponse(tabState(msg?.precise === true));
   switch (msg?.type) {
     case CLIP_MSG.getState:
@@ -1598,6 +1641,9 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
       return true;
     case CLIP_MSG.captureChunk:
       sendResponse(shotChunk(msg.id, msg.index));
+      return false;
+    case CLIP_MSG.jump:
+      sendResponse(jump(parseClipJump(msg.by)));
       return false;
     case MUSE_MSG.snapshot:
       sendResponse(museSnapshot());
