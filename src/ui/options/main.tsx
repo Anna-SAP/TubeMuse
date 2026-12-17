@@ -930,6 +930,17 @@ function App() {
         </label>
       </Section>
 
+      <Section title="23. QQ 音乐" id="qqmusic">
+        <p class="muted small">
+          在 QQ 音乐网页版（y.qq.com）打开一首歌的单曲页时：侧边栏「QQ」页显示这首歌（歌名、歌手、专辑），"收藏这首"把它收进 TubeMuse、打标签；收藏按网址里的歌曲 ID 记。日后在「QQ」页点一下，就在新标签页打开它的单曲页。
+          页面上的脚本只读网址和单曲页顶上的歌名、歌手、专辑名：不发任何网络请求、不往页面加东西、不点击 QQ 音乐的任何按钮，不会在 QQ 音乐上收藏、点赞或下载。收藏只存在本机，不存音频，也不显示封面（不向 QQ 音乐的图片服务器取图）。
+        </p>
+        <label class="inline">
+          <input type="checkbox" data-testid="qqmusic-enabled" checked={settings.qqMusic.enabled} onChange={(e) => updateSection('qqMusic', { enabled: e.currentTarget.checked })} />
+          启用 QQ 音乐功能（关掉后页面脚本不再告诉侧边栏这一页是哪首歌，已有收藏保留）
+        </label>
+      </Section>
+
       <Section title="网络出口" id="egress">
         <p class="muted small">本扩展只会连接以下地址（由内容安全策略强制限制）：</p>
         <ul class="small">
@@ -1000,6 +1011,9 @@ function App() {
         </p>
         <p class="muted small">
           注入 Suno 网页版（suno.com）的脚本只读页面底部播放条上的这首歌：歌曲链接里的歌曲 ID、标题、作者名和主页链接、封面图的地址，以及 Suno 播放器的时长和在不在放，交给侧边栏「Suno」页收藏；列表里别的歌、歌词、评论和页面数据不读。它不发任何网络请求，不往页面写任何东西，不点击 Suno 的任何按钮，不碰播放器（不播放、不暂停、不跳转），不碰 Cookie、本地存储和你的登录状态。
+        </p>
+        <p class="muted small" data-testid="egress-qqmusic-script">
+          注入 QQ 音乐网页版（y.qq.com）的脚本只认单曲页：读网址里的歌曲 ID、页面头上的 canonical 链接（认页面是不是按这一首出的），以及单曲页顶上的歌名、歌手名和专辑名，交给侧边栏「QQ」页收藏；歌词、评论、别的歌和页面数据不读。它不发任何网络请求，不往页面写任何东西，不点击 QQ 音乐的任何按钮，不碰播放器，不碰 Cookie、本地存储和你的登录状态。
         </p>
         {!IS_FIREFOX && (
           <p class="muted small" data-testid="egress-voice-script">

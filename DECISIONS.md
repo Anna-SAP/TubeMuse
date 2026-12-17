@@ -3023,3 +3023,30 @@ Web Speech API。检测 `SpeechRecognition.available({processLocally:true})`：�
   - Firefox e2e（`tests/e2e/firefox/run.mjs`）：同一行的顺序；默认 1 分钟前进；5 分钟前进、后退；自定义 2.5 分钟并存进设置；10 分钟后退停在开头并写明。
 - **已知限制**：只在仿真的播放页上自动验证过；各真实网站的播放器对改 `currentTime` 的反应（B 站、优酷、腾讯视频、爱奇艺的播放器界面是否跟着更新）列在手测清单里。X、B 站的片头广告认不出来，那时点了会跳。
 - **日后如何替换**：档位、自定义的范围改 `CLIPS.jump`；默认间隔改 `DEFAULT_SETTINGS.clips.jumpSec`；界面只在 `ClipJump.tsx`（下拉换成一排按钮也只动它）；要让录制中也能跳，在 `checkJump` 去掉 `recording` 那一句、在 `ClipsView` 录制区的按钮行加上 `<ClipJump>`，并想好文件名的起止时间怎么写。
+
+## 111. QQ 音乐：侧边栏「QQ」页收藏 QQ 音乐的单曲，点一下打开（2026-12-17，用户要求；显示哪些字段、能否取消收藏、标签放在哪由主程定）
+
+- **需求**：用户截图是 QQ 音乐网页版的单曲页（`y.qq.com/n/ryqq_v2/songDetail/000UmAJY2n3GsM`，"Stupid Cool – 던 (DAWN)"）旁边开着 TubeMuse 侧边栏，标注"增加"QQ"标签来让用户收藏QQ音乐单曲"。要求：在单曲页上通过「QQ」页把当前这首加入收藏；「QQ」页列出收藏的单曲，点一首打开它的 QQ 音乐页面；收藏在浏览器重启后仍在。沿用豆瓣、B 站、小宇宙、Suno 等标签的注册、渲染、存储方式；未指定的细节按现有惯例由主程定。
+- **外部事实（2026-12-17 实测，开发沙箱里用真实的 `y.qq.com`，未登录；curl 和 Playwright 的 Chromium）**
+  - 单曲页是 `https://y.qq.com/n/ryqq_v2/songDetail/<歌曲 ID>`；歌曲 ID 是 14 位字母数字（区分大小写，如 `000UmAJY2n3GsM`），数字 ID（如 `359984147`）也能打开、规范链接里保留数字。旧的 `/n/ryqq/songDetail/<ID>` 由服务器跳到 `ryqq_v2`。不用浏览器的 UA 去取，只回 8 个字节"QQ音乐"——所以只能在浏览器里看。
+  - 服务器出的页面头上有 `<link rel="canonical" href="https://y.qq.com/n/ryqq_v2/songDetail/<ID>">`（页面上唯一带着歌曲 ID 的元素），以及 `og:url` / `og:title`；页面标题是"歌名 - 歌手 - QQ音乐-千万正版音乐…"。
+  - 顶上一块 `.mod_data`：歌名 `h1.data__name_txt`（`title` 属性也是歌名）；歌手 `.data__singer a.data__singer_txt`（指向 `/n/ryqq_v2/singer/<歌手 ID>`，合唱是几个链接）；`.data__info` 里"专辑：`<a href="/n/ryqq_v2/albumDetail/<专辑 ID>">`"和语种、流派、唱片公司、发行时间；`.data__actions` 是播放、收藏、评论、更多按钮。封面 `img.data__photo` 懒加载自 `y.qq.com/music/photo_new/T002R300x300M000<专辑 ID>_1.jpg`。`window.__INITIAL_DATA__` 里也有这首歌的数据。
+  - **单页应用**：从排行榜、歌单、搜索结果点进一首歌不重新加载——网址先换（`pushState`），`.mod_data` 那一块空着，数据回来才填上（沙箱里约 3 秒）；**`canonical` 和 `og:url` 不跟着换**，一直是最初载入的那一页；页面标题偶尔先显示上一首（迟到的响应）。
+- **为什么要页面脚本**：扩展没有 `tabs` 权限，侧边栏读不到当前标签页的网址和标题（Suno、小宇宙、eMails 也是因此各有一个页面脚本）。为此加 `tabs` 权限会让扩展读到所有标签页的网址，比一个只认单曲页、只读三样东西的脚本宽得多。所以照 Suno（§98）的做法：一个只读的页面脚本，侧边栏问时作答。
+- **红线核对**：这是新加一个注入的站点（`https://y.qq.com/*`），和 Suno 一样**只读页面上已有的、不发任何请求、不加任何元素、不点任何按钮**，网络出口（`connect-src`、`host_permissions`）、权限、`img-src` 一项不变；收藏只存本机。没有和现有红线冲突的地方，所以直接开工；CLAUDE.md 第 1、2 节和原则 6 照实补上（请用户过目）。
+- **做法**
+  - **页面脚本**（`src/content/qqmusic.ts`，只注入 `https://y.qq.com/*`）：只认单曲页（`core/qqmusic.ts` 的 `qqMusicIdFromUrl`：`/n/ryqq_v2/songDetail/<ID>` 和旧的 `/n/ryqq/…`，ID 只认 14 位字母数字或 1–12 位数字），只读 `.mod_data` 里的歌名、歌手名、专辑名，以及 `<link rel="canonical">` 里的歌曲 ID。注入范围是整个站，因为从别的页面点进单曲页不重新加载；脚本自己在别的页面上只回"不是单曲页"。
+  - **认的是哪一首——按网址，信息要"新鲜"才用**（`QqSongWatch`）：歌曲 ID 一律取自当前网址（站内跳转后网址是对的）。页面上的歌名、歌手、专辑只在确认是这一首的时候才用：① 第一次看时 `canonical` 指向的就是网址上这首（直接打开的单曲页）→ 可信；② 网址换了一首 → 换之前页面上的那份信息记作"旧的"，之后看到的信息和它不一样了才算这首的（页面把数据填上了）；没变之前侧边栏显示"歌名还没读到"——**宁可空着，不把上一首的歌名算到这一首头上**。页面每有变化（`MutationObserver`）、标签页在前台时每秒、`popstate`、侧边栏来问时都看一眼，变了才告诉侧边栏。
+  - **收藏**（`core/qqmusic.ts` 纯逻辑，`services/qqmusic-service.ts` 加锁读改写）：`chrome.storage.local` 的 `qqMusic` 键，`{ songs: { <歌曲 ID>: { id, title, singers[], album?, savedAt, tags } } }`，最多 5000 首（`QQ_MUSIC.maxItems`）；标签和小红书、B 站、Suno 同一套（`core/collection.ts`、`ui/shared/tags.tsx`）：加减、按标签筛、改名 / 删除标签、移出可撤销。按**歌曲 ID** 记，同名的不同歌天然分开。读存储时当不可信输入校验（ID 格式、文字去控制字符限长、歌手去重限 10 个、标签规范化，`__proto__` 之类的键不会污染对象）。随"导出全部数据"导出、随"清空"清掉（导出 / 清空本来就覆盖全部存储键）；`chrome.storage.local` 浏览器重启后照样在。
+  - **歌名还没读到也能收**：只按歌曲 ID 收下，列表里先显示"单曲 <ID>"；歌名读到后，侧边栏开着时自动补上（`qqMusicInfoChanged`：页面上读到的歌名、歌手、专辑和收藏里的不一样就更新，收藏时间和标签不动）——QQ 音乐上改了歌名也会跟着更新。
+  - **界面**（`ui/sidepanel/QqMusicView.tsx`，照 `SunoView`）：上面一张卡片是当前单曲页上的这首（歌名、歌手、专辑，**☆ 收藏这首** / **★ 已收藏**，旁边写标签回车＝收藏同时打标签）；不是 QQ 音乐、不是单曲页、功能关着都写明。下面"收藏 N"：搜索（歌名、歌手、专辑、ID、标签）、按标签筛、管理标签；每条显示歌名（点了打开）、歌手、专辑、收藏日期、标签，**▶ 在 QQ 音乐打开**、**移出收藏**（可撤销）；当前单曲页上的这首标"当前页"。最近收藏的在前。
+  - **"在 QQ 音乐打开"**：`<a target="_blank" rel="noopener noreferrer" href="https://y.qq.com/n/ryqq_v2/songDetail/<ID>">`，在新标签页打开它的单曲页；播放由用户在 QQ 音乐上点。
+  - **标签放在哪**：导航栏里紧跟在「Suno」后面——两个都是"收藏一首歌"，放在一起；标签文字就是用户要的"QQ"。
+  - **设置**：设置页"23. QQ 音乐"一个开关（默认开；关掉后页面脚本只回"已关闭"，不再认单曲页上的歌，已有收藏保留、照常显示）；"网络出口"一节写明这个脚本读什么、不做什么。
+  - **故事**：`y.qq.com` 加进故事"一个字都不读"的站点（和 Suno 一样：这个站的脚本读什么已经写死了）。
+- **红线（构建时检查，`scripts/build.mjs`）**：`content-qqmusic.js` 里不许出现网络请求（`fetch`、XHR、WebSocket、`sendBeacon`、`EventSource`、动态 `import()`）、写页面（`innerHTML` 一类、`append` / `insert` / `remove`、`createElement`、`attachShadow`、改属性 / class / 文字）、点击和派发事件、碰播放器（`play` / `pause`、改 `currentTime`、`captureStream`）、碰 Cookie / 本地存储 / IndexedDB、读页面数据（`__INITIAL_DATA__`）、写扩展存储、`eval`、打开窗口 / 跳转 / 改历史、下载；`y.qq.com`、`gtimg.cn` 不许出现在网络出口和 `img-src` 里。
+- **Firefox**：同一份代码，注入范围与 Chrome 版相同。
+- **放弃了的**：① **显示封面**——要把 `y.qq.com`（或 `gtimg.cn`）加进 `img-src`，是网络出口的变化，要用户批准；歌名、歌手、专辑已够认出一首，所以先不做，要的话只改 `img-src` 和列表的一个 `<img>`。② **在 QQ 音乐页面上放"收藏"按钮**——页面脚本因此可以一个元素都不加，红线最简单；在侧边栏点一下同样快。③ **读 `window.__INITIAL_DATA__`**——要在页面环境里再放一个脚本，而且站内跳转后它不跟着换；页面上显示的已经够用。④ **加快捷键**——Chrome 一个扩展最多 4 个建议快捷键，已经用满。⑤ **加进「收藏的导出 / 导入」（§99）**——这次没有要求；"导出全部数据"里已经有它，要单独导出时在 `PLATFORM_KEYS` 加一项即可。⑥ **按歌名认歌**——同名的歌分不开。⑦ **加 `tabs` 权限让侧边栏直接看网址**——见上。
+- **验证**：单测 `tests/unit/qqmusic.test.ts`（24 条：链接与 ID、不可信输入校验、站内换歌时的新旧判断、收藏 / 合并 / 上限 / 标签 / 撤销、筛选与排序、标签计数、补信息、存储键、导出与清空）；Chromium e2e `tests/e2e/parts/qqmusic.mjs`（仿 QQ 音乐页面 `tests/e2e/qqmusic-pages.mjs`，照上面实测的结构：站内点进单曲页时网址先换、歌名后到，从一首换到另一首时页面上还留着上一首；跑在 `subtitles` 那一组的最后）：导航栏位置、不是单曲页时的说明、网址先换时不显示上一首的歌名、合唱的两位歌手、一键收藏与标签、列表与链接、搜索和按标签筛、"在 QQ 音乐打开"、移出与撤销、设置开关、先收后补、不点 / 不改 / 不向 QQ 音乐发请求，最后**关掉浏览器再打开**，收藏原样还在、「QQ」页照常列出；Firefox e2e（认出单曲页、一键收藏存进本机、站内换歌、页面未动）；两份冒烟测试核对注入范围和"QQ 音乐不在网络出口里"。
+- **已知限制**：只在仿真的页面上自动验证过；真实页面（登录后、各种单曲页）列在 README 手测清单里。QQ 音乐自己偶尔把上一首迟到的数据显示在新的一首的网址上时，侧边栏会跟着页面显示那份；收藏了也会在页面显示对的数据后自动改正。
+- **日后如何替换**：QQ 音乐改版时只看 `src/content/qqmusic.ts` 里的几个选择器（`.mod_data`、`.data__name_txt`、`.data__singer a`、专辑链接）和 `core/qqmusic.ts` 的单曲页网址；e2e 的仿页面照新结构改。要显示封面见"放弃了的"①。

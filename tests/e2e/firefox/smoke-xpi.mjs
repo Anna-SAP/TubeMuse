@@ -116,6 +116,7 @@ try {
         { js: 'content-dub.js', matches: 'https://www.youtube.com/*', world: 'ISOLATED' },
         { js: 'content-dub-subs.js', matches: 'https://www.youtube.com/*', world: 'ISOLATED' },
         { js: 'content-suno.js', matches: 'https://suno.com/*', world: 'ISOLATED' },
+        { js: 'content-qqmusic.js', matches: 'https://y.qq.com/*', world: 'ISOLATED' },
       ]),
     '内容脚本与 Chrome 版相同（只少换声那一个，DECISIONS §103）：注入的站点、两个页面内助手在页面环境（MAIN）',
   );
@@ -134,6 +135,7 @@ try {
   check(JSON.stringify([...manifest.host_permissions].sort()) === JSON.stringify(expected.map((o) => `${o}/*`).sort()), 'host_permissions 与 connect-src 一致');
   const img = /img-src ([^;]+)/.exec(csp)?.[1]?.trim().split(/\s+/) ?? [];
   check(img.includes('https://cdn2.suno.ai') && !connect.some((o) => /suno\.(?:com|ai)$/.test(o)), 'Suno 的封面 CDN 只出现在 img-src（只作图片加载，DECISIONS §98）');
+  check(![...connect, ...img].some((o) => /(?:^|\.)(?:y\.qq\.com|gtimg\.cn)$/.test(o)), 'QQ 音乐没有任何地址在网络出口或 img-src 里（DECISIONS §111）');
   check(['toggle-subtitles', 'toggle-multi-captions', 'toggle-clip-recording'].every((c) => manifest.commands?.[c]), '三个快捷键都在');
   check((await b.exec(`return document.querySelector('[data-testid=redirect-url]')?.textContent`)) === firefoxRedirectUrl(FIREFOX_ADDON_ID), `设置页显示 Firefox 的授权回跳地址：${firefoxRedirectUrl(FIREFOX_ADDON_ID)}`);
   const builtIn = !(await b.exec(`return !!document.querySelector('[data-testid=google-client-id]')`));

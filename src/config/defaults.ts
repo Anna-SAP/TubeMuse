@@ -242,6 +242,14 @@ export const DEFAULT_SETTINGS = {
     enabled: true,
   },
   /**
+   * QQ 音乐（用户 2026-12-17 要求，见 DECISIONS §111）：在 QQ 音乐网页版（y.qq.com）的单曲页上，侧边栏「QQ」页一键把这首歌收进 TubeMuse、
+   * 打标签，日后在「QQ」页点一下就在新标签页打开它。页面脚本只读单曲页上这首歌的歌名、歌手、专辑，不发请求、不写页面；
+   * 收藏只存在本机，不会在 QQ 音乐上收藏、点赞或下载。
+   */
+  qqMusic: {
+    enabled: true,
+  },
+  /**
    * eMails（用户 2026-11-04 要求，见 DECISIONS §44）：读 Gmail 里当前打开的文章汇总邮件，用大模型给每篇打 0–10 分，一键收藏。
    * 只在侧边栏 eMails 页开着时读邮件；只有你点"评估"才把文章的标题、摘要和元数据发给大模型。
    */
@@ -662,6 +670,19 @@ export const SUNO = {
   pollMs: 1000,
   /** 列表里显示的歌曲 ID 前几位（同名的几个版本靠它和时长、封面分开） */
   shortIdChars: 8,
+} as const;
+
+/** QQ 音乐：单曲页上这首歌的收藏与标签（见 DECISIONS §111） */
+export const QQ_MUSIC = {
+  /** 收藏最多多少首 */
+  maxItems: 5000,
+  titleMaxChars: 200,
+  /** 一首歌最多记几位歌手、每位的名字最长多少字 */
+  maxSingers: 10,
+  nameMaxChars: 60,
+  albumMaxChars: 200,
+  /** 页面脚本：标签页在前台时多久看一眼（站内换歌不重新加载页面；页面上有变化时另外马上看一眼） */
+  pollMs: 1000,
 } as const;
 
 /** eMails：文章汇总邮件的解析、评分与收藏（见 DECISIONS §44） */

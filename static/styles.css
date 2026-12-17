@@ -1843,10 +1843,12 @@ a.bili-up:hover {
   gap: 4px;
   margin-top: 4px;
 }
-.suno .xhs-actions {
+.suno .xhs-actions,
+.qqmusic .xhs-actions {
   gap: 6px;
 }
-.suno a.btn {
+.suno a.btn,
+.qqmusic a.btn {
   text-decoration: none;
 }
 
