@@ -8,14 +8,33 @@
 // - 换歌时播放条先换成新的这首，音频解密好了才载入（这之间 <audio> 的时长还是上一首的）；
 // - 歌曲页（/song/<ID>）一打开，播放条上就是这首（停着）；创作页（/create）上没放过歌时播放条是空的；
 // - 用户截图里的情况：同一个标题有两个版本（"Countdown 26 - Melancholic UK garage" 5:44 和 6:04），只有歌曲 ID 不同。
-// "音频"是一段有声音的 WAV（时长按比例缩短）。页面记下自己元素上的点击次数，用来确认 TubeMuse 从不点 Suno 的按钮。
+// 「下载歌词」（DECISIONS §113）用到的歌曲页主区与详情栏，照 2026-12-18 实测的真实页面：
+// - 主区顶上 <h1> 是歌名；"Lyrics"一栏是 <section><div><h3>Lyrics</h3></div><p>歌词原文（white-space: pre-wrap）<button aria-expanded="false">… More</button></p></section>，
+//   一打开只放前几行，点"… More"后（页面重画一下）才是全文（按钮变成 aria-expanded="true" 的"Less"）；下面"Styles"一栏也有自己的"… More"；
+// - 右边的歌曲详情栏 <aside aria-label="Song details">（播放条右边的 ⓘ 打开）显示的是播放条上的那首（可能不是这一页的歌）：
+//   里面有指向 /song/<ID> 的链接、<h3> 歌名，歌词是全文——段落标记是单独的 <h4>，后面跟着 <button aria-label="Copy lyrics to clipboard">；
+// - 站内换歌时网址、歌名、歌词一起换。
+// "音频"是一段有声音的 WAV（时长按比例缩短）。页面记下自己元素上的点击次数（__nativeClicks），其中点在歌词栏"… More"上的另记一份
+// （__moreClicks），用来确认 TubeMuse 只在下载歌词时点那一个按钮（DECISIONS §113），别的一概不点。
 
-/** 同名的两个版本（真实时长 5:44、6:04，这里缩成 34 秒、36 秒）和另一首 */
+/** 歌词（原文，弯引号原样；末尾的 [Outro] 下面没有词，和真实页面一样） */
+const LYRICS_A =
+  '[Intro]\n\n[Chorus]\nTwenty-six seconds and the platform lights\nI’m counting down the trains I didn’t take\nYour voice is static on the night bus\nStill I wait\n\n' +
+  '[Verse 1]\nRain on the glass like a skipping beat\n“Don’t be late,” you said, and I was late\nWe were two-step in an empty street\n\n[Outro]';
+const LYRICS_B = '[Verse 1]\nSame title, other take\nThe garage beat is slower here\n\n[Chorus]\nCountdown, countdown';
+const LYRICS_C = '[Intro]\nError four-oh-four, the page is gone\n\n[Chorus]\nPage not found, page not found';
+
+/** 同名的两个版本（真实时长 5:44、6:04，这里缩成 34 秒、36 秒）和另一首；第四首是纯音乐（歌曲页上没有歌词那一栏，不进播放条和列表） */
 export const SUNO_SONGS = [
-  { id: '3f2a1b9c-0d4e-4f5a-8b6c-7d8e9f0a1b2c', title: 'Countdown 26 - Melancholic UK garage', author: 'Anna Su', handle: 'annasu82', seconds: 34 },
-  { id: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', title: 'Countdown 26 - Melancholic UK garage', author: 'Anna Su', handle: 'annasu82', seconds: 36 },
-  { id: '226e9571-0e3b-49fd-9432-3eb2f4d66597', title: 'Page Not Found', author: 'dweb', handle: 'dwebsuno', seconds: 16 },
+  { id: '3f2a1b9c-0d4e-4f5a-8b6c-7d8e9f0a1b2c', title: 'Countdown 26 - Melancholic UK garage', author: 'Anna Su', handle: 'annasu82', seconds: 34, lyrics: LYRICS_A },
+  { id: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', title: 'Countdown 26 - Melancholic UK garage', author: 'Anna Su', handle: 'annasu82', seconds: 36, lyrics: LYRICS_B },
+  { id: '226e9571-0e3b-49fd-9432-3eb2f4d66597', title: 'Page Not Found', author: 'dweb', handle: 'dwebsuno', seconds: 16, lyrics: LYRICS_C },
 ];
+/** 纯音乐：只有歌曲页 */
+export const SUNO_INSTRUMENTAL = { id: '9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d', title: 'Rain Loop (Instrumental)', author: 'Anna Su', handle: 'annasu82', seconds: 12, lyrics: '' };
+
+/** 歌词栏折叠着时露出的前几行（真实页面上大约是第一段） */
+const LYRICS_PREVIEW_LINES = 7;
 
 const esc = (/** @type {string} */ s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] ?? c);
 const cover = (/** @type {string} */ id) => `/sunoimg/${id}.jpeg?width=100`;
@@ -43,12 +62,54 @@ const LIST =
   ).join('') +
   `</div>`;
 
+/** 歌曲页主区：歌名、"Lyrics"一栏（折叠 / 展开）、"Styles"一栏（也有自己的"… More"） */
+function songMain(/** @type {{ title: string; lyrics: string }} */ s, /** @type {boolean} */ expanded, /** @type {string} */ preview, /** @type {string} */ moreLabel) {
+  const lyrics = s.lyrics
+    ? `<section class="lyrics"><div class="head"><h3>Lyrics</h3></div><p style="white-space: pre-wrap">${esc(expanded ? s.lyrics : preview)}<!-- --> ` +
+      `<button type="button" aria-expanded="${expanded}"><span aria-hidden="true"></span><span>${expanded ? 'Less' : moreLabel}</span></button></p></section>`
+    : '';
+  return (
+    `<div class="song-page"><header><img alt="" width="96" height="96"><div><h1>${esc(s.title)}</h1><button aria-label="Edit title">✎</button></div></header>` +
+    `${lyrics}<section class="styles"><div class="head"><h3>Styles</h3><button aria-label="Copy styles">⧉</button></div><p>UK garage, melancholic ... <button type="button" aria-expanded="false">More</button></p></section></div>`
+  );
+}
+
+/** 右边的歌曲详情栏：播放条上的那首；歌词是全文，段落标记是单独的 <h4> */
+function details(/** @type {{ id: string; title: string; lyrics: string }} */ s) {
+  const body = s.lyrics
+    .split('\n')
+    .map((l) => (/^\[.*\]$/.test(l) ? `<h4 class="inline">${esc(l)}</h4>` : esc(l)))
+    .join('\n');
+  return (
+    `<aside aria-label="Song details"><button aria-label="Close">×</button><a href="/suno/song/${s.id}?show_comments=true">💬 0</a><h3>${esc(s.title)}</h3>` +
+    `<div class="details-lyrics"><div>${body}</div><button title="Copy lyrics to clipboard" aria-label="Copy lyrics to clipboard">⧉</button></div>` +
+    `<a href="/suno/song/${s.id}">Open song</a></aside>`
+  );
+}
+
 const SCRIPT =
   `window.__nativeClicks = 0; document.addEventListener('click', () => window.__nativeClicks++, true);` +
-  `const SONGS = ${JSON.stringify(SUNO_SONGS)};` +
+  `const SONGS = ${JSON.stringify([...SUNO_SONGS, SUNO_INSTRUMENTAL])};` +
+  `const songMain = ${songMain.toString()}; const details = ${details.toString()}; const PREVIEW = ${LYRICS_PREVIEW_LINES};` +
+  `let pageSong; let expanded = false; let detailsOpen = false; let stuckMore = false; let oddMore = false;` +
+  `const preview = (s) => s.lyrics.split('\\n').slice(0, PREVIEW).join('\\n');` +
+  `function renderMain() { const m = document.getElementById('main-slot'); if (m) m.innerHTML = pageSong ? songMain(pageSong, expanded, preview(pageSong), oddMore ? '▾' : '... <span>More</span>') : ''; }` +
+  // 歌词栏的"… More"：点了以后页面重画一下才展开（像 React 那样隔一会儿）；__stuckMore(true) 时点了也不展开
+  `window.__moreClicks = 0; document.addEventListener('click', (e) => { const b = e.target instanceof Element ? e.target.closest('.lyrics button') : null;` +
+  ` if (!b || b.getAttribute('aria-expanded') !== 'false') return; window.__moreClicks++; if (!stuckMore) setTimeout(() => { expanded = true; renderMain(); }, 40); });` +
+  `function renderDetails() { document.getElementById('details-slot').innerHTML = detailsOpen && current ? details(current) : ''; }` +
+  // 用户自己在页面上展开 / 收起歌词（测试里用页面自己的函数，不算 TubeMuse 的点击）
+  `window.__setExpanded = (on) => { expanded = on; renderMain(); };` +
+  // "… More"点了不展开（Suno 出毛病）；"… More"按钮上的字认不出（Suno 改版）
+  `window.__stuckMore = (on) => { stuckMore = on; };` +
+  `window.__oddMore = (on) => { oddMore = on; renderMain(); };` +
+  // 用户点了播放条右边的 ⓘ：打开 / 关上详情栏（显示播放条上的那首）
+  `window.__details = (open) => { detailsOpen = open; renderDetails(); };` +
+  // 歌词栏一直在变（例如正在展开的动画、站内换歌换到一半）：每 50 毫秒换一次字，持续 ms 毫秒
+  `window.__flicker = (ms) => { const p = document.querySelector('.lyrics p'); const base = p.firstChild.nodeValue; let n = 0; const t = setInterval(() => { p.firstChild.nodeValue = base + ' ' + (++n); }, 50); setTimeout(() => { clearInterval(t); p.firstChild.nodeValue = base; }, ms); };` +
   `const audio = () => document.getElementById('active-audio-play');` +
   `let current;` +
-  `function render(playing) { document.getElementById('playbar-slot').innerHTML = current ? (${bar.toString()})(current, playing) : ''; }` +
+  `function render(playing) { document.getElementById('playbar-slot').innerHTML = current ? (${bar.toString()})(current, playing) : ''; renderDetails(); }` +
   `const esc = ${esc.toString()}; const cover = ${cover.toString()};` +
   // 播放条先换成这首（音频还没到）
   `window.__switchBar = (id) => { current = SONGS.find((s) => s.id === id); render(false); };` +
@@ -63,12 +124,12 @@ const SCRIPT =
   // Suno 改版、播放条认不出来了（按钮和链接都没了 aria-label，歌曲链接换成别的写法），音乐还在放
   `window.__breakBar = () => { document.getElementById('playbar-slot').innerHTML = '<div class="playbar-v2"><span>' + esc(current.title) + '</span><button>⏸</button></div>'; };` +
   `window.__restoreBar = () => render(!audio().paused);` +
-  `window.__songPage = (id) => { current = SONGS.find((s) => s.id === id); render(false); };`;
+  `window.__songPage = (id) => { current = SONGS.find((s) => s.id === id); pageSong = current; renderMain(); render(false); };`;
 
 function page(/** @type {string} */ title, /** @type {string} */ init) {
   return (
     `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>body { margin: 0; font-family: system-ui, sans-serif; } .playbar { position: fixed; bottom: 0; left: 0; right: 0; display: flex; gap: 12px; padding: 8px; background: #111; color: #eee; } a { color: inherit; }</style></head>` +
-    `<body><main>${LIST}</main><div id="playbar-slot"></div>` +
+    `<body><main><div id="main-slot"></div>${LIST}</main><div id="details-slot"></div><div id="playbar-slot"></div>` +
     `<audio id="silent-audio" preload="none"></audio><audio id="active-audio-play" crossorigin="anonymous"></audio>` +
     `<script>${SCRIPT}${init}</script></body></html>`
   );
@@ -84,9 +145,9 @@ export function sunoMediaSeconds(/** @type {string} */ path) {
 export function sunoPage(path) {
   if (path === '/suno/create') return page('Create | Suno', '');
   const m = /^\/suno\/song\/([0-9a-f-]{36})$/.exec(path);
-  const song = m ? SUNO_SONGS.find((s) => s.id === m[1]) : undefined;
+  const song = m ? [...SUNO_SONGS, SUNO_INSTRUMENTAL].find((s) => s.id === m[1]) : undefined;
   return song ? page(`${song.title} by ${song.author} | Suno`, `window.__songPage(${JSON.stringify(song.id)});`) : undefined;
 }
 
 /** /sunoimg/<ID>.jpeg：封面（一张小图；只认这几首的） */
-export const isSunoCover = (/** @type {string} */ path) => SUNO_SONGS.some((s) => path === `/sunoimg/${s.id}.jpeg`);
+export const isSunoCover = (/** @type {string} */ path) => [...SUNO_SONGS, SUNO_INSTRUMENTAL].some((s) => path === `/sunoimg/${s.id}.jpeg`);

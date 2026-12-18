@@ -135,6 +135,12 @@ describe('Suno：页面脚本交来的歌（不可信）', () => {
     expect(t?.current?.playing).toBe(false);
     expect(t?.problem?.length).toBeLessThanOrEqual(200);
   });
+
+  it('报给侧边栏的状态：当前是哪首歌的歌曲页（下载歌词用）只认合格的歌曲 ID', () => {
+    expect(sanitizeSunoTabState({ enabled: true, songPage: V3 })).toEqual({ enabled: true, songPage: V3 });
+    expect(sanitizeSunoTabState({ enabled: true, songPage: 'not-an-id' })).toEqual({ enabled: true });
+    expect(sanitizeSunoTabState({ enabled: true, songPage: V3.toUpperCase() })).toEqual({ enabled: true });
+  });
 });
 
 describe('Suno：收藏与标签', () => {

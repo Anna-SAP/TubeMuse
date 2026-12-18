@@ -15,6 +15,8 @@ export const SUNO_MSG = {
   getState: 'tubemuse:suno:get-state',
   /** 页面脚本 → 侧边栏：播放条上的歌换了、播放 / 暂停了 */
   state: 'tubemuse:suno:state',
+  /** 侧边栏 → 页面脚本：读一次这个歌曲页的歌名和歌词（只在点「下载歌词」时；2026-12-18 新增，见 DECISIONS §113） */
+  getLyrics: 'tubemuse:suno:get-lyrics',
 } as const;
 
 // ── 歌曲 ID 与链接 ──
@@ -282,6 +284,8 @@ export interface SunoTabState {
   current?: SunoNowPlaying;
   /** 播放器在放、却认不出播放条上是哪首（Suno 改版了）：人话原因 */
   problem?: string;
+  /** 当前标签页是一首歌自己的页面（/song/<ID>）时，这首的 ID（「下载歌词」只在歌曲页上能用；可能和播放条上的不是同一首） */
+  songPage?: string;
 }
 
 /** 页面脚本报来的状态（不可信）：歌逐项校验，认不出的当没有 */
@@ -292,5 +296,6 @@ export function sanitizeSunoTabState(raw: unknown): SunoTabState | undefined {
   const song = sanitizeSunoSong(r.current);
   if (song) state.current = { ...song, playing: (r.current as Record<string, unknown>).playing === true };
   if (typeof r.problem === 'string' && r.problem) state.problem = cleanText(r.problem, 200);
+  if (isSunoId(r.songPage)) state.songPage = r.songPage;
   return state;
 }

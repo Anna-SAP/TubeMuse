@@ -660,6 +660,25 @@ try {
   check((await b.exec(`return window.__nativeClicks === 0 && document.querySelectorAll('[data-tubemuse]').length === 0;`)) === true, 'Suno 页面上没点任何东西、没加任何元素');
   await closeTab(sunoPage);
 
+  console.log('\n[Suno 下载歌词（DECISIONS §113）：歌曲页上歌词折叠着 → 页面脚本替你点歌词末尾的"… More"（Firefox 的内容脚本），展开后存成"歌名 lyrics.txt"]');
+  const sunoSongPage = await openActiveTab(`${MOCK}/suno/song/${sunoSong.id}`);
+  await b.switchTo(handles.panel);
+  await b.waitFor(`document.querySelector('[data-testid=suno-lyrics]')?.dataset.id === arguments[0]`, { args: [sunoSong.id], timeout: 15_000, what: '歌曲页上有「下载歌词」' });
+  before = downloaded();
+  await tap('[data-testid=suno-lyrics-download]');
+  const lyricsFile = await waitDownload(before, / lyrics\.txt$/);
+  await b.waitFor(`(document.querySelector('[data-testid=suno-lyrics-done]')?.textContent ?? '').includes('替你点了')`, { what: '侧边栏写明替你展开了歌词' });
+  check(
+    lyricsFile === `${sunoSong.title} lyrics.txt` && readFileSync(join(downloads, lyricsFile), 'utf8') === `${sunoSong.lyrics}\n`,
+    `替你点了"… More"、展开后存成"${lyricsFile}"，内容和原文一致`,
+  );
+  await b.switchTo(sunoSongPage);
+  check(
+    (await b.exec(`return window.__moreClicks === 1 && window.__nativeClicks === 1 && document.querySelector('.lyrics button')?.getAttribute('aria-expanded') === 'true' && document.querySelectorAll('[data-tubemuse]').length === 0;`)) === true,
+    'Suno 页面上只点了歌词末尾的"… More"这一下，没点别的、没加任何元素',
+  );
+  await closeTab(sunoSongPage);
+
   console.log('\n[QQ 音乐（DECISIONS §111）：页面脚本认出单曲页上的这首 → 侧边栏一键收藏；站内换歌后认新的一首]');
   await tapText('QQ', '[role=tab]');
   const [qqA, qqB] = QQ_MUSIC_SONGS;
