@@ -1,12 +1,16 @@
 // Suno 网页版（suno.com）的页面脚本（2026-12-05 新增，见 DECISIONS §98）：只回答侧边栏「Suno」页"现在播放条上是哪首"。
 // 读的只有页面底部播放条：标题链接（/song/<歌曲 ID>，同名的几个版本靠它分开）、作者链接（/@<用户名>）、封面图的地址，
 // 以及 Suno 播放器 <audio id="active-audio-play"> 的时长和在不在放（2026-12-05 实测的结构）。
+// 「下载歌词」（2026-12-18 新增，见 DECISIONS §113）：只在侧边栏要的时候（用户点了「下载歌词」）读一次这个歌曲页主区的歌名和歌词栏；
+// 歌词栏折叠着（Suno 只放了前几行，"… More" 没展开）时，退到右边的歌曲详情栏——只在它显示的正是这一首时；都不全就照实说，
+// 不替用户点"… More"，也不读页面数据（2026-12-18 实测的结构）。平时（侧边栏不问时）只多看一眼网址：是不是歌曲页、是哪首。
 // 红线：不发任何网络请求、不往页面写任何东西（一个元素都不加）、不点击或模拟点击 Suno 的任何按钮（不会替你点赞、收藏、下载）、
 // 不碰播放器（不播放、不暂停、不跳转）、不碰 Cookie / 本地存储 / 登录状态、不读页面数据和列表里别的歌（构建时检查）。
 // 收藏由侧边栏写进本机存储；这里只交出读到的东西（侧边栏还会逐项校验）。
 
 import { DEFAULT_SETTINGS, SUNO } from '../config/defaults';
 import { SUNO_MSG, sanitizeSunoDuration, sunoCoverUrl, sunoHandleFromUrl, sunoIdFromUrl, type SunoNowPlaying, type SunoTabState } from '../core/suno';
+import type { SunoLyricsRaw } from '../core/suno-lyrics';
 
 let enabled: boolean = DEFAULT_SETTINGS.suno.enabled;
 let dead = false;
@@ -99,11 +103,127 @@ function nowPlaying(): SunoNowPlaying | undefined {
 
 function status(): SunoTabState {
   if (!enabled) return { enabled: false };
+  const songPage = sunoIdFromUrl(location.href);
+  const page = songPage ? { songPage } : {};
   const current = nowPlaying();
-  if (current) return { enabled: true, current };
+  if (current) return { enabled: true, current, ...page };
   const a = player();
-  if (a && !a.paused) return { enabled: true, problem: '播放器在放歌，但认不出播放条上是哪一首（Suno 可能改版了）' };
-  return { enabled: true };
+  if (a && !a.paused) return { enabled: true, problem: '播放器在放歌，但认不出播放条上是哪一首（Suno 可能改版了）', ...page };
+  return { enabled: true, ...page };
+}
+
+// ── 下载歌词：歌曲页主区的歌名和歌词（DECISIONS §113） ──
+
+/** 不在右边的歌曲详情栏里（那里可能是另一首歌） */
+const inMain = (el: Element): boolean => !el.closest('aside');
+
+/** 歌词栏的标题（中文界面下 Suno 的这几个字仍是英文，2026-12-18 实测；中文写法备着） */
+const LYRICS_HEADING = /^(lyrics|歌词|歌詞)$/i;
+
+/** 读出来时自己占一行的元素 */
+const BLOCK = new Set(['P', 'DIV', 'SECTION', 'ARTICLE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'UL', 'OL', 'BLOCKQUOTE', 'PRE', 'HEADER', 'FOOTER']);
+
+/**
+ * 一块里的文字，保留原来的换行：歌词栏是一段 white-space: pre-wrap 的文字，详情栏里段落标记是单独的标题元素，换行都在文字里；
+ * 另外 <br> 和块元素之间也算换行。按钮里的字（"… More"、"Less"、复制按钮）不要
+ */
+function linesOf(root: Element): string {
+  let out = '';
+  let pending = false;
+  const put = (s: string): void => {
+    if (!s) return;
+    if (pending && out && !out.endsWith('\n') && !s.startsWith('\n')) out += '\n';
+    pending = false;
+    out += s;
+  };
+  const walk = (node: Node): void => {
+    for (let c = node.firstChild; c; c = c.nextSibling) {
+      if (c.nodeType === Node.TEXT_NODE) put(c.nodeValue ?? '');
+      else if (c instanceof Element) {
+        if (/^(BUTTON|SCRIPT|STYLE|TEMPLATE|TEXTAREA|INPUT|SVG)$/i.test(c.tagName) || c.getAttribute('role') === 'button') continue;
+        if (c.tagName === 'BR') {
+          out += '\n';
+          pending = false;
+          continue;
+        }
+        const block = BLOCK.has(c.tagName);
+        if (block) pending = true;
+        walk(c);
+        if (block) pending = true;
+      }
+    }
+  };
+  walk(root);
+  return out;
+}
+
+/** 收起来了：Suno 在歌词末尾放了一个没展开的"… More"按钮（aria-expanded="false"） */
+const COLLAPSED = 'button[aria-expanded="false"]';
+
+/** 主区的歌词栏：标题是"Lyrics"的那一栏里，标题下面那一块（2026-12-18 实测：<section><div><h3>Lyrics</h3></div><p>歌词…<button>… More</button></p></section>） */
+function mainLyrics(): { text: string; collapsed: boolean } | 'unrecognized' | undefined {
+  const heading = [...document.querySelectorAll('h1, h2, h3, h4')].find((h) => inMain(h) && LYRICS_HEADING.test(text(h)));
+  if (!heading) return undefined;
+  const section = heading.closest('section') ?? heading.parentElement?.parentElement;
+  let wrap: Element | null = heading;
+  while (wrap && wrap.parentElement !== section) wrap = wrap.parentElement;
+  const body = wrap?.nextElementSibling;
+  if (!body || body.matches('button')) return 'unrecognized';
+  const next = body.nextElementSibling;
+  return { text: linesOf(body), collapsed: !!body.querySelector(COLLAPSED) || !!next?.matches(COLLAPSED) };
+}
+
+/**
+ * 右边的歌曲详情栏（<aside aria-label="Song details">，播放条右边的 ⓘ 打开）里这一首的歌词——那里是全文、不折叠。
+ * 只在详情栏显示的正是这一首时用：栏里的歌曲链接全都指向这个 ID（显示另一首歌时一个字都不取）
+ */
+function detailsLyrics(id: string): string | undefined {
+  for (const aside of document.querySelectorAll('aside')) {
+    const ids = new Set([...aside.querySelectorAll<HTMLAnchorElement>('a[href]')].map((a) => sunoIdFromUrl(a.href)).filter((x) => x !== undefined));
+    if (ids.size !== 1 || !ids.has(id)) continue;
+    const body = aside.querySelector('button[aria-label^="Copy lyrics"]')?.previousElementSibling;
+    if (!body || body.querySelector(COLLAPSED)) continue;
+    const lyrics = linesOf(body);
+    if (lyrics.trim()) return lyrics;
+  }
+  return undefined;
+}
+
+/** 主区顶上的歌名（<h1>）；没有时用播放条上的（播放条上是同一首时） */
+function pageTitle(id: string): string {
+  const h1 = text([...document.querySelectorAll('h1')].find(inMain));
+  if (h1) return h1;
+  const now = nowPlaying();
+  return now?.id === id ? now.title : '';
+}
+
+/**
+ * 站内换歌时网址、歌名、歌词一起换（2026-12-18 实测，一百多毫秒内换好）；为了不把换到一半的页面存下来，隔一会儿再读一遍，
+ * 两遍一样才交出去，不一样就说"页面还在变"（不按页面标题核对：主人在页面上改了歌名后页面标题未必跟着变，会一直卡住）
+ */
+function settledLyrics(reply: (r: SunoLyricsRaw) => void): void {
+  const first = lyrics();
+  if (first.problem === 'disabled' || first.problem === 'not-song-page') return reply(first);
+  const json = JSON.stringify(first);
+  setTimeout(() => {
+    const again = lyrics();
+    reply(JSON.stringify(again) === json ? again : { ...(again.id ? { id: again.id } : {}), problem: 'loading' });
+  }, SUNO.lyricsSettleMs);
+}
+
+/** 侧边栏点「下载歌词」时读一次；读不全就照实说为什么（侧边栏还会逐项校验） */
+function lyrics(): SunoLyricsRaw {
+  if (!enabled) return { problem: 'disabled' };
+  const id = sunoIdFromUrl(location.href);
+  if (!id) return { problem: 'not-song-page' };
+  const title = pageTitle(id);
+  const main = mainLyrics();
+  if (main && main !== 'unrecognized' && !main.collapsed) return { id, title, text: main.text, source: 'page' };
+  const details = detailsLyrics(id);
+  if (details) return { id, title, text: details, source: 'details' };
+  if (main === 'unrecognized') return { id, title, problem: 'unrecognized' };
+  if (main) return { id, title, text: main.text, problem: 'collapsed' };
+  return { id, title, problem: 'no-lyrics' };
 }
 
 /** 状态变了就告诉侧边栏（侧边栏没开着时没人收，不要紧） */
@@ -159,9 +279,13 @@ function applySettings(raw: unknown): void {
 // 媒体事件不冒泡：在捕获阶段听整页（Suno 的 <audio> 不在页面某个固定位置）
 for (const t of MEDIA_EVENTS) document.addEventListener(t, onMedia, true);
 
-chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse: (s: SunoTabState) => void) => {
-  if ((msg as { type?: string } | undefined)?.type !== SUNO_MSG.getState) return false;
-  sendResponse(status());
+chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse: (s: SunoTabState | SunoLyricsRaw) => void) => {
+  const type = (msg as { type?: string } | undefined)?.type;
+  if (type === SUNO_MSG.getState) sendResponse(status());
+  else if (type === SUNO_MSG.getLyrics) {
+    settledLyrics(sendResponse);
+    return true;
+  }
   return false;
 });
 

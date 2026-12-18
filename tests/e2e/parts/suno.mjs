@@ -1,9 +1,11 @@
 // @ts-check
 // Suno（DECISIONS §98）：侧边栏「Suno」页认出播放条上的这首、一键收藏（同名的版本按歌曲 ID 分开）、标签、"在 Suno 播放"，以及这一页的红线。
-// 页面是照 2026-12-05 实测结构写的仿 Suno（tests/e2e/suno-pages.mjs）：播放条先换歌、音频后到；歌曲页一打开播放条上就是这首。
+// 「下载歌词」（DECISIONS §113）：歌曲页上把这一页的歌词存成"歌名 lyrics.txt"；折叠着时照实说、不替你点"… More"；详情栏里是别的歌时不取它的。
+// 页面是照 2026-12-05、2026-12-18 实测结构写的仿 Suno（tests/e2e/suno-pages.mjs）：播放条先换歌、音频后到；歌曲页一打开播放条上就是这首。
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { check, MOCK, shots } from '../harness.mjs';
-import { SUNO_SONGS } from '../suno-pages.mjs';
+import { SUNO_INSTRUMENTAL, SUNO_SONGS } from '../suno-pages.mjs';
 
 /** @param {import('../harness.mjs').Harness} t */
 export async function suno(t) {
@@ -49,6 +51,7 @@ export async function suno(t) {
   await page.waitForLoadState();
   await panel.getByTestId('suno-tab-status').filter({ hasText: '播放条上还没有歌' }).waitFor({ timeout: 8000 });
   check(true, '播放条上还没有歌：侧边栏说明放一首就会出现');
+  check((await panel.getByTestId('suno-lyrics').count()) === 0, '创作页不是一首歌自己的页面：没有「下载歌词」');
   await page.evaluate((id) => /** @type {any} */ (window).__play(id), A.id);
   await currentIs(A.id);
   await current().getByTestId('suno-duration').filter({ hasText: '0:34' }).waitFor({ timeout: 5000 });
@@ -175,6 +178,81 @@ export async function suno(t) {
   await currentIs(A.id);
   check(true, '再打开：马上又认出播放条上的这一首');
 
+  console.log('\n[Suno：下载歌词——歌曲页上点一下，把这一页的歌词存成"歌名 lyrics.txt"（每句一行、段落标记独占一行、段落之间空一行）]');
+  const lyricsBlock = panel.getByTestId('suno-lyrics');
+  await panel.locator(`[data-testid="suno-lyrics"][data-id="${A.id}"]`).waitFor({ timeout: 8000 });
+  check((await lyricsBlock.getByTestId('suno-lyrics-other').count()) === 0, '歌曲页上：卡片下面有「⬇ 下载歌词（.txt）」；这一页就是播放条上这首，不另外标注');
+  const clicksBeforeLyrics = await songPage.evaluate(() => /** @type {any} */ (window).__nativeClicks);
+  /** @type {import('playwright').Download[]} */
+  const lyricFiles = [];
+  const onDownload = (/** @type {import('playwright').Download} */ d) => lyricFiles.push(d);
+  panel.on('download', onDownload);
+  /** 点「下载歌词」，等它读完：返回界面上的结果（成功或原因） */
+  const lyricsClick = async () => {
+    await lyricsBlock.getByTestId('suno-lyrics-download').click();
+    await panel.waitForFunction(() => document.querySelector('[data-testid="suno-lyrics-done"], [data-testid="suno-lyrics-error"]'), null, { timeout: 5000 });
+    const err = lyricsBlock.getByTestId('suno-lyrics-error');
+    return (await err.count()) ? { ok: false, text: (await err.textContent()) ?? '' } : { ok: true, text: (await lyricsBlock.getByTestId('suno-lyrics-done').textContent()) ?? '' };
+  };
+  const expectedA = `${A.lyrics}\n`;
+  const r1 = await lyricsClick();
+  check(
+    !r1.ok && r1.text.includes('还折叠着') && r1.text.includes('只露出前 6 行') && r1.text.includes('… More') && r1.text.includes('不替你点') && lyricFiles.length === 0,
+    `歌词栏折叠着（Suno 只放了前几行）、详情栏没开：不下载半截，说清楚要先在页面上点"… More"（${r1.text.slice(0, 60)}…）`,
+  );
+
+  await songPage.evaluate(() => /** @type {any} */ (window).__details(true));
+  const [dl1] = await Promise.all([panel.waitForEvent('download'), lyricsBlock.getByTestId('suno-lyrics-download').click()]);
+  const file1 = readFileSync(/** @type {string} */ (await dl1.path()), 'utf8');
+  await lyricsBlock.getByTestId('suno-lyrics-done').waitFor({ timeout: 5000 });
+  check(
+    dl1.suggestedFilename() === `${A.title} lyrics.txt` && file1 === expectedA && ((await lyricsBlock.getByTestId('suno-lyrics-done').textContent()) ?? '').includes('详情栏'),
+    `右边的详情栏开着、显示的正是这一首：取它的全文，存成"${dl1.suggestedFilename()}"，内容和原文一致（段落标记独占一行、段落之间空一行、弯引号原样）`,
+  );
+
+  await songPage.evaluate((id) => /** @type {any} */ (window).__switchBar(id), C.id);
+  await lyricsBlock.getByTestId('suno-lyrics-other').waitFor({ timeout: 8000 });
+  const r2 = await lyricsClick();
+  check(
+    !r2.ok && r2.text.includes('还折叠着') && lyricFiles.length === 1 && (await songPage.locator('aside h3').textContent()) === C.title,
+    '播放条上换成了另一首、详情栏跟着显示那首（用户截图里的情况）：标出"不是播放条上那首"；不取详情栏里别的歌的歌词，照实说要展开',
+  );
+
+  await songPage.evaluate(() => /** @type {any} */ (window).__expandLyrics());
+  const [dl2] = await Promise.all([panel.waitForEvent('download'), lyricsBlock.getByTestId('suno-lyrics-download').click()]);
+  const file2 = readFileSync(/** @type {string} */ (await dl2.path()), 'utf8');
+  await lyricsBlock.getByTestId('suno-lyrics-done').waitFor({ timeout: 5000 });
+  check(
+    dl2.suggestedFilename() === `${A.title} lyrics.txt` && file2 === expectedA && !file2.includes('Page not found') && !((await lyricsBlock.getByTestId('suno-lyrics-done').textContent()) ?? '').includes('详情栏'),
+    '用户在页面上展开了"… More"：取主区这一首的全文（和详情栏读到的一模一样），不混进详情栏里那首别的歌',
+  );
+
+  await songPage.evaluate(() => /** @type {any} */ (window).__flicker(1500));
+  const r3 = await lyricsClick();
+  check(!r3.ok && r3.text.includes('页面还在变') && lyricFiles.length === 2, '歌词栏正在变（读两遍不一样）：不存，说等它停下来再点');
+  await panel.waitForTimeout(1600);
+  const [dl3] = await Promise.all([panel.waitForEvent('download'), lyricsBlock.getByTestId('suno-lyrics-download').click()]);
+  check(readFileSync(/** @type {string} */ (await dl3.path()), 'utf8') === expectedA, '停下来以后再点：照常存下');
+
+  const [instPage] = await Promise.all([
+    context.waitForEvent('page'),
+    panel.evaluate((url) => /** @type {any} */ (globalThis).chrome.tabs.create({ url, active: true }), `${MOCK}/suno/song/${SUNO_INSTRUMENTAL.id}`),
+  ]);
+  await instPage.waitForLoadState();
+  await panel.locator(`[data-testid="suno-lyrics"][data-id="${SUNO_INSTRUMENTAL.id}"]`).waitFor({ timeout: 8000 });
+  const r4 = await lyricsClick();
+  check(!r4.ok && r4.text.includes('没有歌词') && lyricFiles.length === 3, '纯音乐（歌曲页上没有歌词那一栏）：说清楚没有歌词，不下载空文件');
+  await panel.screenshot({ path: join(shots, '71-suno-lyrics.png'), fullPage: true });
+  check(
+    (await songPage.evaluate(() => /** @type {any} */ (window).__nativeClicks)) === clicksBeforeLyrics &&
+      (await instPage.evaluate(() => /** @type {any} */ (window).__nativeClicks)) === 0 &&
+      lyricFiles.every((d) => d.suggestedFilename().endsWith(' lyrics.txt')),
+    '下载歌词全程没点 Suno 页面上的任何东西（"… More" 是用户自己展开的）；只存了歌词 txt',
+  );
+  panel.off('download', onDownload);
+  await instPage.close();
+  await songPage.evaluate(() => /** @type {any} */ (window).__details(false));
+
   console.log('\n[Suno：音频还没载入时就收藏（没有时长）→ 放起来、读到时长后自动补上，标签和收藏时间不动]');
   await page.bringToFront();
   await page.evaluate((id) => {
@@ -209,7 +287,7 @@ export async function suno(t) {
     'Suno 页面上一个元素都没加（收藏、标签都在侧边栏里做）',
   );
   const sunoReqs = requests.slice(reqStart).filter((r) => r.path.startsWith('/suno'));
-  const pageOwn = (/** @type {{ path: string }} */ r) => r.path === '/suno/create' || r.path === `/suno/song/${A.id}` || /^\/suno\/media\/\d+\.wav$/.test(r.path) || /^\/sunoimg\/[0-9a-f-]{36}\.jpeg$/.test(r.path);
+  const pageOwn = (/** @type {{ path: string }} */ r) => r.path === '/suno/create' || r.path === `/suno/song/${A.id}` || r.path === `/suno/song/${SUNO_INSTRUMENTAL.id}` || /^\/suno\/media\/\d+\.wav$/.test(r.path) || /^\/sunoimg\/[0-9a-f-]{36}\.jpeg$/.test(r.path);
   check(sunoReqs.length > 0 && sunoReqs.every(pageOwn), `仿 Suno 收到的请求只有页面自己的（打开页面、页面自己载入音频和封面），没有 TubeMuse 发去的接口或下载请求：${[...new Set(sunoReqs.filter((r) => !pageOwn(r)).map((r) => r.path))].join(', ') || '无'}`);
   const covers = panelRequests.filter((r) => /\/sunoimg\//.test(r.url));
   check(

@@ -234,7 +234,8 @@ const manifest = {
   // 小宇宙（DECISIONS §72）：只认单集页；读这一集的信息、看 <audio> 的播放状态，向后台要音频段、送切好的句子，在页面上叠一层只读字幕。不发网络请求
   // 中文配音（DECISIONS §74）：你开启后，把后台从扩展 IndexedDB 交来的本地 .m4a 交给一个不放进页面的 <audio>，跟着视频播放、暂停、拖动；
   // 配音开着时原声降 20%–40%（你选的降幅）。不发网络请求，不往页面插元素
-  // Suno（DECISIONS §98）：只读页面底部播放条上的这首歌（歌曲 ID、标题、作者、封面地址）和播放器的时长、在不在放，供侧边栏收藏。
+  // Suno（DECISIONS §98）：只读页面底部播放条上的这首歌（歌曲 ID、标题、作者、封面地址）和播放器的时长、在不在放，供侧边栏收藏；
+  // 侧边栏点「下载歌词」时读一次歌曲页上的歌名和歌词（DECISIONS §113）。
   // 不发网络请求、不往页面写任何东西、不点击 Suno 的任何按钮、不碰播放器和登录状态
   // 问 muse（DECISIONS §60、§63）：没有新脚本。片段录制脚本在你点「问 muse」时把当前这条视频 / 帖子读一次交给侧边栏；
   // 多语字幕脚本交出位置前后的字幕——已经读到的，或为这一次提问取一种语言（仍是下面检查的那唯一一处同源 /api/timedtext 请求）
@@ -435,7 +436,8 @@ for (const bad of [
 // B 站的公开接口是新增的网络出口（DECISIONS §92）：只允许 api.bilibili.com，B 站网站本身和别的 B 站域名都不进 connect-src / host_permissions
 if (origins.some((o) => /bilibili\.com/i.test(o) && o !== 'https://api.bilibili.com')) fail('B 站只有 api.bilibili.com 可以出现在网络出口里：网站本身只注入脚本，扩展不向它发请求。');
 
-// Suno（2026-12-05 新增，DECISIONS §98）：注入 suno.com 的脚本只读页面底部播放条上的这首歌和播放器的状态，交给侧边栏收藏。
+// Suno（2026-12-05 新增，DECISIONS §98）：注入 suno.com 的脚本只读页面底部播放条上的这首歌和播放器的状态，交给侧边栏收藏；
+// 2026-12-18 起（DECISIONS §113）侧边栏点「下载歌词」时，再读一次这个歌曲页主区的歌名和歌词栏（折叠着时只读显示同一首的详情栏），交给侧边栏存成 txt。
 // 不得发任何网络请求、不得往页面写任何东西（一个元素都不加、不改文字和属性）、不得点击或模拟事件（不会替你点赞、收藏、下载）、
 // 不得碰播放器（不播放、不暂停、不跳转、不改音量和倍速）、不得录音录屏或采集声音、不得碰 Cookie / 页面存储 / 登录状态、
 // 不得读页面数据（Next.js 的 __NEXT_DATA__ / __next_f）、不得直接写扩展存储、不得触发下载、不得动态执行代码
@@ -464,7 +466,7 @@ for (const bad of [
   /window\.open\(|location\.(assign|replace|reload)\(|location(\.href)?\s*=[^=]/,
   /\.download\s*=/,
 ]) {
-  if (bad.test(sunoScript)) fail(`Suno 脚本里出现了不允许的操作（${bad}）：它只能读播放条上的这首歌、告诉侧边栏。`);
+  if (bad.test(sunoScript)) fail(`Suno 脚本里出现了不允许的操作（${bad}）：它只能读播放条上的这首歌、歌曲页上的歌名和歌词，告诉侧边栏（不点"… More"，不下载）。`);
 }
 // 扩展不向 Suno 发任何请求（网站、接口、音频与图片 CDN 都不进 connect-src / host_permissions）；封面图片 CDN 只进 img-src
 if (origins.some((o) => /suno\.(com|ai)$/i.test(new URL(o).hostname))) fail('Suno 的域名不应出现在网络出口里：扩展不向 Suno 发请求，封面只作图片加载（img-src）。');
