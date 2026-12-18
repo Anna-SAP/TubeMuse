@@ -58,20 +58,40 @@ describe('Suno 歌词：文件名', () => {
 describe('Suno 歌词：页面脚本交来的回答', () => {
   it('读到了：整理好的歌词、行数、文件名、从哪读的', () => {
     const r = parseSunoLyricsReply({ id: ID.toUpperCase(), title: '  Paper\nMargins ', text: PAGE_TEXT, source: 'page' });
-    expect(r).toEqual({ ok: true, id: ID, title: 'Paper Margins', lyrics: EXPECTED, lines: 16, fileName: 'Paper Margins lyrics.txt', source: 'page' });
+    expect(r).toEqual({ ok: true, id: ID, title: 'Paper Margins', lyrics: EXPECTED, lines: 16, fileName: 'Paper Margins lyrics.txt', source: 'page', expanded: false });
     const d = parseSunoLyricsReply({ id: ID, title: 'Paper Margins', text: PAGE_TEXT, source: 'details' });
     expect(d.ok && d.source).toBe('details');
+    // 先替用户点了"… More"展开、再从主区读的：界面上要说一声；从详情栏读的不可能是展开出来的
+    const e = parseSunoLyricsReply({ id: ID, title: 'Paper Margins', text: PAGE_TEXT, source: 'page', expanded: true });
+    expect(e.ok && e.expanded).toBe(true);
+    const de = parseSunoLyricsReply({ id: ID, title: 'Paper Margins', text: PAGE_TEXT, source: 'details', expanded: true });
+    expect(de.ok && de.expanded).toBe(false);
+    const odd = parseSunoLyricsReply({ id: ID, title: 'Paper Margins', text: PAGE_TEXT, source: 'page', expanded: 'yes' });
+    expect(odd.ok && odd.expanded).toBe(false);
     const other = parseSunoLyricsReply({ id: ID, title: 'Paper Margins', text: PAGE_TEXT, source: 'elsewhere' });
     expect(other.ok && other.source).toBe('page');
   });
 
-  it('歌词折叠着：不下载，说清楚露出了几行、要先在页面上点"… More"，TubeMuse 不替你点', () => {
-    const r = parseSunoLyricsReply({ id: ID, title: 'Paper Margins', text: PAGE_TEXT.slice(0, PAGE_TEXT.indexOf('\n\n[Verse 1]')), problem: 'collapsed' });
+  const SHOWN = PAGE_TEXT.slice(0, PAGE_TEXT.indexOf('\n\n[Verse 1]'));
+
+  it('歌词折叠着、又认不出"… More"按钮（没有点）：不下载，说清楚露出了几行、要在页面上手动展开', () => {
+    const r = parseSunoLyricsReply({ id: ID, title: 'Paper Margins', text: SHOWN, problem: 'collapsed' });
     expect(r.ok).toBe(false);
     const m = r.ok ? '' : r.message;
     expect(m).toContain('只露出前 10 行');
-    expect(m).toContain('… More');
-    expect(m).toContain('不替你点');
+    expect(m).toContain('没认出');
+    expect(m).toContain('没有替你点');
+    expect(m).toContain('手动展开');
+    expect(m).toContain('不存半截');
+  });
+
+  it('替用户点了"… More"却没展开：不下载，说清楚点过了、等了几秒、还露出几行', () => {
+    const r = parseSunoLyricsReply({ id: ID, title: 'Paper Margins', text: SHOWN, problem: 'expand-failed' });
+    expect(r.ok).toBe(false);
+    const m = r.ok ? '' : r.message;
+    expect(m).toContain('替你点了');
+    expect(m).toContain(`${SUNO.lyricsExpandTimeoutMs / 1000} 秒内没展开`);
+    expect(m).toContain('还是只露出前 10 行');
     expect(m).toContain('不存半截');
   });
 

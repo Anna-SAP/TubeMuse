@@ -3,7 +3,7 @@
 // 一键"收藏这首"；收藏按歌曲 ID 记，同名的几个版本分开收、分开显示。下面是收藏的歌：按标签、关键词筛选，加减标签，
 // 改名 / 删除标签，移出（可撤销），点标题在新标签页打开这首歌的 Suno 页面播放。
 // 当前标签页是一首歌自己的页面（/song/<ID>）时，卡片下面有「⬇ 下载歌词（.txt）」：把这个歌曲页上的歌词存成"歌名 lyrics.txt"
-// （2026-12-18 新增，DECISIONS §113；只取歌词文字，不涉及音频；歌词在页面上折叠着时照实说，不存半截）。
+// （2026-12-18 新增，DECISIONS §113；只取歌词文字，不涉及音频；歌词在页面上折叠着时页面脚本替你点一下"… More"展开，展不开就照实说，不存半截）。
 // 最下面是收藏的导出 / 导入（FavoritesBackup.tsx，DECISIONS §99）：换浏览器时把收藏带过去。
 // 只读写本机存储，不联网（封面是 <img> 从 Suno 的图片 CDN 加载）；不会在 Suno 上点赞、收藏或下载。
 
@@ -132,7 +132,8 @@ function Current({ s, onTag }: { s: SunoNowPlaying; onTag: (t: string) => void }
 
 /**
  * 当前标签页是一首歌自己的页面时：把这一页上的歌词存成"歌名 lyrics.txt"（进下载文件夹）。歌名、歌词由页面脚本在点的这一刻读
- * （页面主区的歌词栏；折叠着时只取右边详情栏里同一首的全文），读不全就说清楚为什么、不下载。歌词不存本机、不发给任何地方
+ * （页面主区的歌词栏；折叠着时取右边详情栏里同一首的全文，详情栏里没有就替你点一下"… More"展开），读不全就说清楚为什么、不下载。
+ * 歌词不存本机、不发给任何地方
  */
 function SongPageLyrics({ tabId, songPage, playbarId }: { tabId: number | undefined; songPage: string; playbarId: string | undefined }) {
   const [busy, setBusy] = useState(false);
@@ -163,13 +164,13 @@ function SongPageLyrics({ tabId, songPage, playbarId }: { tabId: number | undefi
         )}
       </div>
       <div class="xhs-actions suno-lyrics-actions">
-        <button class="btn small" data-testid="suno-lyrics-download" disabled={busy} title="把这个 Suno 歌曲页上的歌词存成纯文本文件（只取歌词文字，不涉及音频）" onClick={() => void download()}>
+        <button class="btn small" data-testid="suno-lyrics-download" disabled={busy} title="把这个 Suno 歌曲页上的歌词存成纯文本文件（只取歌词文字，不涉及音频）。歌词在页面上折叠着时，会替你点一下歌词末尾的“… More”展开" onClick={() => void download()}>
           {busy ? '正在读歌词…' : '⬇ 下载歌词（.txt）'}
         </button>
       </div>
       {result?.ok && (
         <p class="muted small" data-testid="suno-lyrics-done">
-          已存成"{result.fileName}"（{result.lines} 行{result.source === 'details' ? '，取自右边歌曲详情栏里的全文' : ''}），在浏览器的下载文件夹里。
+          已存成"{result.fileName}"（{result.lines} 行{result.source === 'details' ? '，取自右边歌曲详情栏里的全文' : result.expanded ? '，先替你点了页面上歌词末尾的"… More"展开全文' : ''}），在浏览器的下载文件夹里。
         </p>
       )}
       {result && !result.ok && (
@@ -273,7 +274,7 @@ export function SunoView() {
   return (
     <div class="bili suno" data-testid="suno-view">
       <p class="muted small">
-        在 Suno（suno.com）听歌时用：一键把页面底部播放条上的这首收进 TubeMuse、打标签，日后在这里找到，点"在 Suno 播放"打开这首歌的页面接着听。收藏按歌曲 ID 记，同名的不同版本分开收，列表里用时长、封面和 ID 区分。收藏只存在本机，不会在 Suno 上点赞、收藏或下载。在一首歌自己的页面上，还能点"下载歌词"把歌词存成"歌名 lyrics.txt"。
+        在 Suno（suno.com）听歌时用：一键把页面底部播放条上的这首收进 TubeMuse、打标签，日后在这里找到，点"在 Suno 播放"打开这首歌的页面接着听。收藏按歌曲 ID 记，同名的不同版本分开收，列表里用时长、封面和 ID 区分。收藏只存在本机，不会在 Suno 上点赞、收藏或下载。在一首歌自己的页面上，还能点"下载歌词"把歌词存成"歌名 lyrics.txt"；歌词在页面上折叠着时，会替你点一下歌词末尾的"… More"展开（只点这一个）。
       </p>
       {!settings.suno.enabled && <Notice kind="warn">Suno 功能已在设置里关闭（设置页"22. Suno"）。打开后才认得出 Suno 页面上正在放的歌。</Notice>}
       <p class="muted small" data-testid="suno-mp3-note">

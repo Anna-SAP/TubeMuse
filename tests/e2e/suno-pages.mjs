@@ -10,11 +10,12 @@
 // - 用户截图里的情况：同一个标题有两个版本（"Countdown 26 - Melancholic UK garage" 5:44 和 6:04），只有歌曲 ID 不同。
 // 「下载歌词」（DECISIONS §113）用到的歌曲页主区与详情栏，照 2026-12-18 实测的真实页面：
 // - 主区顶上 <h1> 是歌名；"Lyrics"一栏是 <section><div><h3>Lyrics</h3></div><p>歌词原文（white-space: pre-wrap）<button aria-expanded="false">… More</button></p></section>，
-//   一打开只放前几行，用户点"… More"后才是全文（按钮变成 aria-expanded="true" 的"Less"）；下面"Styles"一栏也有自己的"… More"；
+//   一打开只放前几行，点"… More"后（页面重画一下）才是全文（按钮变成 aria-expanded="true" 的"Less"）；下面"Styles"一栏也有自己的"… More"；
 // - 右边的歌曲详情栏 <aside aria-label="Song details">（播放条右边的 ⓘ 打开）显示的是播放条上的那首（可能不是这一页的歌）：
 //   里面有指向 /song/<ID> 的链接、<h3> 歌名，歌词是全文——段落标记是单独的 <h4>，后面跟着 <button aria-label="Copy lyrics to clipboard">；
 // - 站内换歌时网址、歌名、歌词一起换。
-// "音频"是一段有声音的 WAV（时长按比例缩短）。页面记下自己元素上的点击次数，用来确认 TubeMuse 从不点 Suno 的按钮。
+// "音频"是一段有声音的 WAV（时长按比例缩短）。页面记下自己元素上的点击次数（__nativeClicks），其中点在歌词栏"… More"上的另记一份
+// （__moreClicks），用来确认 TubeMuse 只在下载歌词时点那一个按钮（DECISIONS §113），别的一概不点。
 
 /** 歌词（原文，弯引号原样；末尾的 [Outro] 下面没有词，和真实页面一样） */
 const LYRICS_A =
@@ -62,10 +63,10 @@ const LIST =
   `</div>`;
 
 /** 歌曲页主区：歌名、"Lyrics"一栏（折叠 / 展开）、"Styles"一栏（也有自己的"… More"） */
-function songMain(/** @type {{ title: string; lyrics: string }} */ s, /** @type {boolean} */ expanded, /** @type {string} */ preview) {
+function songMain(/** @type {{ title: string; lyrics: string }} */ s, /** @type {boolean} */ expanded, /** @type {string} */ preview, /** @type {string} */ moreLabel) {
   const lyrics = s.lyrics
     ? `<section class="lyrics"><div class="head"><h3>Lyrics</h3></div><p style="white-space: pre-wrap">${esc(expanded ? s.lyrics : preview)}<!-- --> ` +
-      `<button type="button" aria-expanded="${expanded}"><span aria-hidden="true"></span><span>${expanded ? 'Less' : '... <span>More</span>'}</span></button></p></section>`
+      `<button type="button" aria-expanded="${expanded}"><span aria-hidden="true"></span><span>${expanded ? 'Less' : moreLabel}</span></button></p></section>`
     : '';
   return (
     `<div class="song-page"><header><img alt="" width="96" height="96"><div><h1>${esc(s.title)}</h1><button aria-label="Edit title">✎</button></div></header>` +
@@ -90,12 +91,18 @@ const SCRIPT =
   `window.__nativeClicks = 0; document.addEventListener('click', () => window.__nativeClicks++, true);` +
   `const SONGS = ${JSON.stringify([...SUNO_SONGS, SUNO_INSTRUMENTAL])};` +
   `const songMain = ${songMain.toString()}; const details = ${details.toString()}; const PREVIEW = ${LYRICS_PREVIEW_LINES};` +
-  `let pageSong; let expanded = false; let detailsOpen = false;` +
+  `let pageSong; let expanded = false; let detailsOpen = false; let stuckMore = false; let oddMore = false;` +
   `const preview = (s) => s.lyrics.split('\\n').slice(0, PREVIEW).join('\\n');` +
-  `function renderMain() { const m = document.getElementById('main-slot'); if (m) m.innerHTML = pageSong ? songMain(pageSong, expanded, preview(pageSong)) : ''; }` +
+  `function renderMain() { const m = document.getElementById('main-slot'); if (m) m.innerHTML = pageSong ? songMain(pageSong, expanded, preview(pageSong), oddMore ? '▾' : '... <span>More</span>') : ''; }` +
+  // 歌词栏的"… More"：点了以后页面重画一下才展开（像 React 那样隔一会儿）；__stuckMore(true) 时点了也不展开
+  `window.__moreClicks = 0; document.addEventListener('click', (e) => { const b = e.target instanceof Element ? e.target.closest('.lyrics button') : null;` +
+  ` if (!b || b.getAttribute('aria-expanded') !== 'false') return; window.__moreClicks++; if (!stuckMore) setTimeout(() => { expanded = true; renderMain(); }, 40); });` +
   `function renderDetails() { document.getElementById('details-slot').innerHTML = detailsOpen && current ? details(current) : ''; }` +
-  // 用户在页面上点了"… More"（测试里用页面自己的函数展开，不算 TubeMuse 的点击）
-  `window.__expandLyrics = () => { expanded = true; renderMain(); };` +
+  // 用户自己在页面上展开 / 收起歌词（测试里用页面自己的函数，不算 TubeMuse 的点击）
+  `window.__setExpanded = (on) => { expanded = on; renderMain(); };` +
+  // "… More"点了不展开（Suno 出毛病）；"… More"按钮上的字认不出（Suno 改版）
+  `window.__stuckMore = (on) => { stuckMore = on; };` +
+  `window.__oddMore = (on) => { oddMore = on; renderMain(); };` +
   // 用户点了播放条右边的 ⓘ：打开 / 关上详情栏（显示播放条上的那首）
   `window.__details = (open) => { detailsOpen = open; renderDetails(); };` +
   // 歌词栏一直在变（例如正在展开的动画、站内换歌换到一半）：每 50 毫秒换一次字，持续 ms 毫秒

@@ -677,6 +677,10 @@ export const SUNO = {
   lyricsMaxChars: 50_000,
   /** 「下载歌词」：页面脚本隔这么久再读一遍，两遍一样才交出去（站内换歌换到一半时不存） */
   lyricsSettleMs: 300,
+  /** 「下载歌词」：替用户点了歌词末尾的"… More"之后，最多等这么久让它展开；过了就照实说、不存半截 */
+  lyricsExpandTimeoutMs: 2000,
+  /** 「下载歌词」：等展开时隔这么久看一眼 */
+  lyricsExpandPollMs: 50,
 } as const;
 
 /** QQ 音乐：单曲页上这首歌的收藏与标签（见 DECISIONS §111） */

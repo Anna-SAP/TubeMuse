@@ -2,9 +2,11 @@
 // 读的只有页面底部播放条：标题链接（/song/<歌曲 ID>，同名的几个版本靠它分开）、作者链接（/@<用户名>）、封面图的地址，
 // 以及 Suno 播放器 <audio id="active-audio-play"> 的时长和在不在放（2026-12-05 实测的结构）。
 // 「下载歌词」（2026-12-18 新增，见 DECISIONS §113）：只在侧边栏要的时候（用户点了「下载歌词」）读一次这个歌曲页主区的歌名和歌词栏；
-// 歌词栏折叠着（Suno 只放了前几行，"… More" 没展开）时，退到右边的歌曲详情栏——只在它显示的正是这一首时；都不全就照实说，
-// 不替用户点"… More"，也不读页面数据（2026-12-18 实测的结构）。平时（侧边栏不问时）只多看一眼网址：是不是歌曲页、是哪首。
-// 红线：不发任何网络请求、不往页面写任何东西（一个元素都不加）、不点击或模拟点击 Suno 的任何按钮（不会替你点赞、收藏、下载）、
+// 歌词栏折叠着（Suno 只放了前几行，"… More" 没展开）时，先看右边的歌曲详情栏——它显示的正是这一首时取那里的全文、什么都不点；
+// 否则替用户点一下歌词栏末尾那个"… More"（2026-12-18 用户同意的：只点这一个，不点"Less"收回去），展开了再读；
+// 认不出那个按钮、点了没展开就照实说，不存半截。不读页面数据（2026-12-18 实测的结构）。平时（侧边栏不问时）只多看一眼网址：是不是歌曲页、是哪首。
+// 红线：不发任何网络请求、不往页面写任何东西（一个元素都不加）、不点击或模拟点击 Suno 的任何按钮（不会替你点赞、收藏、下载；
+// 唯一的例外是上面那个歌词的"… More"，只在用户点了「下载歌词」、又非点不可时点一下）、
 // 不碰播放器（不播放、不暂停、不跳转）、不碰 Cookie / 本地存储 / 登录状态、不读页面数据和列表里别的歌（构建时检查）。
 // 收藏由侧边栏写进本机存储；这里只交出读到的东西（侧边栏还会逐项校验）。
 
@@ -160,8 +162,14 @@ function linesOf(root: Element): string {
 /** 收起来了：Suno 在歌词末尾放了一个没展开的"… More"按钮（aria-expanded="false"） */
 const COLLAPSED = 'button[aria-expanded="false"]';
 
-/** 主区的歌词栏：标题是"Lyrics"的那一栏里，标题下面那一块（2026-12-18 实测：<section><div><h3>Lyrics</h3></div><p>歌词…<button>… More</button></p></section>） */
-function mainLyrics(): { text: string; collapsed: boolean } | 'unrecognized' | undefined {
+/** 歌词栏末尾展开全文的那个按钮上的字（2026-12-18 实测是"... More"，三个英文句点；省略号写法、"Show more"、中文写法备着） */
+const MORE_LABEL = /^(…|\.{3})?\s*(show\s+)?(more|更多|展开(全部|全文)?)$/i;
+
+/**
+ * 主区的歌词栏：标题是"Lyrics"的那一栏里，标题下面那一块（2026-12-18 实测：<section><div><h3>Lyrics</h3></div><p>歌词…<button>... More</button></p></section>）。
+ * 折叠着时一并交出末尾那个"… More"按钮（只在它确实在歌词这一栏里、字也对得上时；"Styles"一栏自己的"More"不算）
+ */
+function mainLyrics(): { text: string; collapsed: boolean; more?: HTMLElement } | 'unrecognized' | undefined {
   const heading = [...document.querySelectorAll('h1, h2, h3, h4')].find((h) => inMain(h) && LYRICS_HEADING.test(text(h)));
   if (!heading) return undefined;
   const section = heading.closest('section') ?? heading.parentElement?.parentElement;
@@ -170,7 +178,9 @@ function mainLyrics(): { text: string; collapsed: boolean } | 'unrecognized' | u
   const body = wrap?.nextElementSibling;
   if (!body || body.matches('button')) return 'unrecognized';
   const next = body.nextElementSibling;
-  return { text: linesOf(body), collapsed: !!body.querySelector(COLLAPSED) || !!next?.matches(COLLAPSED) };
+  const button = body.querySelector<HTMLElement>(COLLAPSED) ?? (next?.matches(COLLAPSED) ? (next as HTMLElement) : null);
+  if (!button) return { text: linesOf(body), collapsed: false };
+  return { text: linesOf(body), collapsed: true, ...(MORE_LABEL.test(text(button)) ? { more: button } : {}) };
 }
 
 /**
@@ -197,21 +207,47 @@ function pageTitle(id: string): string {
   return now?.id === id ? now.title : '';
 }
 
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
 /**
+ * 替用户点一下主区歌词末尾的"… More"（2026-12-18 用户同意的；全脚本只有这一处点击），等它展开：展开了 true，过了时限还没展开 false
+ */
+async function expandMainLyrics(more: HTMLElement): Promise<boolean> {
+  more.click();
+  for (let waited = 0; waited < SUNO.lyricsExpandTimeoutMs; waited += SUNO.lyricsExpandPollMs) {
+    await sleep(SUNO.lyricsExpandPollMs);
+    const main = mainLyrics();
+    if (main && main !== 'unrecognized' && !main.collapsed) return true;
+  }
+  return false;
+}
+
+/**
+ * 侧边栏点「下载歌词」：读一次；主区的歌词折叠着、详情栏里也没有这一首的全文时，先替用户点"… More"展开再读。
  * 站内换歌时网址、歌名、歌词一起换（2026-12-18 实测，一百多毫秒内换好）；为了不把换到一半的页面存下来，隔一会儿再读一遍，
  * 两遍一样才交出去，不一样就说"页面还在变"（不按页面标题核对：主人在页面上改了歌名后页面标题未必跟着变，会一直卡住）
  */
-function settledLyrics(reply: (r: SunoLyricsRaw) => void): void {
-  const first = lyrics();
-  if (first.problem === 'disabled' || first.problem === 'not-song-page') return reply(first);
+async function readLyrics(): Promise<SunoLyricsRaw> {
+  let first = lyrics();
+  if (first.problem === 'disabled' || first.problem === 'not-song-page') return first;
+  let expanded = false;
+  if (first.problem === 'collapsed') {
+    const main = mainLyrics();
+    const more = main && main !== 'unrecognized' ? main.more : undefined;
+    // 认不出"… More"按钮：不点，照实说
+    if (!more) return first;
+    if (!(await expandMainLyrics(more))) return { ...first, problem: 'expand-failed' };
+    expanded = true;
+    first = lyrics();
+  }
   const json = JSON.stringify(first);
-  setTimeout(() => {
-    const again = lyrics();
-    reply(JSON.stringify(again) === json ? again : { ...(again.id ? { id: again.id } : {}), problem: 'loading' });
-  }, SUNO.lyricsSettleMs);
+  await sleep(SUNO.lyricsSettleMs);
+  const again = lyrics();
+  if (JSON.stringify(again) !== json) return { ...(again.id ? { id: again.id } : {}), problem: 'loading' };
+  return expanded && again.source === 'page' ? { ...again, expanded: true } : again;
 }
 
-/** 侧边栏点「下载歌词」时读一次；读不全就照实说为什么（侧边栏还会逐项校验） */
+/** 读一次（不点任何东西）；读不全就照实说为什么（侧边栏还会逐项校验） */
 function lyrics(): SunoLyricsRaw {
   if (!enabled) return { problem: 'disabled' };
   const id = sunoIdFromUrl(location.href);
@@ -283,7 +319,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse: (s: S
   const type = (msg as { type?: string } | undefined)?.type;
   if (type === SUNO_MSG.getState) sendResponse(status());
   else if (type === SUNO_MSG.getLyrics) {
-    settledLyrics(sendResponse);
+    void readLyrics().then(sendResponse, () => sendResponse({ problem: 'unrecognized' }));
     return true;
   }
   return false;

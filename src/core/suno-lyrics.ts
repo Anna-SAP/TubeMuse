@@ -1,5 +1,6 @@
 // Suno「下载歌词」（2026-12-18 新增，用户要求，见 DECISIONS §113）：把当前 Suno 歌曲页上的歌词存成"歌名 lyrics.txt"。纯逻辑，侧边栏用。
-// 页面脚本只在侧边栏要的时候读一次这个歌曲页主区的歌名和歌词（不读右边详情栏里别的歌，不点 Suno 的任何按钮），原样交来；
+// 页面脚本只在侧边栏要的时候读一次这个歌曲页主区的歌名和歌词（不读右边详情栏里别的歌），原样交来；歌词在页面上折叠着、详情栏里
+// 也没有这一首的全文时，先替用户点一下歌词栏末尾的"… More"展开（只点这一个，2026-12-18 用户同意的）。
 // 这里把它当不可信输入校验、整理成每句一行、段落标记独占一行、段落之间空一行的纯文本，并给出文件名和说给用户听的原因。
 // 只取歌词文字，不涉及音频；不存本机、不发给大模型、不联网。
 
@@ -16,14 +17,16 @@ export type SunoLyricsProblem =
   | 'not-song-page'
   /** 页面还在变（站内刚换了歌、歌词正在展开）：隔一会儿读的两遍不一样 */
   | 'loading'
-  /** 歌词在页面上折叠着（Suno 只放了前几行，"… More" 没展开），详情栏里也没有这一首 */
+  /** 歌词在页面上折叠着、详情栏里也没有这一首，又认不出歌词末尾那个"… More"按钮（Suno 改版了）：没有点 */
   | 'collapsed'
+  /** 替用户点了歌词末尾的"… More"，等了一会儿还是没展开 */
+  | 'expand-failed'
   /** 页面上没有歌词那一栏（纯音乐，或还没加载出来） */
   | 'no-lyrics'
   /** 有歌词那一栏，却认不出里面的正文（Suno 改版了） */
   | 'unrecognized';
 
-const PROBLEMS: readonly SunoLyricsProblem[] = ['disabled', 'not-song-page', 'loading', 'collapsed', 'no-lyrics', 'unrecognized'];
+const PROBLEMS: readonly SunoLyricsProblem[] = ['disabled', 'not-song-page', 'loading', 'collapsed', 'expand-failed', 'no-lyrics', 'unrecognized'];
 
 /** 页面脚本交来的（不可信） */
 export interface SunoLyricsRaw {
@@ -35,11 +38,13 @@ export interface SunoLyricsRaw {
   text?: string;
   /** 从哪读的：页面主区的歌词栏，还是右边的歌曲详情栏（显示的是同一首时） */
   source?: 'page' | 'details';
+  /** 这一次是先替用户点了"… More"展开、再从主区读的 */
+  expanded?: boolean;
   problem?: SunoLyricsProblem;
 }
 
 export type SunoLyricsResult =
-  | { ok: true; id: string; title: string; lyrics: string; lines: number; fileName: string; source: 'page' | 'details' }
+  | { ok: true; id: string; title: string; lyrics: string; lines: number; fileName: string; source: 'page' | 'details'; expanded: boolean }
   | { ok: false; message: string };
 
 /** 段落标记：一整行都是 [Intro]、[Chorus]、[Verse 1] 这样方括号括起来的 */
@@ -102,8 +107,13 @@ function problemMessage(problem: SunoLyricsProblem, shown: number): string {
       return '页面还在变（刚换了歌，或歌词正在展开）：等它停下来再点一次。';
     case 'collapsed':
       return (
-        `歌词在页面上还折叠着${shown ? `（只露出前 ${shown} 行）` : ''}：先在 Suno 页面上点歌词末尾的"… More"展开全文，再点一次下载。` +
-        'TubeMuse 不替你点 Suno 页面上的按钮，也不存半截的歌词。'
+        `歌词在页面上还折叠着${shown ? `（只露出前 ${shown} 行）` : ''}，但没认出歌词末尾那个"… More"按钮（Suno 可能改版了），所以没有替你点：` +
+        '在 Suno 页面上手动展开全文，再点一次下载。不存半截的歌词。'
+      );
+    case 'expand-failed':
+      return (
+        `替你点了歌词末尾的"… More"，但 ${SUNO.lyricsExpandTimeoutMs / 1000} 秒内没展开${shown ? `（还是只露出前 ${shown} 行）` : ''}：` +
+        '在 Suno 页面上看看，展开后再点一次下载。不存半截的歌词。'
       );
     case 'no-lyrics':
       return '这个歌曲页上没有歌词（纯音乐，或歌词还没加载出来）。';
@@ -127,5 +137,6 @@ export function parseSunoLyricsReply(raw: unknown): SunoLyricsResult {
   if (!isSunoId(id)) return { ok: false, message: problemMessage('not-song-page', 0) };
   if (!lyrics) return { ok: false, message: problemMessage('no-lyrics', 0) };
   const title = cleanText(r.title, SUNO.titleMaxChars);
-  return { ok: true, id, title, lyrics, lines: countLines(lyrics), fileName: sunoLyricsFileName(title, id), source: r.source === 'details' ? 'details' : 'page' };
+  const source = r.source === 'details' ? 'details' : 'page';
+  return { ok: true, id, title, lyrics, lines: countLines(lyrics), fileName: sunoLyricsFileName(title, id), source, expanded: source === 'page' && r.expanded === true };
 }
