@@ -141,6 +141,7 @@ export function mergeSettings(stored: unknown): Settings {
     dub: { ...d.dub, ...(s.dub as object), originalDuckPct: sanitizeDuckPct(s.dub?.originalDuckPct), subtitles: sanitizeDubSubStyle(s.dub?.subtitles) },
     voiceSwap: sanitizeVoiceSwapSettings(s.voiceSwap),
     story: { ...d.story, ...(s.story as object) },
+    xContext: { ...d.xContext, ...(s.xContext as object) },
     ui: { ...d.ui, ...(s.ui as object), zoom: normalizeZoom(s.ui?.zoom) },
   } as Settings;
 }

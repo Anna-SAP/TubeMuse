@@ -952,6 +952,20 @@ function App() {
         </label>
       </Section>
 
+      <Section title="25. X 上下文解读" id="xcontext">
+        <p class="muted small">
+          在 X 网页版（x.com）的首页时间线上：每张帖子卡片的操作栏上方贴一个类型徽章——独立帖 / 回复 / 引用 / 转发 / 串帖中段，判定只看页面结构（转发提示行、回复对象行、内嵌的引用卡片、头像上下的串帖连接线），不看正文；结构信号不够时标"未知"，页面结构认不出来时什么都不显示。
+          徽章旁边有一个「解读」按钮：只有你点某一条时，才把那一条的正文、作者，和页面上读得到的引用原帖、回复对象、同一作者相邻的帖子发给上面选的大模型（花费记在"AI $"里，受每日预算约束），在那条帖子下面显示三行：在回应什么、梗或背景是什么、作者立场是什么。页面上没有的上下文会注明缺了什么。不随滚动自动解读，不批量解读。
+        </p>
+        <p class="muted small">
+          页面上的脚本不发任何网络请求，不点击 X 的任何按钮（不点赞、不关注、不发帖、不点"显示更多"、不展开串帖），不滚动页面，不碰登录状态。帖子链接、互动数据、图片和视频不发给大模型；解读结果只留在那个标签页的内存里，刷新就没了，不存本机。
+        </p>
+        <label class="inline">
+          <input type="checkbox" data-testid="xcontext-enabled" checked={settings.xContext.enabled} onChange={(e) => updateSection('xContext', { enabled: e.currentTarget.checked })} />
+          启用 X 上下文解读（关掉后时间线上的徽章和「解读」按钮都拿掉，脚本不再读时间线）
+        </label>
+      </Section>
+
       <Section title="网络出口" id="egress">
         <p class="muted small">本扩展只会连接以下地址（由内容安全策略强制限制）：</p>
         <ul class="small">
@@ -1036,6 +1050,11 @@ function App() {
         )}
         <p class="muted small">
           注入 Gmail（mail.google.com）的脚本只在侧边栏 eMails 页开着时回答"当前打开的邮件里有哪些文章"：只读打开的这一封的主题、发件人名字和正文，不读发件人地址、收件人和邮件列表；不发任何网络请求，不往 Gmail 页面写任何东西，不点击任何按钮，不碰 Cookie 与本地存储。
+        </p>
+        <p class="muted small" data-testid="egress-xcontext-script">
+          注入 X 网页版（x.com）的上下文解读脚本只在首页时间线上工作：看每张帖子卡片的结构（有没有转发提示行、回复对象行、内嵌的引用卡片、头像上下的串帖连接线）来贴类型徽章，在卡片的操作栏上方放徽章和「解读」按钮。
+          你点某一条的「解读」时，它读那一条的作者和正文，以及页面上已经有的引用原帖、回复对象、同一作者相邻的帖子，经扩展内部消息交给后台，由后台发给你选的大模型（{new URL(ENDPOINTS.anthropic).host} / {new URL(ENDPOINTS.openai).host}）。
+          它自己不发任何网络请求，不点击 X 的任何按钮，不滚动页面，不碰 Cookie 与本地存储；扩展不向 x.com 发任何请求（X 的数据仍只走官方 API）。
         </p>
         <p class="muted small">
           故事不往任何网站常驻脚本：你点"读这个页面"（或在网页上右键「TubeMuse：讲讲这个故事」、按快捷键）时，把一个只读的读取函数放进当前标签页跑一次，读完就走。
