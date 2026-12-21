@@ -16,6 +16,8 @@ import {
   MUSE_MAIN_ID,
   MuseTailWatch,
   museChatIdFromUrl,
+  museIsPlayerClock,
+  museMessageBody,
   museMessageLabel,
   parseMuseDate,
   type MuseConversationRaw,
@@ -502,21 +504,98 @@ function byLayout(): Found | undefined {
 
 const findLast = (): Found | undefined => byLabel() ?? byAttr() ?? byLayout();
 
-/** 这条消息的文字：看得见的文字（保留分段）；元素自己没有文字时用读屏标注里的 */
-function messageText(f: Found): string {
-  const el = f.el as HTMLElement;
-  let t = (typeof el.innerText === 'string' ? el.innerText : (el.textContent ?? '')).trim();
-  // 只给读屏软件看的那一小段标注也在文字里：去掉开头的"助手消息："
-  const lead = museMessageLabel(t);
-  if (lead) t = lead.text;
-  // 消息元素里带着的时间（"12月14日""14:05"）不是消息的内容：在开头或末尾时去掉
-  for (const x of el.querySelectorAll('time')) {
-    const s = (x.textContent ?? '').trim();
-    if (!s || s.length > 40) continue;
-    if (t.endsWith(s)) t = t.slice(0, -s.length).trimEnd();
-    else if (t.startsWith(s)) t = t.slice(s.length).trimStart();
+/** 正文里的写法（段落、列表、表格、代码）：里面单独一行的"9:30"是消息的内容，不当成播放器上的时间 */
+const PROSE = 'p, li, td, th, pre, code, blockquote, h1, h2, h3, h4, h5, h6';
+
+/** 这个元素里独占一个小元素的播放器时间（"0:00"）：语音 / 朗读 / 音视频附件的播放器写的，不是消息的内容 */
+function playerClocks(el: Element, raw: string): string[] {
+  if (!/\d:\d\d/.test(raw)) return [];
+  const out: string[] = [];
+  for (const x of [el, ...el.querySelectorAll('*')]) {
+    if (out.length >= 12) break;
+    if (x.childElementCount !== 0) continue;
+    const t = x.textContent ?? '';
+    if (t.length > 24 || !museIsPlayerClock(t)) continue;
+    // 写在正文段落里的（段落本身在这条消息里面）是消息的内容
+    const prose = x.closest(PROSE);
+    if (prose && prose !== el && el.contains(prose)) continue;
+    out.push(t.trim());
   }
-  return t || f.labelText || '';
+  return out;
+}
+
+/** 一个元素里看得见的文字（保留分段），去掉读屏标注、消息上的时间和播放器上的时间；只有这些时是空串 */
+function visibleText(el: Element): string {
+  const h = el as HTMLElement;
+  const raw = typeof h.innerText === 'string' ? h.innerText : (el.textContent ?? '');
+  const times = [...el.querySelectorAll('time')].map((x) => x.textContent ?? '');
+  return museMessageBody(raw, { times, clocks: playerClocks(el, raw) });
+}
+
+/** 再往外就不是这条消息了：整页、导航栏，或者把输入框、页头也包进去了 */
+const beyond = (a: Element): boolean => a === document.body || a === document.documentElement || a.matches(`${NAV}, main, header`) || !!a.querySelector(`${NAV}, ${COMPOSER}, h1, header`);
+
+/**
+ * 这条消息最外面的那一层：从认出来的那个元素往上，直到再往上就把别的消息（或输入框、页头）也包进去为止。
+ * 认出来的元素可能只是消息的一小块（只给读屏软件看的标注旁边的那一块、消息里的播放器）——它自己没有文字时，到这一层里找。
+ */
+function wideRoot(f: Found): Element {
+  if (f.how === 'layout' || !f.all?.length) return f.el;
+  const messages = new Set(f.all);
+  const inside = (a: Element): number => {
+    let n = 0;
+    for (const m of f.all ?? []) if (a.contains(m)) n++;
+    return n;
+  };
+  const own = inside(f.el);
+  let ups = 0;
+  let root = f.el;
+  for (let a = f.el.parentElement, depth = 0; a && depth < 12; a = a.parentElement, depth++) {
+    if (beyond(a)) break;
+    // 嵌套着认出来的（消息里的一块也带着同样的标注）：外面那一层就是这条消息自己
+    if (messages.has(a)) ups++;
+    if (inside(a) !== own + ups) break;
+    root = a;
+  }
+  return root;
+}
+
+/** 最后一条消息读到的文字，和它是从哪儿来的 */
+interface Read {
+  text: string;
+  /** self 认出来的那个元素里看得见的字；label 读屏标注里写的；wide 这条消息最外面那一层里的；none 没有读得到的文字 */
+  from: 'self' | 'label' | 'wide' | 'none';
+  /** 文字所在的元素（找消息上的时间用） */
+  el: Element;
+}
+
+/**
+ * 这条消息的文字。先看认出来的那个元素里看得见的字（保留分段）；它里面只有播放器上的时间（"0:00"）或什么都没有时，
+ * 用读屏标注里写的（"助手消息：……"冒号后面的）；再没有，到这条消息最外面那一层里找。都没有就是没读到文字——
+ * 不拿播放器上的时间充数，也不去读上一条、或消息后面别的东西（2026-12-21 手测后修复，DECISIONS §118）。
+ */
+function readMessage(f: Found): Read {
+  const self = visibleText(f.el);
+  if (self) return { text: self, from: 'self', el: f.el };
+  const label = museMessageBody(f.labelText ?? '');
+  if (label) return { text: label, from: 'label', el: f.el };
+  const root = wideRoot(f);
+  if (root !== f.el) {
+    const wide = visibleText(root);
+    if (wide) return { text: wide, from: 'wide', el: root };
+  }
+  return { text: '', from: 'none', el: root };
+}
+
+/** x 是不是和恰好一条消息待在同一块里：往上找到第一个包着消息的祖先，它只包着一条（或嵌套着认出来的同一条） */
+function inOneMessage(x: Element, all: readonly Element[], scope: Element): boolean {
+  for (let a = x.parentElement; a && a !== scope; a = a.parentElement) {
+    const held = all.filter((m) => a.contains(m));
+    if (!held.length) continue;
+    const top = held[0];
+    return !!top && held.every((m) => top.contains(m));
+  }
+  return false;
 }
 
 /**
@@ -545,7 +624,10 @@ function dateMark(f: Found, now: number, tz: string): string | undefined {
     const t = x.textContent ?? '';
     if (t.length > 40) continue;
     const s = squash(t);
-    if (s && parseMuseDate(s, now, tz)) mark = s;
+    if (!s || !parseMuseDate(s, now, tz)) continue;
+    // 光一个"0:00"：消息之间的分隔行才算；它要是和某一条消息待在同一块里（那一块里没有别的消息），就是那条消息的播放器上的时间
+    if (museIsPlayerClock(s) && inOneMessage(x, f.all, scope)) continue;
+    mark = s;
   }
   return mark;
 }
@@ -658,41 +740,49 @@ function look(): MuseSnapshot | undefined {
   }
 
   let text = '';
+  // 认出了最后一条消息，但它没有读得到的文字（语音、图片、文件）：照实交上去，不拿播放器上的时间充数。按布局猜的那种不算认出来
+  let blank = false;
   let settled = false;
   try {
-    const full = found ? messageText(found) : '';
+    const read = found ? readMessage(found) : undefined;
+    const full = read?.text ?? '';
     text = full.slice(0, MUSE_CHATS.lastMaxChars * 2);
-    if (id && found && text) {
-      const sig = `${id}\n${found.how}\n${text}`;
+    blank = !!found && !text && found.how !== 'layout';
+    if (id && found && read && (text || blank)) {
+      const sig = `${id}\n${found.how}\n${blank ? 'blank' : read.from}\n${text}`;
       if (pending?.sig !== sig) pending = { sig, since: now };
-      settled = now - pending.since >= MUSE_CHATS.settleMs;
+      // 没读到文字的多等一会儿再交：回复刚开始出字、页面还在加载时，消息元素也会空一阵
+      const need = blank ? MUSE_CHATS.blankSettleMs : MUSE_CHATS.settleMs;
+      settled = now - pending.since >= need;
       if (settled) {
-        const time = [...found.el.querySelectorAll('time[datetime]')].at(-1)?.getAttribute('datetime') ?? undefined;
+        const time = [...read.el.querySelectorAll('time[datetime]')].at(-1)?.getAttribute('datetime') ?? undefined;
         const mark = dateMark(found, now, tz);
         const conversation: MuseConversationRaw = {
           id,
           text,
           how: found.how,
+          ...(blank ? { blank: true } : {}),
           ...(full.length > text.length ? { cut: true } : {}),
           ...(found.role ? { role: found.role } : {}),
           ...(time ? { time } : {}),
           ...(mark ? { mark } : {}),
         };
         snap.conversation = conversation;
-      } else wake(MUSE_CHATS.settleMs - (now - pending.since) + 50);
+      } else wake(need - (now - pending.since) + 50);
     } else {
       pending = undefined;
     }
   } catch (e) {
     pending = undefined;
     text = '';
+    blank = false;
     delete snap.conversation;
     errors.push(oops('读当前聊天的最后一条时出错', e));
   }
   if (side.bindWait > 0) wake(side.bindWait);
 
   // 亲眼看到新消息：只在标签页在前台时看（后台标签页里定时器很慢，分不清是刚来的还是补收的）
-  if (document.visibilityState === 'visible' && watch.observe(id, id && found && text ? { count: found.count, text } : undefined, now)) liveId = id;
+  if (document.visibilityState === 'visible' && watch.observe(id, id && found && (text || blank) ? { count: found.count, text } : undefined, now)) liveId = id;
 
   const unlinked = side.rows.filter((r) => !r.id).length;
   tab = {
@@ -701,7 +791,7 @@ function look(): MuseSnapshot | undefined {
     more: side.more,
     ...(unlinked ? { unlinked } : {}),
     ...(id ? { current: id } : {}),
-    ...(found && text ? { conversation: { how: found.how, settled } } : {}),
+    ...(found && (text || blank) ? { conversation: { how: found.how, settled, ...(blank ? { blank: true } : {}) } } : {}),
     ...(errors.length ? { error: errors.join('；').slice(0, 200) } : {}),
   };
   return snap;
@@ -801,12 +891,12 @@ const SAFE_ATTRS = new Set(['role', 'data-testid', 'data-state', 'data-active', 
 function describeText(t: string, now: number, tz: string): string {
   const s = squash(t);
   if (!s) return '';
-  if (parseMuseDate(s, now, tz)) return `"${s}"`;
+  if (parseMuseDate(s, now, tz) || museIsPlayerClock(s)) return `"${s}"`;
   const label = museMessageLabel(s);
   return label ? `«标注:${label.role}+${label.text.length}字»` : `«${s.length}字»`;
 }
 
-function skeleton(el: Element, depth: number, budget: { n: number }, indent: string, now: number, tz: string): string {
+function skeleton(el: Element, depth: number, budget: { n: number }, indent: string, now: number, tz: string, star?: Element): string {
   if (budget.n-- <= 0) return `${indent}…\n`;
   const attrs = [...el.attributes].map((a) => {
     if (SAFE_ATTRS.has(a.name)) return `${a.name}="${a.value.slice(0, 80).replace(UUID, '«UUID»')}"`;
@@ -817,16 +907,23 @@ function skeleton(el: Element, depth: number, budget: { n: number }, indent: str
     if (a.name === 'aria-label' || a.name === 'title' || a.name === 'placeholder') return `${a.name}=${describeText(a.value, now, tz)}`;
     return a.name;
   });
-  let out = `${indent}<${el.tagName.toLowerCase()}${attrs.length ? ` ${attrs.join(' ')}` : ''}>\n`;
+  let out = `${indent}${el === star ? '★ ' : ''}<${el.tagName.toLowerCase()}${attrs.length ? ` ${attrs.join(' ')}` : ''}>\n`;
   for (const n of el.childNodes) {
     if (n.nodeType === Node.TEXT_NODE) {
       const t = describeText(n.nodeValue ?? '', now, tz);
       if (t) out += `${indent}  ${t}\n`;
     } else if (n.nodeType === Node.ELEMENT_NODE) {
-      out += depth > 0 ? skeleton(n as Element, depth - 1, budget, `${indent}  `, now, tz) : `${indent}  <${(n as Element).tagName.toLowerCase()} …>\n`;
+      out += depth > 0 ? skeleton(n as Element, depth - 1, budget, `${indent}  `, now, tz, star) : `${indent}  <${(n as Element).tagName.toLowerCase()} …>\n`;
     }
   }
   return out;
+}
+
+/** 从 el 往上数几层到 top */
+function depthBetween(el: Element, top: Element | undefined): number {
+  let n = 0;
+  for (let e: Element | null = el; e && e !== top; e = e.parentElement) n++;
+  return n;
 }
 
 const chain = (el: Element | null | undefined): string => {
@@ -847,7 +944,7 @@ function diagnose(): string {
   if (stray || items.length > links.length) links = [];
   const rowEls = links.length ? links.map(rowOf) : items;
   const budget = { n: 320 };
-  let out = `TubeMuse「Muse」页的页面结构摘要（不含聊天标题和内容：文字只写字数，日期样式的文字除外）\n`;
+  let out = `TubeMuse「Muse」页的页面结构摘要（不含聊天标题和内容：文字只写字数，日期、时间样式的文字除外）\n`;
   out += `页面：${id === undefined ? '不是聊天页' : id === MUSE_MAIN_ID ? '主聊天' : '旁聊'}；语言 ${document.documentElement.lang || '?'}；全部链接 ${document.querySelectorAll('a[href]').length} 个，其中旁聊链接 ${links.length} 个；导航栏 ${document.querySelectorAll(NAV).length} 个\n`;
   if (!links.length) {
     const heads = sideHeadings(skip);
@@ -865,7 +962,17 @@ function diagnose(): string {
     });
     if (k >= 0 && items[k]) out += `\n[选中的那一行] 外层：${chain(items[k])}\n${skeleton(items[k] as Element, 6, budget, '', now, tz)}`;
   }
-  out += `最后一条消息：${found ? `${found.how}，共 ${found.count} 条，文字 ${messageText(found).length} 字` : '没认出来'}\n`;
+  const read = found ? readMessage(found) : undefined;
+  const wide = found ? wideRoot(found) : undefined;
+  const FROM = { self: '认出来的那个元素里', label: '读屏标注里', wide: '这条消息最外面那一层里', none: '没读到' } as const;
+  if (found && read) {
+    const raw = (found.el as HTMLElement).innerText ?? found.el.textContent ?? '';
+    out += `最后一条消息：${found.how}，共 ${found.count} 条${found.role ? `，${found.role}` : ''}；文字 ${read.text.length} 字（取自：${FROM[read.from]}）；认出来的那个元素里看得见 ${squash(raw).length} 字${
+      playerClocks(found.el, raw).length ? `，其中有播放器上的时间 ${playerClocks(found.el, raw).length} 处` : ''
+    }，读屏标注里 ${(found.labelText ?? '').length} 字；这条消息最外面那一层${wide === found.el ? '就是它自己' : `在它上面 ${depthBetween(found.el, wide)} 层`}；里面有 audio ${(wide ?? found.el).querySelectorAll('audio').length} 个、video ${
+      (wide ?? found.el).querySelectorAll('video').length
+    } 个、滑块 / 进度条 ${(wide ?? found.el).querySelectorAll('[role="slider"], [role="progressbar"], [role="timer"], input[type="range"], progress').length} 个\n`;
+  } else out += `最后一条消息：没认出来\n`;
   const mark = found ? dateMark(found, now, tz) : undefined;
   out += `聊天里的日期标记：${mark ? `"${mark}"` : '没有'}\n`;
   const sample = [rowEls[0], rowEls[1], rowEls.at(-1)].filter((a, i, arr): a is Element => !!a && arr.indexOf(a) === i);
@@ -876,7 +983,10 @@ function diagnose(): string {
     const nav = document.querySelector(NAV);
     if (nav) out += `\n[导航栏] 外层：${chain(nav)}\n${skeleton(nav, 5, budget, '', now, tz)}`;
   }
-  if (found) out += `\n[最后一条消息] 外层：${chain(found.el)}\n${skeleton(found.el, 3, budget, '', now, tz)}`;
+  if (found) {
+    const top = wide ?? found.el;
+    out += `\n[最后一条消息${top === found.el ? '' : '（从它最外面那一层画起；认出来的那个元素标着 ★）'}] 外层：${chain(top)}\n${skeleton(top, 7, { n: 160 }, '', now, tz, found.el)}`;
+  }
   const composer = [...document.querySelectorAll('textarea, [contenteditable="true"], [contenteditable=""], [role="textbox"]')].at(-1);
   if (composer) out += `\n[输入框] 外层：${chain(composer)}\n${skeleton(composer, 0, budget, '', now, tz)}`;
   const err = lastError ?? tab.error;

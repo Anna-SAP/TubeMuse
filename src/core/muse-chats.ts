@@ -271,6 +271,61 @@ export function museMessageLabel(label: unknown): { role: MuseRole; text: string
 /** 列表里那一行前面写谁说的 */
 export const MUSE_ROLE_TEXT: Record<MuseRole, string> = { user: '你', assistant: 'Muse', system: '系统', peer: '对方的 Muse' };
 
+// 播放器上的时间（"0:00""0:00 / 3:21""-1:05"；两个挨着写的"0:003:21"也算）。2026-12-21 手测：真实页面上最后一条读成了"Muse：0:00"（DECISIONS §118）
+const CLOCK_SRC = String.raw`[-\u2212\u2013]?\d{1,2}:\d{2}(?::\d{2})?`;
+const PLAYER_CLOCK = new RegExp(String.raw`^(?:${CLOCK_SRC}\s*[/\uFF0F|\uFF5C]?\s*){1,3}$`);
+
+/**
+ * 整段文字只是一个播放器上的时间：它不是消息的内容（语音 / 朗读 / 音视频附件的播放器写在消息里的）。
+ * 一条消息整条就写了个"9:30"时也会被当成它——分不出来，宁可说"没读到文字"，不把播放器上的时间当成最后一条。
+ */
+export function museIsPlayerClock(text: unknown): boolean {
+  if (typeof text !== 'string' || text.length > 40) return false;
+  const s = text.normalize('NFKC').trim();
+  return !!s && PLAYER_CLOCK.test(s);
+}
+
+/**
+ * 消息元素上看得见的文字 → 消息的内容：
+ * - 开头那段只给读屏软件看的标注（"助手消息："）去掉；
+ * - times：消息里 <time> 写着的时间（"12月14日""14:05"），在开头或末尾时去掉；
+ * - clocks：消息里独占一个小元素、又不在正文段落里的时间（播放器上的"0:00"）：整行只是它（们）的那一行去掉，一个元素最多抵一行
+ *   （正文里自己占一行的"9:30"不在 clocks 里，留着）；
+ * - 剩下的每一行都只是播放器样子的时间（这个元素里除了"0:00"什么都没有）：不是消息的内容，给空串——调用的地方再去别处找这条消息的文字。
+ */
+export function museMessageBody(visible: unknown, opts: { times?: readonly string[]; clocks?: readonly string[] } = {}): string {
+  if (typeof visible !== 'string') return '';
+  let t = visible.trim();
+  const lead = museMessageLabel(t);
+  if (lead) t = lead.text;
+  for (const raw of opts.times ?? []) {
+    const s = raw.trim();
+    if (!s || s.length > 40) continue;
+    if (t.endsWith(s)) t = t.slice(0, -s.length).trimEnd();
+    else if (t.startsWith(s)) t = t.slice(s.length).trimStart();
+  }
+  if (!/\d:\d\d/.test(t)) return t;
+  let lines = t.split('\n');
+  const pool = (opts.clocks ?? []).map((c) => c.normalize('NFKC').trim()).filter(museIsPlayerClock);
+  if (pool.length) {
+    // 从后往前：播放器多半在消息的末尾，正文里碰巧一样的那一行在前面
+    const keep: string[] = [];
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i] ?? '';
+      const x = line.normalize('NFKC').trim();
+      const used = museIsPlayerClock(x) ? pool.filter((c, k) => x.includes(c) && pool.indexOf(c) === k) : [];
+      if (!used.length) {
+        keep.unshift(line);
+        continue;
+      }
+      for (const c of used) pool.splice(pool.indexOf(c), 1);
+    }
+    lines = keep;
+  }
+  const rest = lines.join('\n').trim();
+  return lines.every((l) => !l.trim() || museIsPlayerClock(l)) ? '' : rest;
+}
+
 /** 消息文字：保留换行（悬停时看全文要分段），去掉控制字符和多余的空白；超过上限时截断并标记 */
 export function cleanMuseText(x: unknown, max: number = MUSE_CHATS.lastMaxChars): { text: string; cut: boolean } {
   if (typeof x !== 'string') return { text: '', cut: false };
@@ -306,7 +361,10 @@ export interface MuseRowRaw {
 
 export interface MuseConversationRaw {
   id: string;
+  /** 最后一条消息的文字；blank 时是空的 */
   text: string;
+  /** 认出了最后一条消息，但它没有读得到的文字（语音、图片、文件之类；只有播放器上的时间不算文字） */
+  blank?: boolean;
   cut?: boolean;
   role?: MuseRole;
   /** 最后一条消息上 <time datetime> 的值 */
@@ -356,15 +414,20 @@ function parseRow(x: unknown): MuseRowRaw | undefined {
 function parseConversation(x: unknown): MuseConversationRaw | undefined {
   const c = x as Partial<MuseConversationRaw> | undefined;
   if (!c || typeof c !== 'object' || !isMuseChatId(c.id) || !HOWS.includes(c.how as MuseHow)) return undefined;
-  const { text, cut } = cleanMuseText(c.text);
-  if (!text) return undefined;
+  const cleaned = cleanMuseText(c.text);
+  // 整段只是播放器上的时间：不是消息的内容（页面脚本本该已经拿掉；这里再挡一次）
+  const text = museIsPlayerClock(cleaned.text) ? '' : cleaned.text;
+  const cut = !!text && cleaned.cut;
+  // 没有文字的只在页面脚本明说"认出了这一条、但没读到文字"时收；按布局猜的不算
+  if (!text && (c.blank !== true || c.how === 'layout')) return undefined;
   const time = typeof c.time === 'string' && c.time.length <= 40 ? c.time : undefined;
   const mark = typeof c.mark === 'string' && c.mark.length <= 40 ? c.mark : undefined;
   return {
     id: c.id,
     text,
     how: c.how as MuseHow,
-    ...(cut || c.cut === true ? { cut: true } : {}),
+    ...(!text ? { blank: true } : {}),
+    ...(text && (cut || c.cut === true) ? { cut: true } : {}),
     ...(ROLES.includes(c.role as MuseRole) ? { role: c.role as MuseRole } : {}),
     ...(time ? { time } : {}),
     ...(mark ? { mark } : {}),
@@ -416,7 +479,10 @@ export function readMuseRow(row: MuseRowRaw, now: number, timeZone: string): { t
 // ── 记在本机的聊天列表 ──
 
 export interface MuseLast {
+  /** 最后一条消息的文字；blank 时是空的 */
   text: string;
+  /** 认出了最后一条消息，但它没有读得到的文字（语音、图片、文件之类）：面板照实写，不把别的东西当成它 */
+  blank?: boolean;
   role?: MuseRole;
   /** 读到这条的时刻 */
   readAt: number;
@@ -498,7 +564,10 @@ function sanitizeChat(x: unknown): MuseChat | undefined {
   const readAt = stamp(l?.readAt);
   if (l && typeof l === 'object' && readAt !== undefined && HOWS.includes(l.how as MuseHow)) {
     const { text, cut } = cleanMuseText(l.text);
-    if (text) out.last = { text, readAt, how: l.how as MuseHow, ...(cut || l.cut === true ? { cut: true } : {}), ...(ROLES.includes(l.role as MuseRole) ? { role: l.role as MuseRole } : {}) };
+    const role = ROLES.includes(l.role as MuseRole) ? { role: l.role as MuseRole } : {};
+    // 以前记下的"0:00"（播放器上的时间被当成了最后一条，DECISIONS §118）：不要了，等下一次重新读
+    if (text && !museIsPlayerClock(text)) out.last = { text, readAt, how: l.how as MuseHow, ...(cut || l.cut === true ? { cut: true } : {}), ...role };
+    else if (l.blank === true) out.last = { text: '', blank: true, readAt, how: l.how as MuseHow, ...role };
   }
   return out;
 }
@@ -696,10 +765,10 @@ export function mergeMuseSnapshot(state: MuseChatsState, snap: MuseSnapshot, now
   const conv = snap.conversation;
   if (conv) {
     const chat = edit(conv.id);
-    const same = chat.last && chat.last.text === conv.text && chat.last.role === conv.role && !!chat.last.cut === !!conv.cut && chat.last.how === conv.how;
+    const same = chat.last && chat.last.text === conv.text && !!chat.last.blank === !!conv.blank && chat.last.role === conv.role && !!chat.last.cut === !!conv.cut && chat.last.how === conv.how;
     // 内容没变时也把"读到的时刻"往后挪（它用来判断这条是不是在最近一次更新之后读的），但一天里只挪一次，免得一直写存储
     if (!same || !chat.last || dayKey(chat.last.readAt, timeZone) !== dayKey(now, timeZone)) {
-      chat.last = { text: conv.text, readAt: now, how: conv.how, ...(conv.cut ? { cut: true } : {}), ...(conv.role ? { role: conv.role } : {}) };
+      chat.last = { text: conv.text, readAt: now, how: conv.how, ...(conv.blank ? { blank: true } : {}), ...(conv.cut ? { cut: true } : {}), ...(conv.role ? { role: conv.role } : {}) };
     }
     const at = parseMuseTime(conv.time, now);
     if (at !== undefined) seen(conv.id, at, 'message');
@@ -917,7 +986,7 @@ export interface MuseTabState {
   /** 页面脚本读这一页时出了错（照实说，不装作没事） */
   error?: string;
   /** 当前聊天的最后一条消息：认出来了没有、怎么认的、读稳了没有 */
-  conversation?: { how: MuseHow; settled: boolean };
+  conversation?: { how: MuseHow; settled: boolean; blank?: boolean };
 }
 
 export function sanitizeMuseTabState(raw: unknown): MuseTabState | undefined {
@@ -931,6 +1000,6 @@ export function sanitizeMuseTabState(raw: unknown): MuseTabState | undefined {
     ...(typeof s.unlinked === 'number' && Number.isInteger(s.unlinked) && s.unlinked > 0 ? { unlinked: Math.min(s.unlinked, MUSE_CHATS.maxRows) } : {}),
     ...(typeof s.error === 'string' && s.error ? { error: cleanText(s.error, 200) } : {}),
     ...(isMuseChatId(s.current) ? { current: s.current } : {}),
-    ...(c && typeof c === 'object' && HOWS.includes(c.how) ? { conversation: { how: c.how, settled: c.settled === true } } : {}),
+    ...(c && typeof c === 'object' && HOWS.includes(c.how) ? { conversation: { how: c.how, settled: c.settled === true, ...(c.blank === true ? { blank: true } : {}) } } : {}),
   };
 }
