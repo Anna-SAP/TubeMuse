@@ -25,7 +25,7 @@ export const MUSE_MAIN_LAST = ['早上好！今天有三件事值得留意：第
  * @typedef {{ id: string; title: string; days: number; hover: 'out' | 'in' | 'float' | 'time' | 'none'; style: 'label' | 'mark' | 'attr' | 'layout'; items: MuseItem[] }} MuseThread
  */
 
-/** 消息里的朗读 / 音频播放器：一个没有字的按钮和播放位置（2026-12-21 真实页面上最后一条被读成了"Muse：0:00"，DECISIONS §118） */
+/** 消息里的朗读 / 音频播放器：一个没有字的按钮和播放位置（2026-12-21 真实页面上最后一条被读成了"Muse：0:00"，DECISIONS §119） */
 const PLAYER = '<div class="player"><button type="button" aria-label="朗读"></button><span class="clock">0:00</span></div>';
 const PLAYER_PAIR = '<div class="player"><button type="button" aria-label="播放"></button><span class="clock">0:00</span><span class="clock">1:12</span></div>';
 
@@ -40,7 +40,7 @@ export const MUSE_THREADS = {
     style: 'mark',
     items: [
       { r: 'assistant', p: ['方案 A 是把标签加在「QQ」后面。'] },
-      // 语音输入的那种：标注和播放器（"0:00"）在消息的小标题栏里，文字在它旁边（2026-12-21 手测后补，DECISIONS §118）
+      // 语音输入的那种：标注和播放器（"0:00"）在消息的小标题栏里，文字在它旁边（2026-12-21 手测后补，DECISIONS §119）
       { r: 'user', p: ['好的，就这么办'], shape: 'head' },
     ],
   },
@@ -218,7 +218,7 @@ const CLIENT = String.raw`
   var PLAYER = '<div class="player"><button type="button" aria-label="朗读"></button><span class="clock">0:00</span></div>';
   function message(style, m, i) {
     var body = m.p.map(function (x) { return '<p>' + esc(x) + '</p>'; }).join('') + (m.extra || '');
-    // 带播放器的几种写法（m.shape；2026-12-21 手测后补，DECISIONS §118）
+    // 带播放器的几种写法（m.shape；2026-12-21 手测后补，DECISIONS §119）
     // voice：整条只有一个播放器，没有文字（语音消息）
     if (m.shape === 'voice') {
       var only = '<div class="player"><button type="button" aria-label="播放"></button><span class="clock">0:00</span><span class="clock">0:07</span></div>';

@@ -200,7 +200,7 @@ export async function museChats(t) {
   check(byId[T.today.id]?.line === '你：好的，就这么办', `消息里只有给读屏软件的小标注的写法：读对了，认出是你说的（${byId[T.today.id]?.line}）`);
   check(byId[T.yest.id]?.line.startsWith('Muse：第三章讲的是锚定效应') === true && byId[T.yest.id]?.date === ymd(1), '消息正文的表格里碰巧写着"今天"：不当成日期，这个旁聊还是昨天的');
   check(byId[T.timed.id]?.line === 'Muse：写完了前两节。', `消息带 data-message-* 属性的写法：读对了（${byId[T.timed.id]?.line}）`);
-  // 2026-12-21 手测：真实页面上最后一条读成了"Muse：0:00"（DECISIONS §118）。仿页面里这几个聊天的最后一条都带着播放器
+  // 2026-12-21 手测：真实页面上最后一条读成了"Muse：0:00"（DECISIONS §119）。仿页面里这几个聊天的最后一条都带着播放器
   check(
     after.every((r) => !/\d:\d\d/.test(r.line)) && byId.main?.line === `Muse：${MUSE_MAIN_LAST.join(' ')}`,
     '消息里的播放器（主聊天末尾的"0:00"、带 data-message-* 的那个旁聊末尾的"0:00 1:12"）：播放器上的时间不算进最后一条',
@@ -415,7 +415,7 @@ export async function museChats(t) {
   const p5 = await sideRows();
   check(p5.length === ALL.length && p5.every((r) => !r.unlinked && r.href !== '') && (await row(T.ten.id))?.date === ymd(T.ten.days), '每个旁聊一条、都有网址；之前只按标题记下的日期带过来了');
 
-  console.log('\n[Muse：消息里有播放器（朗读 / 语音 / 音频附件）→ 播放器上的"0:00"不当成最后一条（2026-12-21 手测后修复，DECISIONS §118）]');
+  console.log('\n[Muse：消息里有播放器（朗读 / 语音 / 音频附件）→ 播放器上的"0:00"不当成最后一条（2026-12-21 手测后修复，DECISIONS §119）]');
   await page.bringToFront();
   await page.evaluate((path) => /** @type {any} */ (window).__go(path, { delay: 300 }), museThreadPath(T.ten.id));
   await rowLoc(T.ten.id).getByTestId('muse-current').waitFor({ timeout: 10_000 });

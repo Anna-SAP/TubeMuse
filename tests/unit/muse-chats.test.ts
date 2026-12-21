@@ -1,6 +1,6 @@
 // 「Muse」页（DECISIONS §115）：会话 ID 与链接、页面上的日期怎么认、页面脚本交来的快照的校验与合并、
 // 列表的顺序 / 日期格式 / "今天更新"、"亲眼看到新消息"的判断、设置与导出清空；日期后面的时刻 HH:MM（DECISIONS §117）；
-// 播放器上的时间（"0:00"）不当成最后一条（DECISIONS §118）。
+// 播放器上的时间（"0:00"）不当成最后一条（DECISIONS §119）。
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS, MUSE_CHATS } from '../../src/config/defaults';
 import {
@@ -816,7 +816,7 @@ describe('Muse 聊天：日期后面的时刻 HH:MM（2026-12-21，DECISIONS §1
   });
 });
 
-describe('Muse 聊天：播放器上的时间不是最后一条（2026-12-21 手测：最后一条读成了"Muse：0:00"，DECISIONS §118）', () => {
+describe('Muse 聊天：播放器上的时间不是最后一条（2026-12-21 手测：最后一条读成了"Muse：0:00"，DECISIONS §119）', () => {
   it('认得出播放器上的时间：一个、一对、带负号的、带小时的；别的不算', () => {
     for (const t of ['0:00', '00:00', ' 0:00 ', '3:21', '1:02:03', '0:00 / 3:21', '0:00／3:21', '0:00 | 3:21', '0:003:21', '0:00 1:12', '-1:05', '−1:05', '０：００']) expect(museIsPlayerClock(t), t).toBe(true);
     for (const t of ['', ' ', '0', '0:0', '12', '今天 14:05', '下午 2:05', '0:00 开场', '比分 2:1', '歌词文件在这里。', '0:00 / 3:21 / 5:00 / 7:00', '1x', 'a0:00', null, undefined, 0]) {

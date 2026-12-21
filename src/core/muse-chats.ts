@@ -271,7 +271,7 @@ export function museMessageLabel(label: unknown): { role: MuseRole; text: string
 /** 列表里那一行前面写谁说的 */
 export const MUSE_ROLE_TEXT: Record<MuseRole, string> = { user: '你', assistant: 'Muse', system: '系统', peer: '对方的 Muse' };
 
-// 播放器上的时间（"0:00""0:00 / 3:21""-1:05"；两个挨着写的"0:003:21"也算）。2026-12-21 手测：真实页面上最后一条读成了"Muse：0:00"（DECISIONS §118）
+// 播放器上的时间（"0:00""0:00 / 3:21""-1:05"；两个挨着写的"0:003:21"也算）。2026-12-21 手测：真实页面上最后一条读成了"Muse：0:00"（DECISIONS §119）
 const CLOCK_SRC = String.raw`[-\u2212\u2013]?\d{1,2}:\d{2}(?::\d{2})?`;
 const PLAYER_CLOCK = new RegExp(String.raw`^(?:${CLOCK_SRC}\s*[/\uFF0F|\uFF5C]?\s*){1,3}$`);
 
@@ -565,7 +565,7 @@ function sanitizeChat(x: unknown): MuseChat | undefined {
   if (l && typeof l === 'object' && readAt !== undefined && HOWS.includes(l.how as MuseHow)) {
     const { text, cut } = cleanMuseText(l.text);
     const role = ROLES.includes(l.role as MuseRole) ? { role: l.role as MuseRole } : {};
-    // 以前记下的"0:00"（播放器上的时间被当成了最后一条，DECISIONS §118）：不要了，等下一次重新读
+    // 以前记下的"0:00"（播放器上的时间被当成了最后一条，DECISIONS §119）：不要了，等下一次重新读
     if (text && !museIsPlayerClock(text)) out.last = { text, readAt, how: l.how as MuseHow, ...(cut || l.cut === true ? { cut: true } : {}), ...role };
     else if (l.blank === true) out.last = { text: '', blank: true, readAt, how: l.how as MuseHow, ...role };
   }

@@ -24,6 +24,8 @@ import { applyXhsFromPage, type XhsReply } from './services/xhs-service';
 import { BILI_MSG, type BiliPartsReply, type BiliPubdateReply } from './core/bili';
 import { applyBiliFromPage, lookupBiliParts, lookupBiliPubdates, type BiliReply } from './services/bili-service';
 import { MUSE_CHATS_MSG } from './core/muse-chats';
+import { X_CONTEXT_MSG, type XInterpretReply } from './core/x-context';
+import { interpretXPost } from './services/x-context-service';
 import { ingestMuseSnapshot } from './services/muse-chats-service';
 import { IS_FIREFOX } from './platform';
 import { resetClosedSidebarTitles, TODAY_TITLE_ALARM } from './services/today-title';
@@ -121,7 +123,7 @@ function fromXhsPage(sender: chrome.runtime.MessageSender): boolean {
   return sender.id === chrome.runtime.id && !!sender.tab && !!sender.url && XHS_PAGES.some((p) => sender.url!.startsWith(p));
 }
 
-/** 注入 X 网页版的录制脚本（只认 manifest 里注入它的那些网址） */
+/** 注入 X 网页版的脚本：片段录制、上下文解读（只认 manifest 里注入它们的那些网址） */
 function fromXPage(sender: chrome.runtime.MessageSender): boolean {
   return sender.id === chrome.runtime.id && !!sender.tab && !!sender.url && X_PAGES.some((p) => sender.url!.startsWith(p));
 }
@@ -187,7 +189,7 @@ let connecting: Promise<void> | undefined;
 let reminderTimer: ReturnType<typeof setTimeout> | undefined;
 type XyzWindowResponse = ({ ok: true } & XyzWindowReply) | { ok: false; message: string; hint?: string; wait?: boolean };
 
-chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: AuthConnectReply | XhsReply | BiliReply | BiliPubdateReply | BiliPartsReply | { lang?: string; note?: string } | XyzWindowResponse) => void) => {
+chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: AuthConnectReply | XhsReply | BiliReply | BiliPubdateReply | BiliPartsReply | { lang?: string; note?: string } | XyzWindowResponse | XInterpretReply) => void) => {
   const m = msg as { type?: string; session?: unknown } | undefined;
   if (m?.type === AUTH_CONNECT_MESSAGE) {
     if (!fromExtensionPage(sender)) return false;
@@ -252,6 +254,13 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: Au
     if (!fromMusePage(sender)) return false;
     void ingestMuseSnapshot(ctx, (m as { snapshot?: unknown }).snapshot).catch(() => undefined);
     return false;
+  }
+  // X 上下文解读（DECISIONS §118）：你在 X 时间线上点了某一条帖子的「解读」。页面内容不可信，校验后调一次大模型，三行解读交回那个页面；
+  // 只认注入 X 网页版的脚本发来的；不向 X 发任何请求
+  if (m?.type === X_CONTEXT_MSG.interpret) {
+    if (!fromXPage(sender)) return false;
+    keepAlive(() => interpretXPost(ctx, (m as { input?: unknown }).input)).then(sendResponse, () => sendResponse({ ok: false, message: '解读时出了意外错误', hint: '再点一次试试' }));
+    return true;
   }
   // 小宇宙：收听记录（累计值，可重复上报）
   if (m?.type === XYZ_MSG.listen) {

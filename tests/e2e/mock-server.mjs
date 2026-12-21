@@ -10,6 +10,7 @@ import { igMediaSeconds, igPage } from './ig-pages.mjs';
 import { kubbMediaSeconds, kubbPage } from './kubb-pages.mjs';
 import { shortsMediaSeconds, shortsPage } from './shorts-pages.mjs';
 import { xMediaSeconds, xPage } from './x-pages.mjs';
+import { xContextAnswer, xTimelinePage } from './x-timeline-pages.mjs';
 import { xhsMediaSeconds, xhsPage } from './xhs-pages.mjs';
 import { gmailPage } from './email-pages.mjs';
 import { storyBriefAnswer, storyPage, storyResearchContent } from './story-pages.mjs';
@@ -504,6 +505,7 @@ function llmAnswer(/** @type {string} */ system, /** @type {string} */ user) {
     };
   }
   if (system.includes('故事整理员')) return storyBriefAnswer();
+  if (system.includes('X 帖子解读员')) return xContextAnswer(user);
   if (system.includes('只回复')) return { ok: true };
   if (system.includes('你是字幕校对。输入是一段中文配音音频')) {
     // 配音字幕校对：每句末尾加一个"（校）"标记，便于断言校对过没有、哪句对哪句
@@ -751,7 +753,8 @@ export function startMockServer() {
       }
       // 仿 X 网页版（/x/ 是 X 官方 API 的 mock）
       if (p.startsWith('/xpage/')) {
-        const html = xPage(p);
+        // ?tl=ctx：「X 上下文解读」用的时间线（x-timeline-pages.mjs）；不带的是片段录制用的那一页
+        const html = p === '/xpage/home' && url.searchParams.get('tl') === 'ctx' ? xTimelinePage() : xPage(p);
         if (!html) return send(404, {});
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         return res.end(html);

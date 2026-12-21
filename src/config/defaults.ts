@@ -337,6 +337,15 @@ export const DEFAULT_SETTINGS = {
     },
   },
   /**
+   * X 上下文解读（2026-12-21 新增，用户要求，见 DECISIONS §118）：在 X 首页时间线的每张帖子卡片上贴一个类型徽章
+   * （独立帖 / 回复 / 引用 / 转发 / 串帖中段 / 未知，只看页面结构），放一个「解读」按钮。
+   * 只有你点某一条的「解读」时，才把那一条的正文、作者和页面上读得到的引用原帖、回复对象、同一串里相邻的帖子发给大模型（要花钱）。
+   * 页面脚本不发请求、不点 X 的任何按钮；关掉后徽章和按钮都不再出现，也不再读时间线。
+   */
+  xContext: {
+    enabled: true,
+  },
+  /**
    * 故事（2026-11-18 新增，用户要求，见 DECISIONS §88）：读你停留的新闻 / 帖子页面，联网调研它的来龙去脉。
    * 读页面只在你点「读这个页面」（或右键菜单、快捷键）时发生；调研要花钱，只在你点「调研」时发生
    */
@@ -1217,6 +1226,29 @@ export const STORAGE_LIMITS = {
   intentCacheKept: 30,
 } as const;
 
+/** X 时间线「上下文解读」的内部参数（DECISIONS §118） */
+export const X_CONTEXT = {
+  /** 哪些页面算时间线（X 站点前缀后面的路径）：只认首页时间线，里面的"为你推荐 / 正在关注 / 置顶的列表"都是这一个网址 */
+  timelinePaths: ['home'],
+  /** 页面有变化后隔多久重新看一遍卡片（毫秒）：时间线一直在变，合并着看 */
+  scanDelayMs: 250,
+  /** 发给大模型的正文上限（字）：你点的那一条 */
+  maxTextChars: 4_000,
+  /** 引用的原帖、回复的那一条、串帖里相邻的每一条的上限（字） */
+  contextTextChars: 1_500,
+  maxNameChars: 80,
+  /** 回复对象行里最多带几个用户名 */
+  maxReplyHandles: 6,
+  /** 串帖里同一作者相邻的帖子，上下各最多带几条 */
+  maxThreadEachSide: 3,
+  /** 解读结果每一行最多多少字 */
+  lineMaxChars: 200,
+  /** 串帖连接线怎么认：头像正上方 / 正下方的一条竖着的细线（宽不超过 maxWidthPx，高至少 minHeightPx；和头像之间允许差 slackPx） */
+  connector: { maxWidthPx: 4, minHeightPx: 2, slackPx: 3 },
+  /** 解读过的结果在那个标签页的内存里最多留多少条（时间线往回滚、卡片重新出现时不用再花钱；刷新页面就没了） */
+  maxCachedResults: 200,
+} as const;
+
 /** 故事（2026-11-18 新增，见 DECISIONS §88）的内部参数 */
 export const STORY = {
   /** 从页面上最多读多少字的正文（读到的留在本机；发给大模型的见 promptTextChars） */
@@ -1270,6 +1302,8 @@ export const LLM_TASKS = {
   // 故事（DECISIONS §88）：调研这一步带着联网搜索，typical.searches 是典型的搜索次数（另收费）；输入里大半是搜到的网页内容
   storyResearch: { label: '故事调研（联网搜索）', tier: 'economy', maxOutputTokens: 8_000, typical: { inputTokens: 30_000, outputTokens: 2_500, perDay: 1, searches: 4 } },
   storyBrief: { label: '故事整理', tier: 'economy', maxOutputTokens: 6_000, typical: { inputTokens: 6_000, outputTokens: 2_000, perDay: 1 } },
+  // X 上下文解读（DECISIONS §118）：只在你点某一条帖子的「解读」时调一次，输入是那一条和页面上读得到的上下文
+  xContext: { label: 'X 帖子解读', tier: 'economy', maxOutputTokens: 2_000, typical: { inputTokens: 900, outputTokens: 250, perDay: 5 } },
   ping: { label: '测试连接', tier: 'main', maxOutputTokens: 500, typical: { inputTokens: 40, outputTokens: 20, perDay: 0 } },
 } as const satisfies Record<string, { label: string; tier: LlmTier; maxOutputTokens: number; typical: { inputTokens: number; outputTokens: number; perDay: number; searches?: number } }>;
 
