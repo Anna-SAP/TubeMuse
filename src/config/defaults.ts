@@ -725,6 +725,12 @@ export const MUSE_CHATS = {
   walkPollMs: 300,
   /** 列表里没读到标题的聊天，显示会话 ID 的前几位 */
   shortIdChars: 8,
+  /** 更新时间只知道落在一段时间里时（Muse 左侧栏写的是"1h"这类相对时间）：这一段不超过这么长才显示 HH:MM，再粗（"1d"）就只显示日期 */
+  clockMaxSpanMs: 3_600_000,
+  /** 这一段超过这么长，显示出来的 HH:MM 就标成"推算的"（下面一道虚线，鼠标停上去写着可能的范围） */
+  clockApproxSpanMs: 120_000,
+  /** 页面上写的钟点（"今天 14:05"）比现在还晚这么多就不信它，只记日子 */
+  clockFutureMs: 120_000,
 } as const;
 
 /** QQ 音乐：单曲页上这首歌的收藏与标签（见 DECISIONS §111） */

@@ -726,14 +726,15 @@ try {
     const d = new Date(Date.now() - days * 86_400_000);
     return `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`;
   };
-  const museRows = /** @type {{ id: string; today: boolean; date: string; color: string }[]} */ (
+  const museRows = /** @type {{ id: string; today: boolean; date: string; time: string; color: string }[]} */ (
     await b.exec(
-      `return [...document.querySelectorAll('[data-testid=muse-list] > [data-testid=muse-chat]')].map((li) => ({ id: li.dataset.id, today: li.dataset.today === 'true', date: li.querySelector('[data-testid=muse-date]')?.textContent ?? '', color: getComputedStyle(li.querySelector('[data-testid=muse-title]')).color }));`,
+      `return [...document.querySelectorAll('[data-testid=muse-list] > [data-testid=muse-chat]')].map((li) => ({ id: li.dataset.id, today: li.dataset.today === 'true', date: (li.querySelector('[data-testid=muse-date]')?.textContent ?? '').split(' ')[0], time: li.querySelector('[data-testid=muse-time]')?.textContent ?? '', color: getComputedStyle(li.querySelector('[data-testid=muse-title]')).color }));`,
     )
   );
   const museTimed = museRows.find((r) => r.id === MUSE_THREADS.timed.id);
   check(museRows.length === MUSE_VISIBLE + 1 && museRows[0]?.id === 'main' && museRows[0].today && museRows[0].date === museYmd(0), `主聊天和 ${MUSE_VISIBLE} 个旁聊都列出来了；主聊天今天有更新，排在最前（${museRows[0]?.date}）`);
   check(museTimed?.date === museYmd(MUSE_THREADS.timed.days) && !museTimed.today && museTimed.color !== museRows[0]?.color, `日期是 YYYY/MM/DD（${museTimed?.date}）；今天更新的和别的颜色不同（${museRows[0]?.color} / ${museTimed?.color}）`);
+  check(/^\d{2}:\d{2}$/.test(museTimed?.time ?? '') && museRows[0]?.time === '', `知道时刻的，日期后面跟着 24 小时制的 HH:MM（${museTimed?.date} ${museTimed?.time}）；只知道是哪一天的（主聊天）只写日期`);
   await b.switchTo(musePage);
   await b.exec(`window.__go(arguments[0], { delay: 800 }); return true;`, [museThreadPath(MUSE_THREADS.two.id)]);
   await b.switchTo(handles.panel);

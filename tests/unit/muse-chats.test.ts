@@ -1,5 +1,5 @@
 // 「Muse」页（DECISIONS §115）：会话 ID 与链接、页面上的日期怎么认、页面脚本交来的快照的校验与合并、
-// 列表的顺序 / 日期格式 / "今天更新"、"亲眼看到新消息"的判断、设置与导出清空。
+// 列表的顺序 / 日期格式 / "今天更新"、"亲眼看到新消息"的判断、设置与导出清空；日期后面的时刻 HH:MM（DECISIONS §117）。
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS, MUSE_CHATS } from '../../src/config/defaults';
 import {
@@ -15,6 +15,7 @@ import {
   museChatIdFromUrl,
   museChatList,
   museChatUrl,
+  museClockText,
   museChatsToRead,
   museDateText,
   museMessageLabel,
@@ -30,7 +31,7 @@ import {
   type MuseChatsState,
   type MuseSnapshot,
 } from '../../src/core/muse-chats';
-import { dayKey } from '../../src/core/time';
+import { dayKey, formatClockIn, zonedTime } from '../../src/core/time';
 import type { AppContext } from '../../src/services/context';
 import { clearAll, exportAll } from '../../src/services/data-service';
 import { forgetMuse, ingestMuseSnapshot } from '../../src/services/muse-chats-service';
@@ -117,10 +118,17 @@ describe('Muse 聊天：页面上的日期', () => {
   });
 
   it('今天的几种写法：刚刚、几分钟前、只有时刻、"今天 14:05"；昨天、前天、几天前、星期几', () => {
-    expect(parseMuseDate('刚刚', NOW, TZ)).toEqual({ day: TODAY, at: NOW });
-    expect(parseMuseDate('5分钟前', NOW, TZ)).toEqual({ day: TODAY, at: NOW - 5 * MIN });
-    expect(parseMuseDate('3 小时前', NOW, TZ)).toEqual({ day: TODAY, at: NOW - 3 * HOUR });
-    expect(parseMuseDate('2h', NOW, TZ)).toEqual({ day: TODAY, at: NOW - 2 * HOUR });
+    // 相对时间只给了个整数：at 是最晚可能的时刻，span 是这一段有多长（"2h" = 2 小时前到 3 小时前之间）
+    expect(parseMuseDate('刚刚', NOW, TZ)).toEqual({ day: TODAY, at: NOW, span: MIN });
+    expect(parseMuseDate('5分钟前', NOW, TZ)).toEqual({ day: TODAY, at: NOW - 5 * MIN, span: MIN });
+    expect(parseMuseDate('3 小时前', NOW, TZ)).toEqual({ day: TODAY, at: NOW - 3 * HOUR, span: HOUR });
+    expect(parseMuseDate('2h', NOW, TZ)).toEqual({ day: TODAY, at: NOW - 2 * HOUR, span: HOUR });
+    // 不带"前"/ ago 的也认："1 小时""5分钟""1 hr""3 mins"；光一个"5分"不认
+    expect(parseMuseDate('1 小时', NOW, TZ)).toEqual({ day: TODAY, at: NOW - HOUR, span: HOUR });
+    expect(parseMuseDate('5分钟', NOW, TZ)).toEqual({ day: TODAY, at: NOW - 5 * MIN, span: MIN });
+    expect(parseMuseDate('1 hr', NOW, TZ)).toEqual({ day: TODAY, at: NOW - HOUR, span: HOUR });
+    expect(parseMuseDate('3 mins', NOW, TZ)).toEqual({ day: TODAY, at: NOW - 3 * MIN, span: MIN });
+    expect(parseMuseDate('5分', NOW, TZ)).toBeUndefined();
     // 17 小时前已经是昨天（北京时间 16:00 往前 17 小时）
     expect(day('17小时前')).toBe('2026-12-20');
     expect(day('14:05')).toBe(TODAY);
@@ -414,7 +422,7 @@ describe('Muse 聊天：左侧栏里旁聊那几行不带会话网址（2026-12-
   });
 
   it('那一行的标题和日期：选中的行常驻显示"2h"，日期也可能写在标题前面', () => {
-    expect(readMuseRow(item('2026 告别说唱风格方案', '2h'), NOW, TZ)).toEqual({ title: '2026 告别说唱风格方案', date: { day: TODAY, at: NOW - 2 * HOUR } });
+    expect(readMuseRow(item('2026 告别说唱风格方案', '2h'), NOW, TZ)).toEqual({ title: '2026 告别说唱风格方案', date: { day: TODAY, at: NOW - 2 * HOUR, span: HOUR } });
     expect(readMuseRow(item('监测小红书限时免费活动可行性'), NOW, TZ)).toEqual({ title: '监测小红书限时免费活动可行性' });
     expect(readMuseRow(item('12月14日', '找到 BBC 原始视频'), NOW, TZ)).toEqual({ title: '找到 BBC 原始视频', date: { day: '2026-12-14' } });
     // 只有一段：它是标题，哪怕长得像日期
@@ -616,6 +624,195 @@ describe('Muse 聊天：列表（需求 1–4）', () => {
   });
 });
 
+describe('Muse 聊天：日期后面的时刻 HH:MM（2026-12-21，DECISIONS §117）', () => {
+  const at = (iso: string): number => Date.parse(iso);
+  const one = (s: MuseChatsState, id = A, today = TODAY) => list(s, today).rows.find((r) => r.chat.id === id);
+  const stamp = (s: MuseChatsState, id = A, today = TODAY): string => {
+    const r = one(s, id, today);
+    return [r?.date, r?.time].filter(Boolean).join(' ');
+  };
+
+  it('页面上写着钟点的："14:05""今天 14:05""昨天 下午 2:05""12月14日 14:05"——都按本机时区算成那一天的那个时刻', () => {
+    expect(parseMuseDate('14:05', NOW, TZ)).toEqual({ day: TODAY, at: at('2026-12-21T06:05:00Z') });
+    expect(parseMuseDate('下午 2:05', NOW, TZ)).toEqual({ day: TODAY, at: at('2026-12-21T06:05:00Z') });
+    expect(parseMuseDate('2:05 PM', NOW, TZ)).toEqual({ day: TODAY, at: at('2026-12-21T06:05:00Z') });
+    expect(parseMuseDate('今天 14:05', NOW, TZ)).toEqual({ day: TODAY, at: at('2026-12-21T06:05:00Z') });
+    expect(parseMuseDate('Today at 9:30 AM', NOW, TZ)).toEqual({ day: TODAY, at: at('2026-12-21T01:30:00Z') });
+    expect(parseMuseDate('昨天 下午 2:05', NOW, TZ)).toEqual({ day: '2026-12-20', at: at('2026-12-20T06:05:00Z') });
+    expect(parseMuseDate('12月14日 14:05', NOW, TZ)).toEqual({ day: '2026-12-14', at: at('2026-12-14T06:05:00Z') });
+    expect(parseMuseDate('上午 12:05', NOW, TZ)).toEqual({ day: TODAY, at: at('2026-12-20T16:05:00Z') });
+    expect(parseMuseDate('12:30 AM', NOW, TZ)).toEqual({ day: TODAY, at: at('2026-12-20T16:30:00Z') });
+    expect(parseMuseDate('中午 12:30', NOW, TZ)).toEqual({ day: TODAY, at: at('2026-12-21T04:30:00Z') });
+    // 同一段文字，在洛杉矶是另一个时刻（那边此刻是 21 日 00:00）
+    expect(parseMuseDate('昨天 14:05', NOW, 'America/Los_Angeles')).toEqual({ day: '2026-12-20', at: at('2026-12-20T22:05:00Z') });
+  });
+
+  it('钟点对不上的不编：比现在还晚的、不像样的、说不准是哪一天零点的，只认日子', () => {
+    // 现在是 16:00
+    expect(parseMuseDate('18:30', NOW, TZ)).toEqual({ day: TODAY });
+    expect(parseMuseDate('今天 18:30', NOW, TZ)).toEqual({ day: TODAY });
+    expect(parseMuseDate('25:70', NOW, TZ)).toEqual({ day: TODAY });
+    expect(parseMuseDate('13:05 PM', NOW, TZ)).toEqual({ day: TODAY });
+    expect(parseMuseDate('晚上 12:05', NOW, TZ)).toEqual({ day: TODAY });
+    // 差一两分钟的（电脑的钟和 Muse 的不完全一样）还认
+    expect(parseMuseDate('16:01', NOW, TZ)).toEqual({ day: TODAY, at: NOW + MIN });
+    // 只有日期的本来就没有钟点
+    expect(parseMuseDate('12月14日', NOW, TZ)).toEqual({ day: '2026-12-14' });
+    expect(parseMuseDate('昨天', NOW, TZ)).toEqual({ day: '2026-12-20' });
+  });
+
+  it('"3 天前""1 周前"：记下可能的范围（对照以前记下的时刻用），但不当钟点显示', () => {
+    const d = parseMuseDate('3天前', NOW, TZ);
+    expect(d).toEqual({ day: '2026-12-18', at: NOW - 72 * HOUR, span: 24 * HOUR });
+    expect(museClockText(d, TZ)).toBeUndefined();
+    expect(parseMuseDate('1w', NOW, TZ)).toEqual({ day: '2026-12-14', at: NOW - 7 * 24 * HOUR, span: 7 * 24 * HOUR });
+    expect(museClockText(parseMuseDate('2h', NOW, TZ), TZ)).toBe('14:00');
+    expect(museClockText(parseMuseDate('12月14日', NOW, TZ), TZ)).toBeUndefined();
+    expect(museClockText(undefined, TZ)).toBeUndefined();
+  });
+
+  it('本机时区里某一天的某个钟点：夏令时跳过去的那一小时不存在', () => {
+    expect(zonedTime('2026-12-21', 14, 5, 'Asia/Shanghai')).toBe(at('2026-12-21T06:05:00Z'));
+    expect(zonedTime('2026-07-01', 9, 0, 'America/Los_Angeles')).toBe(at('2026-07-01T16:00:00Z'));
+    expect(zonedTime('2026-12-21', 9, 0, 'America/Los_Angeles')).toBe(at('2026-12-21T17:00:00Z'));
+    expect(zonedTime('2026-03-08', 2, 30, 'America/Los_Angeles')).toBeUndefined();
+    expect(zonedTime('2026-12-21', 24, 0, TZ)).toBeUndefined();
+    expect(zonedTime('12月21日', 9, 0, TZ)).toBeUndefined();
+    expect(formatClockIn(at('2026-12-21T16:00:00Z'), TZ)).toBe('00:00');
+    expect(formatClockIn(at('2026-12-21T06:05:00Z'), 'America/Los_Angeles')).toBe('22:05');
+  });
+
+  it('用户的例子：左侧栏那一行写着"1h"= 1 小时以前——日期后面跟着 HH:MM（24 小时制），并标明是推算的、可能早到什么时候', () => {
+    const s = merge(emptyMuseChatsState(), { rows: [row(A, '制作歌词双语版本', '1h')] });
+    expect(s.chats[A]).toMatchObject({ sideDay: TODAY, sideAt: NOW - HOUR, sideSpan: HOUR });
+    expect(one(s)).toMatchObject({ date: '2026/12/21', time: '15:00', timeFrom: NOW - 2 * HOUR, today: true });
+    expect(stamp(s)).toBe('2026/12/21 15:00');
+    // 零点前后：23 小时前是昨天 17:00
+    const y = merge(emptyMuseChatsState(), { rows: [row(A, '甲', '23h')] });
+    expect(one(y)).toMatchObject({ date: '2026/12/20', time: '17:00', today: false });
+  });
+
+  it('过 40 分钟再读，那一行还写着"1h"：记下的时刻不跟着往后漂，只把可能的范围收窄；之后变成"2h"也还是同一个时刻', () => {
+    let s = merge(emptyMuseChatsState(), { rows: [row(A, '甲', '1h')] });
+    s = merge(s, { rows: [row(A, '甲', '1h')] }, NOW + 40 * MIN);
+    // 第一次：15:00 之前、14:00 之后；第二次：15:40 之前、14:40 之后 → 14:40–15:00
+    expect(s.chats[A]).toMatchObject({ sideAt: NOW - HOUR, sideSpan: 20 * MIN });
+    expect(one(s)).toMatchObject({ time: '15:00', timeFrom: NOW - 80 * MIN });
+    const again = merge(s, { rows: [row(A, '甲', '2h')] }, NOW + 65 * MIN);
+    // 17:05 读到"2h"：15:05 之前、14:05 之后——和记着的 14:40–15:00 不矛盾，也收不窄
+    expect(again.chats[A]).toEqual(s.chats[A]);
+    expect(stamp(again)).toBe('2026/12/21 15:00');
+    // 读得越多范围越窄：16:00 读到"1h"（14:00–15:00），16:09 已经是"2h"（14:09 之前）→ 14:00–14:09
+    let t = merge(emptyMuseChatsState(), { rows: [row(A, '甲', '1h')] }, NOW);
+    t = merge(t, { rows: [row(A, '甲', '2h')] }, NOW + 9 * MIN);
+    expect(one(t)).toMatchObject({ time: '14:09', timeFrom: NOW - 2 * HOUR });
+    // 16:09:30 还是"2h"：只说明在 13:09:30 之后，什么都收不窄，不为这个写一次存储
+    const t2 = merge(t, { rows: [row(A, '甲', '2h')] }, NOW + 9 * MIN + 30_000);
+    expect(t2.chats[A]).toEqual(t.chats[A]);
+    // 17:08 还是"2h"：14:08 之后 → 范围只剩一分钟，就是 14:09，不再标成推算的
+    t = merge(t, { rows: [row(A, '甲', '2h')] }, NOW + 68 * MIN);
+    expect(t.chats[A]).toMatchObject({ sideAt: NOW - 111 * MIN, sideSpan: MIN });
+    expect(one(t)).toMatchObject({ date: '2026/12/21', time: '14:09' });
+    expect(one(t)?.timeFrom).toBeUndefined();
+  });
+
+  it('那一行的时间明明白白比记着的晚：又有了更新，换成新的；"5 分钟前""刚刚"准到分钟，不标推算', () => {
+    let s = merge(emptyMuseChatsState(), { rows: [row(A, '甲', '3h')] });
+    expect(stamp(s)).toBe('2026/12/21 13:00');
+    s = merge(s, { rows: [row(A, '甲', '5分钟前')] }, NOW + 30 * MIN);
+    expect(s.chats[A]).toMatchObject({ sideAt: NOW + 25 * MIN, sideSpan: MIN });
+    expect(one(s)).toMatchObject({ date: '2026/12/21', time: '16:25' });
+    expect(one(s)?.timeFrom).toBeUndefined();
+    s = merge(s, { rows: [row(A, '甲', '刚刚')] }, NOW + 2 * HOUR);
+    expect(stamp(s)).toBe('2026/12/21 18:00');
+    // 反过来，新读到的整个比记着的早（Muse 换了写法、电脑的钟改过）：对不上，信刚读到的
+    s = merge(s, { rows: [row(A, '甲', '6h')] }, NOW + 2 * HOUR + 5 * MIN);
+    expect(stamp(s)).toBe('2026/12/21 12:05');
+  });
+
+  it('第二天那一行只写日期（"12月21日"）了：还是那一天，就留着之前读到的时刻；换了一天就只有日期，不留旧的时刻', () => {
+    let s = merge(emptyMuseChatsState(), { rows: [row(A, '甲', '5分钟前'), row(B, '乙', '14:05')] });
+    s = merge(s, { rows: [row(A, '甲', '12月21日'), row(B, '乙', '昨天')] }, NOW + 24 * HOUR);
+    expect(stamp(s, A, '2026-12-22')).toBe('2026/12/21 15:55');
+    expect(stamp(s, B, '2026-12-22')).toBe('2026/12/21 14:05');
+    s = merge(s, { rows: [row(A, '甲', '12月22日'), row(B, '乙', '12月21日')] }, NOW + 48 * HOUR);
+    expect(s.chats[A]).toMatchObject({ sideDay: '2026-12-22' });
+    expect(s.chats[A]?.sideAt).toBeUndefined();
+    expect(s.chats[A]?.sideSpan).toBeUndefined();
+    expect(stamp(s, A, '2026-12-23')).toBe('2026/12/22');
+    expect(stamp(s, B, '2026-12-23')).toBe('2026/12/21 14:05');
+  });
+
+  it('"1d"是 24–48 小时前，可能是昨天也可能是前天：记着的时刻 / 日子在这个范围里就不动（不把 21 日 15:55 改成 22 日）', () => {
+    let s = merge(emptyMuseChatsState(), { rows: [row(A, '甲', '5分钟前'), row(B, '乙', '12月21日'), row(C, '丙', '12月14日'), row(D, '丁')] });
+    // 40 小时后（23 日 08:00）都写着"1d"：22 日 08:00 之前、21 日 08:00 之后
+    s = merge(s, { rows: [row(A, '甲', '1d'), row(B, '乙', '1d'), row(C, '丙', '1d'), row(D, '丁', '1d')] }, NOW + 40 * HOUR);
+    expect(stamp(s, A, '2026-12-23')).toBe('2026/12/21 15:55');
+    expect(stamp(s, B, '2026-12-23')).toBe('2026/12/21');
+    // 记着的日子不在这个范围里：是新的更新；以前没有日期的：取最晚可能的那一天。都没有钟点
+    expect(stamp(s, C, '2026-12-23')).toBe('2026/12/22');
+    expect(stamp(s, D, '2026-12-23')).toBe('2026/12/22');
+    expect(one(s, C, '2026-12-23')?.updated).toMatchObject({ day: '2026-12-22', span: 24 * HOUR });
+  });
+
+  it('最后一条消息上带着时间、亲眼看到新消息：确切的时刻；左侧栏那一行之后又显示更晚的时间，就用更晚的', () => {
+    let s = merge(emptyMuseChatsState(), { rows: [row(A, '甲', '12月14日')], conversation: { id: A, text: '好', how: 'label', time: '2026-12-14T01:30:00Z' } });
+    expect(one(s)).toMatchObject({ date: '2026/12/14', time: '09:30', updated: { from: 'message' } });
+    expect(one(s)?.timeFrom).toBeUndefined();
+    s = merge(s, { live: A }, NOW);
+    expect(one(s)).toMatchObject({ date: '2026/12/21', time: '16:00', updated: { from: 'live' } });
+    // 10 分钟后左侧栏写着"1h"（15:10 之前）：比亲眼看到的 16:00 粗，不用它
+    s = merge(s, { rows: [row(A, '甲', '1h')] }, NOW + 10 * MIN);
+    expect(one(s)).toMatchObject({ time: '16:00', updated: { from: 'live' } });
+    // 3 小时后左侧栏写着"5 分钟前"：在别处又聊过，用它
+    s = merge(s, { rows: [row(A, '甲', '5分钟前')] }, NOW + 3 * HOUR);
+    expect(one(s)).toMatchObject({ time: '18:55', updated: { from: 'sidebar' } });
+    expect(museUpdated(s.chats[A] as never, TZ)).toEqual({ day: TODAY, at: NOW + 175 * MIN, span: MIN, from: 'sidebar' });
+  });
+
+  it('只知道是哪一天的（日期标记、"12月14日"、没划过的）：只有日期，没有时刻', () => {
+    const s = merge(emptyMuseChatsState(), {
+      rows: [row(A, '甲', '12月14日'), row(B, '乙')],
+      conversation: { id: MUSE_MAIN_ID, text: '主聊天', how: 'label', mark: '今天 09:30' },
+    });
+    expect(one(s, MUSE_MAIN_ID)).toMatchObject({ date: '2026/12/21', updated: { from: 'mark' } });
+    expect(one(s, MUSE_MAIN_ID)?.time).toBeUndefined();
+    expect(one(s, A)?.time).toBeUndefined();
+    expect(one(s, B)?.date).toBeUndefined();
+    expect(one(s, B)?.time).toBeUndefined();
+  });
+
+  it('只按标题记下的旁聊对上会话 ID 时，记下的时刻一起带过来', () => {
+    let s = merge(emptyMuseChatsState(), { rows: [{ link: ['甲'], extra: ['1h'] }, { link: ['乙'], extra: [] }] });
+    s = merge(s, { rows: [{ id: A, link: ['甲'], extra: [] }, { link: ['乙'], extra: [] }] }, NOW + 5 * MIN);
+    expect(s.chats[A]).toMatchObject({ title: '甲', sideDay: TODAY, sideAt: NOW - HOUR, sideSpan: HOUR });
+    expect(stamp(s)).toBe('2026/12/21 15:00');
+  });
+
+  it('排序：知道主聊天的钟点时，它排到同一天里钟点比它晚的旁聊后面；不知道时还在那一天的最前', () => {
+    // 左侧栏：甲（没划过）、乙（15:30）、丙（没划过）、丁（09:00）
+    let s = merge(emptyMuseChatsState(), { rows: [row(A, '甲'), row(B, '乙', '30分钟前'), row(C, '丙'), row(D, '丁', '7h')] });
+    s = merge(s, { conversation: { id: MUSE_MAIN_ID, text: '主聊天', how: 'label', mark: '今天' } }, NOW);
+    expect(list(s).rows.map((r) => r.chat.id)).toEqual([MUSE_MAIN_ID, A, B, C, D]);
+    // 主聊天最后一条消息上的时间是 10:00：甲在左侧栏里排在乙上面，比 15:30 还新；乙 15:30；然后主聊天 10:00；丙、丁
+    s = merge(s, { conversation: { id: MUSE_MAIN_ID, text: '主聊天', how: 'label', time: '2026-12-21T02:00:00Z' } }, NOW);
+    expect(list(s).rows.map((r) => [r.chat.id, r.time])).toEqual([
+      [A, undefined],
+      [B, '15:30'],
+      [MUSE_MAIN_ID, '10:00'],
+      [C, undefined],
+      [D, '09:00'],
+    ]);
+    // 主聊天是今天最新的：还在最前
+    s = merge(s, { live: MUSE_MAIN_ID }, NOW + MIN);
+    expect(list(s).rows.map((r) => [r.chat.id, r.time]).slice(0, 3)).toEqual([
+      [MUSE_MAIN_ID, '16:01'],
+      [A, undefined],
+      [B, '15:30'],
+    ]);
+  });
+});
+
 describe('Muse 聊天：亲眼看到新消息', () => {
   const tail = (text: string, count = 3) => ({ text, count });
   /** 打开一个聊天、等它稳定下来 */
@@ -678,9 +875,11 @@ describe('Muse 聊天：存储、设置、导出与清空', () => {
   it('存储里的东西当不可信输入洗一遍：坏的聊天丢掉，坏的字段去掉', () => {
     const s = sanitizeMuseChatsState({
       chats: {
-        [A]: { id: A, title: ' 甲 ', order: 2, firstSeenAt: NOW, sideDay: '2026-12-14', sideAt: NOW, markDay: '2026-02-30', seenAt: NOW, seenFrom: 'x', last: { text: '好', readAt: NOW, how: 'label', role: 'assistant', extra: 1 }, junk: 1 },
+        [A]: { id: A, title: ' 甲 ', order: 2, firstSeenAt: NOW, sideDay: '2026-12-14', sideAt: NOW, sideSpan: HOUR, markDay: '2026-02-30', seenAt: NOW, seenFrom: 'x', last: { text: '好', readAt: NOW, how: 'label', role: 'assistant', extra: 1 }, junk: 1 },
         bad: { id: '../x', title: 'x' },
-        [B]: { id: B, title: 42, order: -1, goneSince: 'x', sideDay: '12月14日', last: { text: '', readAt: NOW, how: 'label' } },
+        [B]: { id: B, title: 42, order: -1, goneSince: 'x', sideDay: '12月14日', sideAt: NOW, sideSpan: HOUR, last: { text: '', readAt: NOW, how: 'label' } },
+        [C]: { id: C, title: '丙', firstSeenAt: NOW, sideDay: '2026-12-14', sideSpan: HOUR },
+        [D]: { id: D, title: '丁', firstSeenAt: NOW, sideDay: '2026-12-14', sideAt: NOW, sideSpan: -5 },
       },
       sidebarAt: NOW,
       more: true,
@@ -688,8 +887,11 @@ describe('Muse 聊天：存储、设置、导出与清空', () => {
     });
     expect(s).toEqual({
       chats: {
-        [A]: { id: A, title: '甲', order: 2, firstSeenAt: NOW, sideDay: '2026-12-14', sideAt: NOW, seenAt: NOW, seenFrom: 'live', last: { text: '好', readAt: NOW, how: 'label', role: 'assistant' } },
+        [A]: { id: A, title: '甲', order: 2, firstSeenAt: NOW, sideDay: '2026-12-14', sideAt: NOW, sideSpan: HOUR, seenAt: NOW, seenFrom: 'live', last: { text: '好', readAt: NOW, how: 'label', role: 'assistant' } },
         [B]: { id: B, title: '', firstSeenAt: 0 },
+        // 没有时刻就没有"这一段有多长"；不像样的长度去掉
+        [C]: { id: C, title: '丙', firstSeenAt: NOW, sideDay: '2026-12-14' },
+        [D]: { id: D, title: '丁', firstSeenAt: NOW, sideDay: '2026-12-14', sideAt: NOW },
       },
       sidebarAt: NOW,
       more: true,

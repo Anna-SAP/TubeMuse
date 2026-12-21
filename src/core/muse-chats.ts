@@ -7,10 +7,11 @@ import { MUSE_CHATS } from '../config/defaults';
 import { MUSE_APP_BASE, MUSE_PAGES } from '../config/endpoints';
 import { cleanText } from './collection';
 import { wellFormed } from './text';
-import { dayKey } from './time';
+import { dayKey, formatClockIn, zonedTime } from './time';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 
 export const MUSE_CHATS_MSG = {
   /** 侧边栏 → 页面脚本：这一页现在读到了什么 */
@@ -90,8 +91,13 @@ export const museChatUrl = (id: string): string => (id === MUSE_MAIN_ID ? MUSE_A
 export interface MuseDate {
   /** 本机日期 YYYY-MM-DD */
   day: string;
-  /** 知道大致时刻时（"5 分钟前"、带时间戳的 <time>） */
+  /** 知道时刻时（"5 分钟前"、"今天 14:05"、带时间戳的 <time>）。只知道落在一段时间里时，这是那一段的末尾（最晚可能的时刻） */
   at?: number;
+  /**
+   * 只知道落在一段时间里时，这一段有多长：实际的时刻在 (at − span, at] 里。
+   * "1h" 是 1 小时前到 2 小时前之间（span = 1 小时），"1d" 是一整天；没有就是 at 本身（准到分钟）
+   */
+  span?: number;
 }
 
 const pad2 = (n: number): string => String(n).padStart(2, '0');
@@ -116,6 +122,27 @@ const ZH_WEEKDAYS = '日一二三四五六';
 const CLOCK = String.raw`(?:(?:上午|下午|凌晨|早上|中午|晚上|午前|午後)\s?)?\d{1,2}[:：]\d{2}(?:\s?[ap]\.?m\.?)?`;
 const CLOCK_ONLY = new RegExp(`^${CLOCK}$`, 'i');
 const WITH_CLOCK = new RegExp(`^(.+?)[\\s,，]*(?:at\\s)?${CLOCK}$`, 'i');
+const CLOCK_PARTS = /(?:(上午|下午|凌晨|早上|中午|晚上|午前|午後)\s?)?(\d{1,2})[:：](\d{2})(?:\s?([ap])\.?m\.?)?$/i;
+
+/** 一段以钟点结尾的文字里的钟点 → 24 小时制的时、分；不像样的（"25:70"）、说不准的（"晚上 12:05"是哪一天的零点）不认 */
+function clockOf(s: string): { h: number; min: number } | undefined {
+  const m = CLOCK_PARTS.exec(s);
+  if (!m) return undefined;
+  let h = Number(m[2]);
+  const min = Number(m[3]);
+  const word = m[1] ?? '';
+  const ap = (m[4] ?? '').toLowerCase();
+  if (ap) {
+    if (h < 1 || h > 12) return undefined;
+    h = (h % 12) + (ap === 'p' ? 12 : 0);
+  } else if (/^(下午|晚上|午後)$/.test(word)) {
+    if (h === 12 && word === '晚上') return undefined;
+    if (h < 12) h += 12;
+  } else if (word === '中午') {
+    if (h < 11) h += 12;
+  } else if (word && h === 12) h = 0;
+  return h <= 23 && min <= 59 ? { h, min } : undefined;
+}
 
 /** 没写年份的"12月14日"：取不晚于今天的最近那一次 */
 function recentMonthDay(m: number, d: number, today: string): string | undefined {
@@ -144,46 +171,64 @@ export function parseMuseDate(text: unknown, now: number, timeZone: string): Mus
   const s = text.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
   if (!s || s.length > 40) return undefined;
   const today = dayKey(now, timeZone);
-  const ago = (ms: number): MuseDate => ({ day: dayKey(now - ms, timeZone), at: now - ms });
   let m: RegExpExecArray | null;
 
-  if (/^(刚刚|刚才|剛剛|剛才|just now|now|たった今)$/.test(s)) return { day: today, at: now };
-  if ((m = /^(\d{1,3}) ?(秒|分钟|分鐘|分|小时|小時|个小时|個小時|時間)前$/.exec(s)) || (m = /^(\d{1,3}) ?(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)(?: ago)?$/.exec(s))) {
-    const n = Number(m[1]);
+  if (/^(刚刚|刚才|剛剛|剛才|just now|now|たった今)$/.test(s)) return { day: today, at: now, span: MINUTE };
+  // "5 分钟前""1h"：Muse 只给了个整数，实际的时刻在"N 个单位前"到"N+1 个单位前"之间
+  // （中文里不带"前"的"1 小时""5 分钟"也认：Muse 的英文写法就是不带 ago 的"1h"；光一个"分"字太含糊，要带"前"）
+  if (
+    (m = /^(\d{1,3}) ?(秒|分钟|分鐘|分|小时|小時|个小时|個小時|時間)前$/.exec(s)) ||
+    (m = /^(\d{1,3}) ?(秒|分钟|分鐘|小时|小時|个小时|個小時|時間)$/.exec(s)) ||
+    (m = /^(\d{1,3}) ?(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)(?: ago)?$/.exec(s))
+  ) {
     const unit = m[2] ?? '';
     const ms = /^(秒|s)/.test(unit) ? 1000 : /^(分|m)/.test(unit) ? MINUTE : HOUR;
-    return ago(n * ms);
+    const at = now - Number(m[1]) * ms;
+    return { day: dayKey(at, timeZone), at, span: ms };
   }
-  if ((m = /^(\d{1,3}) ?(?:天前|日前|d(?: ago)?|days?(?: ago)?)$/.exec(s))) return { day: shiftDay(today, -Number(m[1])) };
-  if ((m = /^(\d{1,2}) ?(?:周前|週前|星期前|个星期前|個星期前|w(?: ago)?|wks?(?: ago)?|weeks?(?: ago)?)$/.exec(s))) return { day: shiftDay(today, -7 * Number(m[1])) };
-  if (CLOCK_ONLY.test(s)) return { day: today };
+  // "3 天前""2w"：日子取最晚可能的那一天；时刻太粗，只在和以前记下的对照时用（见 noteSideDate），不显示
+  if ((m = /^(\d{1,3}) ?(?:天前|日前|d(?: ago)?|days?(?: ago)?)$/.exec(s))) return { day: shiftDay(today, -Number(m[1])), at: now - Number(m[1]) * DAY, span: DAY };
+  if ((m = /^(\d{1,2}) ?(?:周前|週前|星期前|个星期前|個星期前|w(?: ago)?|wks?(?: ago)?|weeks?(?: ago)?)$/.exec(s))) {
+    return { day: shiftDay(today, -7 * Number(m[1])), at: now - 7 * Number(m[1]) * DAY, span: 7 * DAY };
+  }
 
-  // "今天 14:05""昨天下午 2:05""12月14日 14:05"：后面跟着的时刻不影响是哪一天
-  const head = WITH_CLOCK.exec(s)?.[1]?.trim() ?? s;
-  if (/^(今天|今日|本日|today)$/.test(head)) return { day: today };
-  if (/^(昨天|昨日|yesterday)$/.test(head)) return { day: shiftDay(today, -1) };
-  if (/^(前天|一昨日)$/.test(head)) return { day: shiftDay(today, -2) };
+  // "14:05""今天 14:05""昨天下午 2:05""12月14日 14:05"：前面是哪一天，后面跟着的钟点是那一天的几点
+  const clock = CLOCK_ONLY.test(s) || WITH_CLOCK.test(s) ? clockOf(s) : undefined;
+  const head = CLOCK_ONLY.test(s) ? 'today' : (WITH_CLOCK.exec(s)?.[1]?.trim() ?? s);
+  const day = museDayOf(head, today);
+  if (!day) return undefined;
+  const at = clock ? zonedTime(day, clock.h, clock.min, timeZone) : undefined;
+  // 钟点比现在还晚：对不上（时区、别的写法），只认日子
+  return at !== undefined && at <= now + MUSE_CHATS.clockFutureMs ? { day, at } : { day };
+}
+
+/** "今天""昨天""周三""12月14日""2026/12/14""Dec 14" → 日期键；认不出来就是 undefined */
+function museDayOf(head: string, today: string): string | undefined {
+  let m: RegExpExecArray | null;
+  if (/^(今天|今日|本日|today)$/.test(head)) return today;
+  if (/^(昨天|昨日|yesterday)$/.test(head)) return shiftDay(today, -1);
+  if (/^(前天|一昨日)$/.test(head)) return shiftDay(today, -2);
 
   // 星期几：不晚于昨天的最近那一个（今天的会写成时刻或"今天"）
   let wd = -1;
   if ((m = /^(?:周|週|星期|礼拜|禮拜)([日天一二三四五六])$/.exec(head))) wd = ZH_WEEKDAYS.indexOf(m[1] === '天' ? '日' : (m[1] ?? ''));
   else if ((m = /^(sun|mon|tue|wed|thu|fri|sat)(?:day|sday|nesday|rsday|urday|s|r|rs)?\.?$/.exec(head))) wd = EN_WEEKDAYS.indexOf(m[1] ?? '');
-  if (wd >= 0) return { day: shiftDay(today, -(((weekdayOf(today) - wd + 6) % 7) + 1)) };
+  if (wd >= 0) return shiftDay(today, -(((weekdayOf(today) - wd + 6) % 7) + 1));
 
-  let day: string | undefined;
-  if ((m = /^(\d{4})年(\d{1,2})月(\d{1,2})日?$/.exec(head))) day = pastDay(Number(m[1]), Number(m[2]), Number(m[3]), today);
-  else if ((m = /^(\d{1,2})月(\d{1,2})日?$/.exec(head))) day = recentMonthDay(Number(m[1]), Number(m[2]), today);
-  else if ((m = /^(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})$/.exec(head))) day = pastDay(Number(m[1]), Number(m[2]), Number(m[3]), today);
-  else if ((m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(head))) day = pastDay(Number(m[3]), Number(m[1]), Number(m[2]), today);
-  else if ((m = /^(\d{1,2})[/-](\d{1,2})$/.exec(head))) day = recentMonthDay(Number(m[1]), Number(m[2]), today);
-  else if ((m = /^([a-z]{3})[a-z]*\.? (\d{1,2})(?:st|nd|rd|th)?(?:,? (\d{4}))?$/.exec(head)) && EN_MONTHS.includes(m[1] ?? '')) {
+  if ((m = /^(\d{4})年(\d{1,2})月(\d{1,2})日?$/.exec(head))) return pastDay(Number(m[1]), Number(m[2]), Number(m[3]), today);
+  if ((m = /^(\d{1,2})月(\d{1,2})日?$/.exec(head))) return recentMonthDay(Number(m[1]), Number(m[2]), today);
+  if ((m = /^(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})$/.exec(head))) return pastDay(Number(m[1]), Number(m[2]), Number(m[3]), today);
+  if ((m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(head))) return pastDay(Number(m[3]), Number(m[1]), Number(m[2]), today);
+  if ((m = /^(\d{1,2})[/-](\d{1,2})$/.exec(head))) return recentMonthDay(Number(m[1]), Number(m[2]), today);
+  if ((m = /^([a-z]{3})[a-z]*\.? (\d{1,2})(?:st|nd|rd|th)?(?:,? (\d{4}))?$/.exec(head)) && EN_MONTHS.includes(m[1] ?? '')) {
     const mon = EN_MONTHS.indexOf(m[1] ?? '') + 1;
-    day = m[3] ? pastDay(Number(m[3]), mon, Number(m[2]), today) : recentMonthDay(mon, Number(m[2]), today);
-  } else if ((m = /^(\d{1,2})(?:st|nd|rd|th)? ([a-z]{3})[a-z]*\.?(?:,? (\d{4}))?$/.exec(head)) && EN_MONTHS.includes(m[2] ?? '')) {
-    const mon = EN_MONTHS.indexOf(m[2] ?? '') + 1;
-    day = m[3] ? pastDay(Number(m[3]), mon, Number(m[1]), today) : recentMonthDay(mon, Number(m[1]), today);
+    return m[3] ? pastDay(Number(m[3]), mon, Number(m[2]), today) : recentMonthDay(mon, Number(m[2]), today);
   }
-  return day ? { day } : undefined;
+  if ((m = /^(\d{1,2})(?:st|nd|rd|th)? ([a-z]{3})[a-z]*\.?(?:,? (\d{4}))?$/.exec(head)) && EN_MONTHS.includes(m[2] ?? '')) {
+    const mon = EN_MONTHS.indexOf(m[2] ?? '') + 1;
+    return m[3] ? pastDay(Number(m[3]), mon, Number(m[1]), today) : recentMonthDay(mon, Number(m[1]), today);
+  }
+  return undefined;
 }
 
 /** <time datetime="…"> 里的时间戳：是个像样的时刻（不早于 2015 年、不在将来）才认 */
@@ -389,9 +434,10 @@ export interface MuseChat {
   firstSeenAt: number;
   /** 上一次读左侧栏时它不在里面了（删了、归档了，或列表没展开完）：从什么时候起 */
   goneSince?: number;
-  /** 左侧栏那一行上的日期（最近一次读到的） */
+  /** 左侧栏那一行上的日期（最近一次读到的）；那一行上写着时刻时还有 sideAt，只知道落在一段时间里时再加 sideSpan（含义同 MuseDate 的 at / span） */
   sideDay?: string;
   sideAt?: number;
+  sideSpan?: number;
   /** 打开这个聊天时，消息之间最后一个日期标记写的那一天（最后一条消息是哪天的；只往后挪） */
   markDay?: string;
   /** 知道确切时刻的更新：message 最后一条消息上带的时间；live 在页面上亲眼看到多出一条新消息的那一刻 */
@@ -435,7 +481,11 @@ function sanitizeChat(x: unknown): MuseChat | undefined {
   if (sideDay) {
     out.sideDay = sideDay;
     const sideAt = stamp(c.sideAt);
-    if (sideAt !== undefined) out.sideAt = sideAt;
+    if (sideAt !== undefined) {
+      out.sideAt = sideAt;
+      const sideSpan = stamp(c.sideSpan);
+      if (sideSpan !== undefined && sideSpan <= 366 * DAY) out.sideSpan = sideSpan;
+    }
   }
   const markDay = dayStr(c.markDay);
   if (markDay) out.markDay = markDay;
@@ -474,16 +524,75 @@ export type MuseUpdated = MuseDate & { from: 'sidebar' | 'message' | 'live' | 'm
 
 /**
  * 这个聊天的更新时间：确切看到的时刻、左侧栏那一行上的日期、聊天里最后一个日期标记，取日子最晚的那个
- * （同一天时按这个顺序取，前面的更准）；哪个都没有就不知道
+ * （同一天时按这个顺序取，前面的更准——除非左侧栏那一行上的时刻明明白白比确切看到的那一次还晚：那是之后又有了更新）；
+ * 哪个都没有就不知道
  */
 export function museUpdated(chat: MuseChat, timeZone: string): MuseUpdated | undefined {
   const known: MuseUpdated[] = [];
-  if (chat.seenAt !== undefined) known.push({ day: dayKey(chat.seenAt, timeZone), at: chat.seenAt, from: chat.seenFrom ?? 'live' });
-  if (chat.sideDay) known.push({ day: chat.sideDay, ...(chat.sideAt !== undefined ? { at: chat.sideAt } : {}), from: 'sidebar' });
+  const seen: MuseUpdated | undefined = chat.seenAt !== undefined ? { day: dayKey(chat.seenAt, timeZone), at: chat.seenAt, from: chat.seenFrom ?? 'live' } : undefined;
+  const side: MuseUpdated | undefined = chat.sideDay
+    ? { day: chat.sideDay, ...(chat.sideAt !== undefined ? { at: chat.sideAt, ...(chat.sideSpan ? { span: chat.sideSpan } : {}) } : {}), from: 'sidebar' }
+    : undefined;
+  if (seen && side?.at !== undefined && side.day === seen.day && side.at - (side.span ?? 0) >= (seen.at ?? 0)) known.push(side, seen);
+  else {
+    if (seen) known.push(seen);
+    if (side) known.push(side);
+  }
   if (chat.markDay) known.push({ day: chat.markDay, from: 'mark' });
   let best: MuseUpdated | undefined;
   for (const x of known) if (!best || x.day > best.day) best = x;
   return best;
+}
+
+/** 更新时间里的钟点 HH:MM（24 小时制）：知道时刻、并且不比"哪一个小时"更粗时才有 */
+export function museClockText(u: MuseDate | undefined, timeZone: string): string | undefined {
+  return u?.at !== undefined && (u.span ?? 0) <= MUSE_CHATS.clockMaxSpanMs ? formatClockIn(u.at, timeZone) : undefined;
+}
+
+/**
+ * 把左侧栏那一行上新读到的日期并进这个聊天记着的那一份。
+ * "1h"这类相对时间每次读都会算出不同的时刻（过 40 分钟再读还是"1h"）：新读到的这一段和记着的那一段有重叠，就是同一次更新，
+ * 取两段的交集（只会越收越窄，记下的时刻不跟着读的时间往后漂）；新的一段整个在记着的之后，才是又有了更新。
+ */
+function noteSideDate(chat: MuseChat, date: MuseDate, timeZone: string): void {
+  const set = (): void => {
+    chat.sideDay = date.day;
+    delete chat.sideAt;
+    delete chat.sideSpan;
+    if (date.at !== undefined) {
+      chat.sideAt = date.at;
+      if (date.span) chat.sideSpan = date.span;
+    }
+  };
+  if (!chat.sideDay) return set();
+  if (date.at === undefined) {
+    // 这一次只有日子（"12月14日"）：还是那一天，就留着以前记下的时刻
+    if (chat.sideDay !== date.day) set();
+    return;
+  }
+  const lo2 = date.at - (date.span ?? 0);
+  if (chat.sideAt === undefined) {
+    // 以前只知道日子：这一次是"1d"这类一整天的，而记着的日子就在它可能的范围里，就不动（记着的更准）
+    if ((date.span ?? 0) >= DAY && chat.sideDay <= date.day && chat.sideDay >= dayKey(lo2, timeZone)) return;
+    return set();
+  }
+  const hi = chat.sideAt;
+  const lo = hi - (chat.sideSpan ?? 0);
+  // 整个在记着的之后：又有了更新（晚不到一分钟的不算：显示只到分钟，不为这个反复写存储）
+  if (lo2 >= hi) {
+    if (date.at - hi >= MINUTE) set();
+    return;
+  }
+  // 整个在记着的之前：对不上（Muse 换了写法、电脑的钟改过），信刚读到的
+  if (date.at < lo || (date.at === lo && hi > lo)) return set();
+  const nhi = Math.min(hi, date.at);
+  const nlo = Math.max(lo, lo2);
+  // 收窄不到一分钟的不记（显示只到分钟），免得为这个反复写存储
+  if (hi - nhi < MINUTE && nlo - lo < MINUTE) return;
+  if (nhi !== hi) chat.sideDay = date.day;
+  chat.sideAt = nhi;
+  if (nhi - nlo > 0) chat.sideSpan = nhi - nlo;
+  else delete chat.sideSpan;
 }
 
 const newChat = (id: string, now: number): MuseChat => ({ id, title: id === MUSE_MAIN_ID ? MUSE_MAIN_TITLE : '', firstSeenAt: now });
@@ -526,14 +635,7 @@ export function mergeMuseSnapshot(state: MuseChatsState, snap: MuseSnapshot, now
       if (title) chat.title = title;
       chat.order = order++;
       delete chat.goneSince;
-      if (date) {
-        // "5 分钟前"每次读都会算出略有不同的时刻：同一天里只在更晚时才更新，免得为这个反复写存储
-        if (chat.sideDay !== date.day) {
-          chat.sideDay = date.day;
-          delete chat.sideAt;
-        }
-        if (date.at !== undefined && (chat.sideAt === undefined || date.at > chat.sideAt + MINUTE)) chat.sideAt = date.at;
-      }
+      if (date) noteSideDate(chat, date, timeZone);
     }
     // 刚对上会话 ID 的：之前只按标题记着的那一条（这一次没有别的同名行认领它）并进来，免得同一个旁聊出现两次
     for (const [id, title] of linkedTitles) {
@@ -541,10 +643,14 @@ export function mergeMuseSnapshot(state: MuseChatsState, snap: MuseSnapshot, now
       if (!old) continue;
       const chat = edit(id);
       if (old.firstSeenAt && (!chat.firstSeenAt || old.firstSeenAt < chat.firstSeenAt)) chat.firstSeenAt = old.firstSeenAt;
-      if (old.sideDay && (!chat.sideDay || old.sideDay > chat.sideDay)) {
+      if (old.sideDay && (!chat.sideDay || old.sideDay > chat.sideDay || (old.sideDay === chat.sideDay && old.sideAt !== undefined && chat.sideAt === undefined))) {
         chat.sideDay = old.sideDay;
-        if (old.sideAt !== undefined) chat.sideAt = old.sideAt;
-        else delete chat.sideAt;
+        delete chat.sideAt;
+        delete chat.sideSpan;
+        if (old.sideAt !== undefined) {
+          chat.sideAt = old.sideAt;
+          if (old.sideSpan) chat.sideSpan = old.sideSpan;
+        }
       }
       delete chats[old.id];
     }
@@ -636,6 +742,10 @@ export interface MuseChatRow {
   title: string;
   /** 更新日期 YYYY/MM/DD；不知道时没有 */
   date?: string;
+  /** 更新的钟点 HH:MM（24 小时制，本机时区）；只知道是哪一天时没有 */
+  time?: string;
+  /** 这个钟点是按 Muse 左侧栏上的相对时间（"1h"）推算的，实际可能更早：最早到什么时候 */
+  timeFrom?: number;
   updated?: MuseUpdated;
   /** 更新日期就是今天 */
   today: boolean;
@@ -667,8 +777,8 @@ type Sortable = MuseChatRow & { sortDay: string };
 function compareRows(a: Sortable, b: Sortable): number {
   // 日期新的在前；连借都借不到的排在最后
   if (a.sortDay !== b.sortDay) return a.sortDay < b.sortDay ? 1 : -1;
-  // 同一天：主聊天不在左侧栏的顺序里，排在最前；然后按左侧栏里的顺序（Muse 自己把最近聊过的排在上面，比这边记下的时刻可靠）；
-  // 不在左侧栏顺序里的按时刻；再不行，知道日期的在前
+  // 同一天：主聊天不在左侧栏的顺序里，先排在最前（知道它的钟点时再按钟点挪到该在的位置，见 museChatList）；
+  // 然后按左侧栏里的顺序（Muse 自己把最近聊过的排在上面，比这边记下的时刻可靠）；不在左侧栏顺序里的按时刻；再不行，知道日期的在前
   if (a.main !== b.main) return a.main ? -1 : 1;
   const oa = a.chat.order ?? Number.MAX_SAFE_INTEGER;
   const ob = b.chat.order ?? Number.MAX_SAFE_INTEGER;
@@ -691,6 +801,8 @@ export function museChatList(state: MuseChatsState, timeZone: string, todayKey: 
   for (const chat of Object.values(state.chats)) {
     const updated = museUpdated(chat, timeZone);
     const main = chat.id === MUSE_MAIN_ID;
+    const time = museClockText(updated, timeZone);
+    const approx = time !== undefined && (updated?.span ?? 0) > MUSE_CHATS.clockApproxSpanMs;
     all.push({
       chat,
       main,
@@ -699,6 +811,8 @@ export function museChatList(state: MuseChatsState, timeZone: string, todayKey: 
       unlinked: isMuseUnlinkedId(chat.id),
       stale: !!chat.last && !!updated && dayKey(chat.last.readAt, timeZone) < updated.day,
       ...(updated ? { updated, date: museDateText(updated.day) } : {}),
+      ...(time !== undefined ? { time } : {}),
+      ...(approx ? { timeFrom: (updated?.at ?? 0) - (updated?.span ?? 0) } : {}),
       sortDay: updated?.day ?? '',
     });
   }
@@ -715,6 +829,19 @@ export function museChatList(state: MuseChatsState, timeZone: string, todayKey: 
   }
   const strip = ({ sortDay: _sortDay, ...row }: Sortable): MuseChatRow => row;
   const rows = all.filter((r) => r.main || r.chat.goneSince === undefined).sort(compareRows);
+  // 主聊天不在左侧栏的顺序里，上面先排在它那一天的最前。知道它的钟点时，挪到同一天里"钟点比它晚的最后一个旁聊"后面：
+  // 那个旁聊和左侧栏里排在它上面的，都比主聊天更新
+  const mainAt = rows.findIndex((r) => r.main);
+  const mainRow = rows[mainAt];
+  if (mainRow?.time !== undefined) {
+    let after = mainAt;
+    for (let i = mainAt + 1; i < rows.length && rows[i]?.sortDay === mainRow.sortDay; i++) {
+      const r = rows[i];
+      if (r?.time !== undefined && r.updated?.day === mainRow.updated?.day && (r.updated?.at ?? 0) > (mainRow.updated?.at ?? 0)) after = i;
+    }
+    // 先把主聊天拿出来，后面的都往前挪了一位：原来排第 after 个的现在是第 after − 1 个，主聊天插在它后面
+    if (after > mainAt) rows.splice(after, 0, ...rows.splice(mainAt, 1));
+  }
   const gone = all.filter((r) => !r.main && r.chat.goneSince !== undefined).sort(compareRows);
   const sideRows = rows.filter((r) => !r.main);
   return { rows: rows.map(strip), gone: gone.map(strip), sideCount: state.sideCount ?? sideRows.length, unlinked: sideRows.filter((r) => r.unlinked).length };

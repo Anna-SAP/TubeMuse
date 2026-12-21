@@ -1,5 +1,6 @@
 // 「Muse」页（2026-12-21 新增，见 DECISIONS §115）：一眼看清 Muse（muse.ai）里的主聊天和全部旁聊。
-// 顶端是旁聊总数；下面全部聊天（含主聊天）按更新时间从新到旧，每条带更新日期（YYYY/MM/DD）和一行最后一条消息——
+// 顶端是旁聊总数；下面全部聊天（含主聊天）按更新时间从新到旧，每条带更新日期和时刻（YYYY/MM/DD HH:MM，2026-12-21 起，见 DECISIONS §117；
+// 只知道是哪一天时只写日期，不编时刻）和一行最后一条消息——
 // 一行放不下时鼠标停上去看全文；今天更新过的整条显示为宝蓝色（"今天"就是顶部日期栏的那个本机日期）。
 // 数据是页面脚本在你开着 muse.ai 时从页面上读到、记在本机的（左侧栏的列表和日期、打开过的聊天的最后一条）；这里不向 Muse 发任何请求。
 // 「逐个读一遍」是你点了才做的：让这个标签页依次打开还没读到最后一条的聊天，读完回到原来那一页。
@@ -19,7 +20,7 @@ import {
   type MuseChatRow,
   type MuseTabState,
 } from '../../core/muse-chats';
-import { dayKey, formatDateTime, formatRelative } from '../../core/time';
+import { dayKey, formatClockIn, formatDateTime, formatRelative } from '../../core/time';
 import { forgetMuse } from '../../services/muse-chats-service';
 import { stores } from '../../services/repo';
 import { appCtx, useStore } from '../shared/app';
@@ -37,9 +38,14 @@ function sourceText(r: MuseChatRow, timeZone: string): string {
       ? '还不知道：Muse 的左侧栏不显示主聊天的日期。在 muse.ai 上打开主聊天：页面上有日期标记时会读到，之后有新消息时 TubeMuse 也会记下'
       : '还不知道：Muse 只在鼠标停在左侧栏那一行上时显示日期。在 muse.ai 的左侧栏里划过这个旁聊一次，这里就会记下';
   }
-  if (u.from === 'sidebar') return `${r.today ? '今天更新：' : ''}Muse 左侧栏这一行上显示的日期`;
+  if (u.from === 'sidebar') {
+    const head = `${r.today ? '今天更新：' : ''}Muse 左侧栏这一行上显示的日期`;
+    if (r.time === undefined) return `${head}（那一行上只有日期，没有几点，所以这里不写时刻）`;
+    if (r.timeFrom === undefined) return `${head}和时刻`;
+    return `${head}；时刻是按那一行上的"1h"这类相对时间推算的：读到的时候它写着多少小时前，就按整小时往回推，实际大约在 ${formatClockIn(r.timeFrom, timeZone)}–${r.time} 之间`;
+  }
   if (u.from === 'message') return `最后一条消息上的时间：${formatDateTime(u.at ?? 0, timeZone)}`;
-  if (u.from === 'mark') return '打开这个聊天时，消息之间最后一个日期标记写的日子';
+  if (u.from === 'mark') return '打开这个聊天时，消息之间最后一个日期标记写的日子（只有日期，没有几点，所以这里不写时刻）';
   return `TubeMuse 在 ${formatDateTime(u.at ?? 0, timeZone)} 看到这个聊天里多了新消息`;
 }
 
@@ -104,6 +110,14 @@ function Row({ r, timeZone, current, onOpen, onForget }: { r: MuseChatRow; timeZ
       <div class="muse-row-head">
         <time class="muse-date" data-testid="muse-date" {...(r.updated?.at !== undefined ? { dateTime: new Date(r.updated.at).toISOString() } : {})} title={sourceText(r, timeZone)}>
           {r.date ?? '日期未知'}
+          {r.time !== undefined && (
+            <>
+              {' '}
+              <span class={r.timeFrom !== undefined ? 'muse-time muse-time-approx' : 'muse-time'} data-testid="muse-time" data-approx={r.timeFrom !== undefined ? 'true' : undefined}>
+                {r.time}
+              </span>
+            </>
+          )}
         </time>
         {r.unlinked ? (
           <span class="muse-title muse-title-plain" data-testid="muse-title" title="还不知道这个旁聊的网址（Muse 的左侧栏里只有标题）：在 muse.ai 里点开它一次就对上了，之后可以从这里打开">
@@ -329,7 +343,7 @@ export function MuseView() {
       <details class="muse-help" data-testid="muse-help">
         <summary>读不到，或读得不对？</summary>
         <p class="muted small">
-          更新日期来自 Muse 左侧栏那一行上的日期（Muse 只在鼠标停上去时显示它：页面里读得到就直接读，读不到时在左侧栏里划过那一行就会记下），以及 TubeMuse 在页面上亲眼看到新消息的那一刻；不知道日期的旁聊按 Muse
+          更新日期来自 Muse 左侧栏那一行上的日期（Muse 只在鼠标停上去时显示它：页面里读得到就直接读，读不到时在左侧栏里划过那一行就会记下），以及 TubeMuse 在页面上亲眼看到新消息的那一刻。日期后面的时刻（HH:MM）只在读得到时才有：那一行上写着“1h”“5 分钟前”这类相对时间（按读到的那一刻往回推；按小时推出来的下面有一道虚线，鼠标停上去写着可能的范围），或消息上带着时间；Muse 只写“12月14日”这样的日期时没有几点，这里就只写日期，不编一个时刻。不知道日期的旁聊按 Muse
           左侧栏里的顺序排。最后一条消息只有打开过那个聊天才读得到。Muse 的左侧栏里旁聊那几行不带网址，TubeMuse 是在你打开某个旁聊时，把左侧栏里选中的那一行和网址对上的：没对上的只有标题，没法从这里打开，「逐个读一遍」也读不到它。Muse
           登录后的页面结构没法在开发时实测，如果列表一直是空的、标题或日期不对，点下面的按钮生成一份页面结构摘要发给开发者：里面只有标签和属性的名字，聊天的标题和内容一律只写字数。
         </p>

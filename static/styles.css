@@ -2377,6 +2377,12 @@ a.bili-up:hover {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+/* 按 Muse 左侧栏上的"1h"这类相对时间推算出来的时刻：下面一道虚线，鼠标停上去写着可能的范围 */
+.muse-time-approx {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+  cursor: help;
+}
 .muse-title {
   min-width: 0;
   font-weight: 650;

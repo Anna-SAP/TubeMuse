@@ -31,6 +31,30 @@ export function formatDateTime(at: number, timeZone: string): string {
   return `${y}/${pad(m)}/${pad(d)} ${pad(h)}:${pad(min)}`;
 }
 
+/** 某时刻在指定时区的钟点 HH:mm（24 小时制）。 */
+export function formatClockIn(at: number, timeZone: string): string {
+  const { h, min } = partsIn(timeZone, at);
+  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+}
+
+/**
+ * 指定时区里某一天（YYYY-MM-DD）的某个钟点对应的 UTC 毫秒（自动处理夏令时）。
+ * 那一天没有这个钟点（夏令时跳过去的那一小时）或日期不像样时返回 undefined。
+ */
+export function zonedTime(day: string, h: number, min: number, timeZone: string): number | undefined {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!m || !(h >= 0 && h <= 23 && min >= 0 && min <= 59)) return undefined;
+  const want = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), h, min);
+  let guess = want;
+  for (let i = 0; i < 3; i++) {
+    const p = partsIn(timeZone, guess);
+    const shown = Date.UTC(p.y, p.m - 1, p.d, p.h, p.min);
+    if (shown === want) return guess;
+    guess += want - shown;
+  }
+  return undefined;
+}
+
 /** 下一个指定时区零点对应的 UTC 毫秒（自动处理夏令时）。 */
 export function nextMidnight(at: number, timeZone: string): number {
   const { y, m, d } = partsIn(timeZone, at);

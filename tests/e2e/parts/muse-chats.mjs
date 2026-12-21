@@ -27,6 +27,14 @@ export async function museChats(t) {
     const d = new Date(Date.now() - days * 86_400_000);
     return `${d.getFullYear()}/${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}`;
   };
+  /** 「Muse」页日期后面的时刻（HH:MM）是不是 at 这个时刻前后几分钟之内的（测试和页面各看各的钟，差不到哪去） */
+  const clockNear = (/** @type {string} */ time, /** @type {number} */ at, slackMin = 3) => {
+    for (let k = -slackMin; k <= slackMin; k++) {
+      const d = new Date(at + k * 60_000);
+      if (time === `${pad2(d.getHours())}:${pad2(d.getMinutes())}`) return true;
+    }
+    return false;
+  };
   const stored = () => panel.evaluate(async () => (await /** @type {any} */ (globalThis).chrome.storage.local.get('museChats')).museChats ?? { chats: {} });
   /** 列表里的每一行（不含"左侧栏里现在没有的"那一段） */
   const rows = () =>
@@ -39,6 +47,7 @@ export async function museChats(t) {
       return [...document.querySelectorAll('[data-testid="muse-list"] > [data-testid="muse-chat"]')].map((li) => {
         const q = (/** @type {string} */ id) => /** @type {HTMLElement | null} */ (li.querySelector(`[data-testid="${id}"]`));
         const date = q('muse-date');
+        const time = q('muse-time');
         const title = q('muse-title');
         const last = q('muse-last');
         const line = q('muse-last-line');
@@ -48,7 +57,11 @@ export async function museChats(t) {
           main: li.getAttribute('data-main') === 'true',
           today: li.getAttribute('data-today') === 'true',
           unlinked: li.getAttribute('data-unlinked') === 'true',
-          date: date?.textContent ?? '',
+          // 日期那一格写的是"YYYY/MM/DD"或"YYYY/MM/DD HH:MM"（知道时刻时）：date 是前一半，time 是后一半，stamp 是整格
+          date: (date?.textContent ?? '').split(' ')[0] ?? '',
+          time: time?.textContent ?? '',
+          approx: time?.getAttribute('data-approx') === 'true',
+          stamp: date?.textContent ?? '',
           hint: date?.title ?? '',
           title: title?.textContent ?? '',
           href: title?.getAttribute('href') ?? '',
@@ -64,7 +77,7 @@ export async function museChats(t) {
   const row = async (/** @type {string} */ id) => (await rows()).find((r) => r.id === id);
   const rowLoc = (/** @type {string} */ id) => panel.locator(`[data-testid="muse-list"] > [data-testid="muse-chat"][data-id="${id}"]`);
   const waitDate = (/** @type {string} */ id, /** @type {string} */ date) =>
-    panel.waitForFunction(([i, d]) => document.querySelector(`[data-testid="muse-chat"][data-id="${i}"] [data-testid="muse-date"]`)?.textContent === d, [id, date], { timeout: 10_000 });
+    panel.waitForFunction(([i, d]) => (document.querySelector(`[data-testid="muse-chat"][data-id="${i}"] [data-testid="muse-date"]`)?.textContent ?? '').split(' ')[0] === d, [id, date], { timeout: 10_000 });
   const waitCount = (/** @type {number} */ n) => panel.locator(`[data-testid="muse-count"][data-count="${n}"]`).waitFor({ timeout: 10_000 });
   const waitLine = (/** @type {string} */ id, /** @type {string} */ text) => rowLoc(id).getByTestId('muse-last-line').filter({ hasText: text }).waitFor({ timeout: 15_000 });
   const status = async () => (await panel.getByTestId('muse-tab-status').textContent()) ?? '';
@@ -99,7 +112,13 @@ export async function museChats(t) {
   const main1 = first.find((r) => r.main);
   check(first.length === MUSE_VISIBLE + 1 && main1?.title === '主聊天', `列表里是主聊天加 ${MUSE_VISIBLE} 个旁聊`);
   check(main1?.date === ymd(0) && main1.today && main1.line === `Muse：${MUSE_MAIN_LAST.join(' ')}`, `主聊天：左侧栏没有它的日期，从聊天里最后一个日期分隔行（"今天"）读到 ${main1?.date}；最后一条前面写着是谁说的`);
-  check((await row(T.timed.id))?.date === ymd(T.timed.days), `那一行里一直带着时间的旁聊：不用悬停就有日期（${ymd(T.timed.days)}）`);
+  const timed1 = await row(T.timed.id);
+  check(timed1?.date === ymd(T.timed.days), `那一行里一直带着时间的旁聊：不用悬停就有日期（${ymd(T.timed.days)}）`);
+  check(
+    !!timed1 && /^\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}$/.test(timed1.stamp) && clockNear(timed1.time, Date.now() - T.timed.days * 86_400_000) && !timed1.approx && timed1.hint.includes('日期和时刻'),
+    `那一行上带着确切的时间：日期后面紧跟着 24 小时制的 HH:MM（${timed1?.stamp}；${timed1?.hint}）`,
+  );
+  check(main1?.time === '' && main1.stamp === ymd(0) && main1.hint.includes('只有日期'), `主聊天只从日期分隔行（"今天"）知道是哪一天：只写日期，不编一个时刻（${main1?.stamp}；${main1?.hint}）`);
   const unknown = first.filter((r) => !r.main && r.id !== T.timed.id);
   check(unknown.length === 5 && unknown.every((r) => r.date === '日期未知' && r.hint.includes('划过')), '其余旁聊的日期 Muse 只在悬停时显示：还没划过的写"日期未知"，并说明怎么让它出现');
   check(first.every((r) => r.title === (r.main ? '主聊天' : ALL.find((x) => x.id === r.id)?.title)), '标题都读对了（长标题读到的是完整的）');
@@ -116,6 +135,13 @@ export async function museChats(t) {
   await hover(T.two);
   await page.mouse.move(210, 880);
   check(true, `划过的 4 个旁聊都有了日期：${ymd(0)}、${ymd(7)}、${ymd(1)}、${ymd(2)}`);
+  const hovered = Object.fromEntries((await rows()).map((r) => [r.id, r]));
+  const todayRow = hovered[T.today.id];
+  check(!!todayRow && clockNear(todayRow.time, Date.now()) && !todayRow.approx && todayRow.stamp === `${ymd(0)} ${todayRow.time}`, `那一行上写着"今天 HH:MM"的：日期后面跟着那个钟点（${todayRow?.stamp}）`);
+  check(
+    [T.week, T.yest, T.two].every((x) => hovered[x.id]?.time === '' && hovered[x.id]?.stamp === ymd(x.days) && hovered[x.id]?.hint.includes('只有日期')),
+    `那一行上只写着"昨天""12月14日"这类日期的：只有日期，没有时刻，停在日期上写着为什么（${hovered[T.week.id]?.hint}）`,
+  );
 
   console.log('\n[Muse：在 Muse 里展开"显示更多"（用户自己点）→ 总数完整]');
   await page.evaluate(() => /** @type {any} */ (window).__more());
@@ -174,6 +200,7 @@ export async function museChats(t) {
   check(byId[T.yest.id]?.line.startsWith('Muse：第三章讲的是锚定效应') === true && byId[T.yest.id]?.date === ymd(1), '消息正文的表格里碰巧写着"今天"：不当成日期，这个旁聊还是昨天的');
   check(byId[T.timed.id]?.line === 'Muse：写完了前两节。', `消息带 data-message-* 属性的写法：读对了（${byId[T.timed.id]?.line}）`);
   check(byId[T.week.id]?.date === ymd(7) && byId[T.week.id]?.hint.includes('最后一条消息上的时间') === true, `最后一条消息上带着时间：更新时间用它（${byId[T.week.id]?.hint}）`);
+  check(clockNear(byId[T.week.id]?.time ?? '', Date.now() - 7 * 86_400_000, 8) && !byId[T.week.id]?.approx, `消息上的时间是确切的：日期后面跟着它的 HH:MM（${byId[T.week.id]?.stamp}）`);
   check(byId[T.quiet.id]?.line === '这个旁聊的最后一句。' && byId[T.quiet.id]?.date === '日期未知', '什么标记都没有的写法：退到按页面布局找，读到了最后一块；日期仍然未知，不编');
   const s1 = await stored();
   const hows = Object.fromEntries(Object.values(s1.chats).map((/** @type {any} */ c) => [c.id, c.last?.how]));
@@ -212,6 +239,7 @@ export async function museChats(t) {
   const live = await rows();
   const oldRow = live.find((r) => r.id === T.old.id);
   check(oldRow?.date === ymd(0) && oldRow.allBlue && oldRow.hint.includes('看到这个聊天里多了新消息'), `你在这个旁聊里说了一句：更新时间变成今天、整条变蓝（${oldRow?.hint}）`);
+  check(!!oldRow && clockNear(oldRow.time, Date.now()) && !oldRow.approx, `亲眼看到新消息的那一刻就是更新时刻：${oldRow?.stamp}`);
   check(live[0]?.main === true && live[1]?.id === T.old.id && live[2]?.id === T.today.id, '它排到了今天更新的旁聊的最前面（主聊天之后）');
   check(oldRow?.line === 'Muse：Great, let us start with a short self introduction.', '最后一条跟着换成刚出完字的回复（等它出完才记，不记半句）');
 
@@ -290,12 +318,37 @@ export async function museChats(t) {
   const yest2 = await row(T.yest.id);
   check(yest2?.title === T.yest.title && !yest2.unlinked && yest2.current && yest2.href.endsWith(museThreadPath(T.yest.id)), `打开的那个旁聊对上了：标题「${yest2?.title}」，可以从这里打开，标着"当前页"`);
   check(yest2?.date === ymd(T.yest.days), `选中的那一行上常驻显示的日期也读到了：${yest2?.date}`);
+
+  console.log('\n[Muse：左侧栏那一行上写的是"2h"这样的相对时间（真实页面上就是这样）→ 日期后面跟着推算出的 HH:MM，标明是推算的]');
+  await page.locator('.list .item', { hasText: T.today.title }).hover();
+  const twoHoursAgo = Date.now() - 2 * 3_600_000;
+  const ago = new Date(twoHoursAgo);
+  const agoDay = `${ago.getFullYear()}/${pad2(ago.getMonth() + 1)}/${pad2(ago.getDate())}`;
+  await panel.waitForFunction((title) => [...document.querySelectorAll('[data-testid="muse-chat"]')].some((li) => li.querySelector('[data-testid="muse-title"]')?.textContent === title && li.querySelector('[data-testid="muse-time"]')), T.today.title, { timeout: 10_000 });
+  const rel = (await sideRows()).find((r) => r.title === T.today.title);
+  check(!!rel && rel.date === agoDay && clockNear(rel.time, twoHoursAgo) && rel.stamp === `${agoDay} ${rel.time}`, `"2h"= 2 小时以前：${rel?.stamp}（24 小时制）`);
+  check(rel?.approx === true && /实际大约在 \d{2}:\d{2}–\d{2}:\d{2} 之间/.test(rel.hint), `按小时推出来的时刻标成推算的（下面一道虚线），停上去写着可能的范围：${rel?.hint}`);
+  const relDeco = await panel.evaluate((title) => {
+    const li = [...document.querySelectorAll('[data-testid="muse-chat"]')].find((x) => x.querySelector('[data-testid="muse-title"]')?.textContent === title);
+    const el = li?.querySelector('[data-testid="muse-time"]');
+    return el ? getComputedStyle(el).textDecorationLine + ' ' + getComputedStyle(el).textDecorationStyle : '';
+  }, T.today.title);
+  check(relDeco === 'underline dotted', `推算的时刻下面是一道虚线（${relDeco}）`);
+  const relAt = (await stored()).chats;
+  const relChat = /** @type {any} */ (Object.values(relAt).find((/** @type {any} */ c) => c.title === T.today.title));
+  await page.waitForTimeout(4500);
+  await page.mouse.move(600, 880);
+  await page.locator('.list .item', { hasText: T.today.title }).hover();
+  await page.waitForTimeout(3000);
+  const relChat2 = /** @type {any} */ (Object.values((await stored()).chats).find((/** @type {any} */ c) => c.title === T.today.title));
+  check(typeof relChat?.sideAt === 'number' && relChat2?.sideAt === relChat.sideAt, '过一会儿再划过它（还是"2h"）：记下的时刻没有跟着往后漂');
+  await page.mouse.move(600, 880);
   const p2 = await sideRows();
   check(p2.length === ALL.length && p2.filter((r) => r.unlinked).length === ALL.length - 1 && new Set(p2.map((r) => r.title)).size === p2.length, '总数没变、没有哪个旁聊出现两次；其余的仍只有标题');
 
   console.log('\n[Muse：鼠标划过另一行（它也显示出日期）→ 记下它的日期，但不会把它错当成当前打开的那个]');
   await page.locator('.list .item', { hasText: T.ten.title }).hover();
-  await panel.waitForFunction(([title, d]) => [...document.querySelectorAll('[data-testid="muse-chat"]')].some((li) => li.querySelector('[data-testid="muse-title"]')?.textContent === title && li.querySelector('[data-testid="muse-date"]')?.textContent === d), [T.ten.title, ymd(T.ten.days)], { timeout: 10_000 });
+  await panel.waitForFunction(([title, d]) => [...document.querySelectorAll('[data-testid="muse-chat"]')].some((li) => li.querySelector('[data-testid="muse-title"]')?.textContent === title && (li.querySelector('[data-testid="muse-date"]')?.textContent ?? '').split(' ')[0] === d), [T.ten.title, ymd(T.ten.days)], { timeout: 10_000 });
   await page.waitForTimeout(2500);
   const p3 = await sideRows();
   check(p3.find((r) => r.title === T.ten.title)?.unlinked === true && (await row(T.yest.id))?.title === T.yest.title && p3.filter((r) => !r.unlinked).length === 1, '划过的那一行只记了日期；当前聊天还是原来那个，没有对错');
