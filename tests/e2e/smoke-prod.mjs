@@ -2,7 +2,7 @@
 // 正式构建（dist/）冒烟测试：manifest / CSP 能被 Chromium 接受，侧边栏与设置页能渲染，
 // 打开页面时不发出任何网络请求（所有外部请求都被拦截并记为失败）。
 import { chromium } from 'playwright';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,6 +39,12 @@ try {
   check(/^[a-p]{32}$/.test(extId), `正式版加载成功，扩展 ID：${extId}`);
   const manifest = await sw.evaluate(() => /** @type {any} */ (globalThis).chrome.runtime.getManifest());
   check(!!manifest.content_security_policy, 'CSP 已生效');
+  // 版本号显示在侧边栏标题栏里（DECISIONS §114）：Chrome 的标题栏取 manifest 的 short_name——必须是"名字 + 这一版的版本号"，名字本身不带版本号
+  const builtVersion = JSON.parse(readFileSync(join(extDir, 'manifest.json'), 'utf8')).version;
+  check(
+    manifest.name === 'TubeMuse' && /^\d+(\.\d+){0,3}$/.test(manifest.version) && manifest.version === builtVersion && manifest.short_name === `TubeMuse ${manifest.version}`,
+    `侧边栏标题栏的文字（short_name）是"名字 + 版本号"，和扩展管理页显示的版本一致：${manifest.short_name}（name：${manifest.name}，version：${manifest.version}）`,
+  );
   const scripts = (manifest.content_scripts ?? []).map((/** @type {any} */ c) => ({ js: c.js.join(','), matches: c.matches.join(','), world: c.world ?? 'ISOLATED' }));
   check(
     JSON.stringify(scripts) ===

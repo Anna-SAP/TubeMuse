@@ -52,6 +52,19 @@ export async function today(t) {
   check(place.hint.includes('今天是节气日：大雪') && place.hint.includes('下一个节气：冬至（12月22日）'), `鼠标停上去有节气的补充说明：${place.hint}`);
   await page.screenshot({ path: join(shots, 'today-chrome.png'), clip: { x: 0, y: 0, width: 420, height: 150 } });
 
+  // 版本号（DECISIONS §114）：Chrome 的侧边栏标题栏是浏览器自己的界面，标题取 manifest 的 short_name——这里核对装上的扩展里它是"名字 + 版本号"；
+  // 页面里不再另写一份（标题栏里已经有了，品牌名那一行照旧）
+  const ver = await page.evaluate(() => {
+    const m = /** @type {any} */ (globalThis).chrome.runtime.getManifest();
+    const brand = /** @type {HTMLElement} */ (document.querySelector('header.top .brand'));
+    return { name: m.name, short: m.short_name, version: m.version, brand: brand.textContent?.trim(), header: /** @type {HTMLElement} */ (document.querySelector('header.top')).textContent ?? '' };
+  });
+  check(
+    /^\d+(\.\d+){0,3}$/.test(ver.version) && ver.short === `${ver.name} ${ver.version}`,
+    `侧边栏标题栏的文字（manifest 的 short_name）是"名字 + 版本号"：${ver.short}（version：${ver.version}）`,
+  );
+  check(ver.brand === 'TubeMuse' && !ver.header.includes(ver.version), `页面里的头部照旧，不重复写版本号（品牌名：${ver.brand}）`);
+
   // 开着过零点：不用重新打开，自己换成第二天；不是节气日时写离下一个节气还有几天
   await page.waitForFunction(() => document.querySelector('[data-testid=today]')?.textContent?.startsWith('2026年12月8日'), undefined, { timeout: 15_000, polling: 250 }).catch(() => undefined);
   const next = await line(page);

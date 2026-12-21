@@ -1,8 +1,9 @@
 // 当日日期（用户 2026-12-07 要求，见 DECISIONS §102）：公历 + 农历月日、干支年、生肖年、节气，放在侧边栏最顶部。
-// - Firefox：写进浏览器自己的侧边栏标题栏（"TubeMuse"右边）——那一栏是浏览器的界面，扩展唯一能动的是标题文字（sidebarAction.setTitle）。
+// 版本号（用户 2026-12-21 要求，见 DECISIONS §114）也在标题栏里，紧跟在"TubeMuse"后面、日期前面。
+// - Firefox：写进浏览器自己的侧边栏标题栏（"TubeMuse 版本号"右边）——那一栏是浏览器的界面，扩展唯一能动的是标题文字（sidebarAction.setTitle）。
 //   只改这一个窗口的；侧边栏关上之后由后台在零点和例行检查时改回去（services/today-title.ts），免得第二天还留着旧日期。
 //   标题栏放不下（侧边栏窄）时浏览器用省略号截断，这时页面顶部补一行完整的。
-// - Chrome：侧边栏标题栏固定显示扩展名，扩展改不了——日期写在页面最顶部（标题栏正下方）、吸顶的头部里，和标题栏一样一直看得见。
+// - Chrome：侧边栏标题栏的文字取自 manifest（short_name，构建时写成"TubeMuse 版本号"），扩展运行时改不了——日期写在页面最顶部（标题栏正下方）、吸顶的头部里，和标题栏一样一直看得见。
 // 每次打开侧边栏按当时的本机日期现算，不存；开着过了零点自己换。纯逻辑在 core/lunar.ts。
 import { useEffect, useState } from 'preact/hooks';
 import { TODAY_BAR } from '../../config/defaults';
@@ -51,7 +52,14 @@ function baseTitle(): string {
   return m.sidebar_action?.default_title ?? 'TubeMuse';
 }
 
-/** "TubeMuse"和日期之间隔一个全角空格（标题栏里只能是一段纯文字） */
+/**
+ * 版本号（用户 2026-12-21 要求，见 DECISIONS §114）：标题栏里紧跟在"TubeMuse"后面，写法和扩展管理页一样（名字、空格、版本号）。
+ * 每次从 manifest 现读（chrome.runtime.getManifest().version），和扩展管理页显示的是同一个值，升级后不用改任何地方。
+ * 这里只管 Firefox（标题文字由扩展写）；Chrome 的标题栏取的是 manifest 的 short_name，构建时写好（scripts/build.mjs）。
+ */
+export const titleWithVersion = (base: string, version: string): string => (version ? `${base} ${version}` : base);
+
+/** "TubeMuse 版本号"和日期之间隔一个全角空格（标题栏里只能是一段纯文字） */
 export const titleWithDate = (base: string, line: string): string => `${base}\u3000${line}`;
 
 /** 估一下标题栏放不放得下：量出标题的宽度，加上标题以外占掉的那一截，和侧边栏的宽度比 */
@@ -71,7 +79,7 @@ function useTitleBar(line: string): 'titlebar' | 'page' | 'pending' {
   const [windowId, setWindowId] = useState<number>();
   const [written, setWritten] = useState<'pending' | 'ok' | 'failed'>('pending');
   const [fits, setFits] = useState(true);
-  const title = titleWithDate(baseTitle(), line);
+  const title = titleWithDate(titleWithVersion(baseTitle(), chrome.runtime.getManifest().version), line);
 
   useEffect(() => {
     if (!sidebar) return;

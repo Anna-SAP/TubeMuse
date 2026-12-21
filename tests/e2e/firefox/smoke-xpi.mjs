@@ -99,6 +99,12 @@ try {
   if (!options) throw new Error('设置页没有打开');
   await b.waitFor(`document.querySelector('#llm')`, { what: '设置页渲染' });
   const manifest = await b.run(`return browser.runtime.getManifest();`);
+  // 版本号显示在侧边栏标题栏里（DECISIONS §114）：Firefox 版由侧边栏页面运行时把 manifest 的 version 写进标题（e2e 里核对过）；
+  // manifest 里的默认标题只是名字（「查看 → 侧栏」菜单里显示的那个），也不带 Chrome 用的 short_name
+  check(
+    manifest.name === 'TubeMuse' && /^\d+(\.\d+){0,3}$/.test(manifest.version) && manifest.sidebar_action?.default_title === 'TubeMuse' && !manifest.short_name,
+    `名字和版本号分开放：name ${manifest.name}、version ${manifest.version}，侧边栏默认标题"${manifest.sidebar_action?.default_title}"，short_name ${JSON.stringify(manifest.short_name ?? null)}`,
+  );
   const scripts = manifest.content_scripts.map((/** @type {any} */ c) => ({ js: c.js.map((/** @type {string} */ j) => j.split('/').pop()).join(','), matches: c.matches.join(','), world: c.world ?? 'ISOLATED' }));
   check(
     JSON.stringify(scripts) ===

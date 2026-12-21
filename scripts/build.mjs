@@ -205,10 +205,15 @@ const browserSpecific = firefox
       side_panel: { default_path: 'sidepanel.html' },
       options_page: 'options.html',
     };
+const extensionName = e2e ? 'TubeMuse (E2E)' : 'TubeMuse';
 /** @type {Record<string, unknown>} */
 const manifest = {
   manifest_version: 3,
-  name: e2e ? 'TubeMuse (E2E)' : 'TubeMuse',
+  name: extensionName,
+  // 版本号显示在侧边栏标题栏里（DECISIONS §114）：Chrome 的侧边栏标题栏是浏览器自己的界面，标题取的是 manifest 的 short_name
+  //（没有才用 name），扩展运行时改不了——所以把"名字 + 版本号"写在这里，和上面的 version 同一个来源，升级后自己跟着变。
+  // 扩展管理页显示的仍是 name 和 version。Firefox 的标题栏由侧边栏页面运行时写（ui/sidepanel/today.tsx），不需要这一项。
+  ...(firefox ? {} : { short_name: `${extensionName} ${version}` }),
   version,
   description: '按你的意图在 YouTube 找片：一句话找片、带理由的结果、打分让系统可见地变好。只读、本地优先。',
   ...browserSpecific,
