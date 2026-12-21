@@ -7,8 +7,13 @@
 // 3. 串帖提示：判定为串帖中段时，徽章旁写"这是串帖中间一条"；解读时带上同一作者相邻的、已经渲染在页面上的帖子。
 // 红线（构建时检查）：不发任何网络请求、不读写 Cookie / 页面存储、不点击或模拟点击 X 的任何按钮（不展开串帖、不点"显示更多"）、
 // 不滚动页面、不写扩展存储；写页面只用 createElement + textContent，自己的东西放在 Shadow DOM 里。
-// X 的页面结构会变：所有选择器集中在下面的 SEL；抓不到卡片骨架（作者栏、操作栏）或读的时候出错，就不显示徽章，
+// X 的页面结构会变：所有选择器集中在下面的 SEL；抓不到卡片骨架（作者、放徽章的位置）或读的时候出错，就不显示徽章，
 // 不报错、不往控制台写任何东西（用户 2026-12-21 定的）。抓到了骨架但信号不够判定的，显示「未知」。
+// 容错（2026-12-22，用户在真实页面上一个徽章都没看到之后加的，见 DECISIONS §120）：骨架的每一样都有备用认法——
+// 卡片：任何 <article>（不要求带 X 的卡片标记）；作者：作者栏的标记 → 帖子链接里的用户名；
+// 放徽章的位置：role=group 的操作栏上方 → 靠回复 / 转帖 / 喜欢按钮认出的操作栏上方 → 卡片内容那一栏的末尾。
+// 设置页的「检查 X 页面」问这个脚本要一份检查结果：只有个数和一张卡片的结构摘要（标签、几样结构标记，文字只写字数），
+// 只在你点的时候数一次，交给设置页显示，不存、不发给任何地方。
 
 import { DEFAULT_SETTINGS, X_CONTEXT } from '../config/defaults';
 import { X_PAGES } from '../config/endpoints';
@@ -25,10 +30,14 @@ import {
   xBadgeTitle,
   xCostNote,
   xHandleFromHref,
+  xLinkKind,
+  xStatusHandleFromHref,
   xStatusIdFromHref,
   type XAuthor,
+  type XCardKind,
   type XCardSignals,
   type XCardVerdict,
+  type XDiagReport,
   type XInterpretInput,
   type XInterpretReply,
   type XPostText,
@@ -37,8 +46,10 @@ import {
 // ── 选择器：X 改版时只改这里 ──
 
 const SEL = {
-  /** 时间线上的一张帖子卡片 */
-  card: 'article[data-testid="tweet"]',
+  /** 时间线上的一张帖子卡片：任何 <article>（读得出骨架的才算数） */
+  card: 'article',
+  /** X 给帖子卡片打的标记：不靠它认卡片，只在检查结果里数一下还在不在 */
+  cardMark: 'article[data-testid="tweet"]',
   /** 时间线的一格（一张卡片、一个"显示更多"都各占一格）：用来看两张卡片是不是紧挨着 */
   cell: '[data-testid="cellInnerDiv"]',
   /** 作者栏：名字、@用户名、发布时间 */
@@ -49,6 +60,8 @@ const SEL = {
   showMore: '[data-testid="tweet-text-show-more-link"]',
   /** 操作栏（回复、转帖、喜欢那一排）：徽章放在它上面 */
   actions: '[role="group"]',
+  /** 操作栏里的按钮：确认哪个 role=group 是操作栏；操作栏不再是 role=group 时，靠它们找到那一排 */
+  actionButtons: '[data-testid="reply"], [data-testid="retweet"], [data-testid="unretweet"], [data-testid="like"], [data-testid="unlike"], [data-testid="bookmark"], [data-testid="removeBookmark"]',
   /** 卡片顶上的提示行（"某某 已转帖"） */
   socialContext: '[data-testid="socialContext"]',
   /** 头像：串帖连接线在它的正上方 / 正下方 */
@@ -57,6 +70,7 @@ const SEL = {
   quoteBox: 'div[role="link"]',
   /** 带发布时间的帖子链接 */
   timeLink: 'a[href*="/status/"]',
+  time: 'time',
   /** 图片、视频、链接卡片（只看在不在） */
   media: '[data-testid="tweetPhoto"], [data-testid="videoPlayer"], [data-testid="card.wrapper"]',
   link: 'a[href]',
@@ -83,8 +97,12 @@ function alive(): boolean {
 
 interface CardRead {
   article: HTMLElement;
-  /** 操作栏 */
-  actions: Element;
+  /** 操作栏；没认出来时没有 */
+  bar: Element | undefined;
+  /** 徽章那一块放在哪儿：parent 里、before 的前面（before 为 null = 放在 parent 的末尾） */
+  anchor: { parent: Element; before: Element | null };
+  /** 骨架是靠哪种办法认出来的（检查结果里数） */
+  via: { author: 'mark' | 'link'; anchor: 'group' | 'buttons' | 'column' };
   quote: Element | undefined;
   signals: XCardSignals;
   verdict: XCardVerdict;
@@ -135,17 +153,94 @@ function readAuthor(box: Element): XAuthor {
 
 const transparent = (color: string): boolean => color === 'transparent' || /^rgba\(.*,\s*0\)$/.test(color);
 
-function readCard(article: HTMLElement): CardRead | undefined {
-  const quote = [...article.querySelectorAll(SEL.quoteBox)].find((d) => d.querySelector(SEL.userName));
-  const own = (el: Element): boolean => !(quote?.contains(el) ?? false) && !el.closest(`[${ATTR}]`);
-  // 卡片骨架：自己的作者栏和操作栏。少一样就当没抓到（不显示徽章）
-  const userName = [...article.querySelectorAll(SEL.userName)].find(own);
-  const actions = [...article.querySelectorAll(SEL.actions)].filter(own).pop();
-  if (!userName || !actions) return undefined;
-  const author = readAuthor(userName);
+/** 几个元素共同的最近祖先 */
+function commonAncestor(els: readonly Element[]): Element | null {
+  let top: Element | null = els[0] ?? null;
+  for (const e of els) while (top && !top.contains(e)) top = top.parentElement;
+  return top;
+}
 
-  const timeLink = [...article.querySelectorAll<HTMLAnchorElement>(SEL.timeLink)].find((a) => own(a) && !!a.querySelector('time'));
+/** 读不出骨架的原因（检查结果里数） */
+type Miss = 'author' | 'anchor';
+
+function readCard(article: HTMLElement, miss?: (why: Miss) => void): CardRead | undefined {
+  // 带发布时间的帖子链接：这条帖子自己的那个（引用卡片里的时间外面没有链接）
+  const timeLinks = [...article.querySelectorAll<HTMLAnchorElement>(SEL.timeLink)].filter((a) => !a.closest(`[${ATTR}]`) && !!a.querySelector(SEL.time));
+  // 内嵌的引用卡片：一个可点的块，里面另有作者栏（X 换了作者栏的标记时：有正文或发布时间），不包着这条帖子自己的链接和操作按钮
+  const quote = [...article.querySelectorAll(SEL.quoteBox)].find(
+    (d) => !!d.querySelector(`${SEL.userName}, ${SEL.text}, ${SEL.time}`) && !(timeLinks[0] && d.contains(timeLinks[0])) && !d.querySelector(SEL.actionButtons),
+  );
+  const own = (el: Element): boolean => !(quote?.contains(el) ?? false) && !el.closest(`[${ATTR}]`);
+  const timeLink = timeLinks.find(own);
   const id = timeLink ? xStatusIdFromHref(timeLink.href, X_PAGES) : undefined;
+
+  // ── 卡片骨架之一：作者。作者栏的标记 → 认不出时退到帖子链接里的用户名。都没有就当没抓到（不显示徽章）
+  const userName = [...article.querySelectorAll(SEL.userName)].find(own);
+  let author: XAuthor;
+  if (userName) author = readAuthor(userName);
+  else {
+    const handle = timeLink ? xStatusHandleFromHref(timeLink.href, X_PAGES) : undefined;
+    if (!handle) {
+      miss?.('author');
+      return undefined;
+    }
+    // 名字：这条帖子里指向这个人主页、文字不是"@用户名"的第一个链接
+    let name = '';
+    for (const a of article.querySelectorAll<HTMLAnchorElement>(SEL.link)) {
+      if (!own(a) || xHandleFromHref(a.href, X_PAGES)?.toLowerCase() !== handle.toLowerCase()) continue;
+      const t = squash(readText(a));
+      if (t && !t.startsWith('@')) {
+        name = t;
+        break;
+      }
+    }
+    author = { name, handle };
+  }
+  /** 卡片的"头"：作者栏，或者那个帖子链接 */
+  const head: Element | undefined = userName ?? timeLink;
+  if (!head) {
+    miss?.('author');
+    return undefined;
+  }
+  const text = [...article.querySelectorAll(SEL.text)].find(own);
+  const avatar = [...article.querySelectorAll(SEL.avatar)].find(own);
+
+  // ── 卡片骨架之二：放徽章的位置。
+  // 1. 操作栏是 role=group 的那一排：里面有回复 / 转帖 / 喜欢按钮的那个；一个按钮都认不出时取作者之后的最后一个（不在图片、视频里的）
+  // 2. 操作栏不再是 role=group：回复 / 转帖 / 喜欢这些按钮共同的那一排
+  // 3. 都认不出：卡片内容那一栏（头像旁边、作者和正文所在的那一栏）的末尾
+  const groups = [...article.querySelectorAll(SEL.actions)].filter((g) => own(g) && !g.closest(SEL.media) && !g.contains(head) && !!(head.compareDocumentPosition(g) & Node.DOCUMENT_POSITION_FOLLOWING));
+  const buttons = [...article.querySelectorAll(SEL.actionButtons)].filter(own);
+  let bar: Element | undefined = groups.filter((g) => buttons.some((b) => g.contains(b))).pop();
+  let anchorVia: CardRead['via']['anchor'] = 'group';
+  if (!bar && buttons.length >= 2) {
+    const row = commonAncestor(buttons);
+    if (row && row !== article && !row.contains(head) && !(text && row.contains(text))) {
+      bar = row;
+      anchorVia = 'buttons';
+    }
+  }
+  if (!bar && !buttons.length) bar = groups.pop();
+  // 认到的可能只是操作栏里的一簇（左边回复 / 转帖 / 喜欢，右边书签 / 分享各一簇）：外面那层还是横着排的，就往外取到整排，
+  // 不然那一块会被塞进这一排里面
+  for (let up = bar?.parentElement; bar && up && up !== article && !up.contains(head) && !(text && up.contains(text)); up = bar.parentElement) {
+    const style = getComputedStyle(up);
+    if (!style.display.includes('flex') || !style.flexDirection.startsWith('row')) break;
+    bar = up;
+  }
+  let anchor: CardRead['anchor'];
+  if (bar?.parentElement) anchor = { parent: bar.parentElement, before: bar };
+  else {
+    bar = undefined;
+    const row = avatar ? commonAncestor([avatar, head]) : null;
+    const column = row ? [...row.children].find((c) => c.contains(head)) : undefined;
+    if (!column || !avatar || column === head || column.contains(avatar) || (text && !column.contains(text))) {
+      miss?.('anchor');
+      return undefined;
+    }
+    anchor = { parent: column, before: null };
+    anchorVia = 'column';
+  }
 
   // 转发提示行：提示行本身是（或包着）一个指向转发者主页的链接。"已置顶"之类没有链接的不算
   let reposter: XAuthor | undefined;
@@ -154,12 +249,11 @@ function readCard(article: HTMLElement): CardRead | undefined {
   const reposterHandle = socialLink ? xHandleFromHref(socialLink.href, X_PAGES) : undefined;
   if (social && reposterHandle) reposter = { name: squash(readText(social.querySelector('span span') ?? null)), handle: reposterHandle };
 
-  // 回复对象行：作者栏之后、操作栏之前，不在正文、引用卡片、提示行、媒体里的"@用户名"主页链接
-  const text = [...article.querySelectorAll(SEL.text)].find(own);
+  // 回复对象行：作者之后、操作栏之前，不在正文、引用卡片、提示行、媒体里的"@用户名"主页链接
   const replyHandles: string[] = [];
   for (const a of article.querySelectorAll<HTMLAnchorElement>(SEL.link)) {
-    if (!own(a) || userName.contains(a) || text?.contains(a) || actions.contains(a) || social?.contains(a) || a === socialLink || a.closest(SEL.media)) continue;
-    if (!(userName.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING) || !(a.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+    if (!own(a) || head.contains(a) || text?.contains(a) || bar?.contains(a) || social?.contains(a) || a === socialLink || a.closest(SEL.media)) continue;
+    if (!(head.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING) || (bar && !(a.compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING))) continue;
     const h = xHandleFromHref(a.href, X_PAGES);
     if (h && squash(readText(a)).startsWith('@') && !replyHandles.includes(h)) replyHandles.push(h);
   }
@@ -167,7 +261,6 @@ function readCard(article: HTMLElement): CardRead | undefined {
   // 串帖连接线：头像正上方 / 正下方的一条有颜色的竖细线
   let connectorAbove: boolean | null = null;
   let connectorBelow: boolean | null = null;
-  const avatar = [...article.querySelectorAll(SEL.avatar)].find(own);
   const box = avatar?.getBoundingClientRect();
   if (box && box.width > 0 && box.height > 0) {
     connectorAbove = false;
@@ -182,7 +275,7 @@ function readCard(article: HTMLElement): CardRead | undefined {
   }
 
   const signals: XCardSignals = { repostContext: !!reposter, replyRow: replyHandles.length > 0, quoteCard: !!quote, connectorAbove, connectorBelow, permalink: !!id };
-  return { article, actions, quote, signals, verdict: classifyXCard(signals), id, author, reposter, replyHandles };
+  return { article, bar, anchor, via: { author: userName ? 'mark' : 'link', anchor: anchorVia }, quote, signals, verdict: classifyXCard(signals), id, author, reposter, replyHandles };
 }
 
 /** 读正文（只在你点「解读」时读）：这一条自己的，或它引用的那一条的 */
@@ -191,7 +284,8 @@ function readPost(c: CardRead, which: 'own' | 'quote'): XPostText | undefined {
   const mine = (el: Element): boolean => (which === 'quote' ? inQuote(el) : !inQuote(el)) && !el.closest(`[${ATTR}]`);
   if (which === 'quote' && !c.quote) return undefined;
   const text = [...c.article.querySelectorAll(SEL.text)].find(mine);
-  const quoteName = which === 'quote' ? c.quote?.querySelector(SEL.userName) : undefined;
+  // 引用卡片的作者：它的作者栏；X 换了作者栏的标记时，按文字在整个引用块里找（"@用户名"和它前面的名字）
+  const quoteName = which === 'quote' ? (c.quote?.querySelector(SEL.userName) ?? c.quote) : undefined;
   return {
     author: which === 'own' ? c.author : quoteName ? readAuthor(quoteName) : { name: '', handle: '' },
     // 多读一个字：超过上限时后台据此注明"只读到一部分"
@@ -446,10 +540,9 @@ function run(ui: Ui, again: boolean): void {
     });
 }
 
-/** 徽章那一块放在操作栏的正上方：占自己的一行，不盖住正文，也不占 X 原有的可点区域 */
+/** 徽章那一块放在操作栏的正上方（认不出操作栏时放在卡片内容的末尾）：占自己的一行，不盖住正文，也不占 X 原有的可点区域 */
 function ensureUi(c: CardRead, theme: string): void {
-  const parent = c.actions.parentElement;
-  if (!parent) return;
+  const { parent, before } = c.anchor;
   let ui: Ui | undefined;
   for (const host of c.article.querySelectorAll<HTMLElement>(`[${ATTR}="${HOST}"]`)) {
     const known = uis.get(host);
@@ -458,7 +551,7 @@ function ensureUi(c: CardRead, theme: string): void {
   }
   if (!ui) {
     ui = makeUi();
-    parent.insertBefore(ui.host, c.actions);
+    parent.insertBefore(ui.host, before);
   }
   paint(ui, c, theme);
 }
@@ -480,6 +573,14 @@ function theme(): string {
 const cache = new WeakMap<HTMLElement, CardRead>();
 let dirty = new Set<HTMLElement>();
 
+/** 往页面上放徽章时出过几次错、最近一次是什么（不报错、不写控制台；只在「检查 X 页面」的结果里说） */
+let placeErrors = 0;
+let lastError = '';
+function noteError(e: unknown): void {
+  placeErrors++;
+  lastError = (e instanceof Error ? `${e.name}: ${e.message}` : String(e)).slice(0, 200);
+}
+
 let timer: ReturnType<typeof setTimeout> | undefined;
 function schedule(delay: number = X_CONTEXT.scanDelayMs): void {
   if (dead || timer) return;
@@ -487,8 +588,9 @@ function schedule(delay: number = X_CONTEXT.scanDelayMs): void {
     timer = undefined;
     try {
       scan();
-    } catch {
+    } catch (e) {
       // 页面结构对不上：这一轮什么都不显示，不报错
+      noteError(e);
     }
   }, delay);
 }
@@ -502,7 +604,7 @@ function scan(): void {
   const jobs: { article: HTMLElement; card: CardRead | undefined }[] = [];
   for (const article of document.querySelectorAll<HTMLElement>(SEL.card)) {
     let card = changed.has(article) ? undefined : cache.get(article);
-    if (!card || !card.actions.isConnected) {
+    if (!card || !card.anchor.parent.isConnected || (card.anchor.before && card.anchor.before.parentElement !== card.anchor.parent)) {
       try {
         card = readCard(article);
       } catch {
@@ -520,11 +622,115 @@ function scan(): void {
       if (card) ensureUi(card, now);
       // 抓不到卡片骨架：不显示徽章（原来有的拿掉）
       else for (const host of article.querySelectorAll(`[${ATTR}="${HOST}"]`)) host.remove();
-    } catch {
+    } catch (e) {
       // 这一张放不上去：跳过
+      noteError(e);
     }
   }
 }
+
+// ── 检查 X 页面（设置页问的时候才数；只有个数和结构，没有帖子的文字、用户名、链接）──
+
+/** 结构摘要里写出值的属性：都是结构标记，不是内容 */
+const DIAG_ATTRS = new Set(['role', 'tabindex', 'aria-hidden', 'type']);
+/** 只写"有这个属性"的 */
+const DIAG_FLAGS = new Set(['aria-label', 'aria-labelledby', 'datetime', 'lang', 'dir']);
+
+function skeleton(el: Element, budget: { n: number }, indent: string): string {
+  if (budget.n-- <= 0) return budget.n === -1 ? `${indent}…（后面的省略）\n` : '';
+  if (el.hasAttribute(ATTR)) return `${indent}<TubeMuse 的徽章块>\n`;
+  const tag = el.tagName.toLowerCase();
+  const attrs: string[] = [];
+  for (const a of el.attributes) {
+    // X 的头像容器把用户名写在标记里，数字串可能是账号 ID：都换掉
+    if (a.name === 'data-testid') attrs.push(`data-testid="${a.value.replace(/^(UserAvatar-Container-).*$/, '$1«用户名»').replace(/\d{5,}/g, '«数字»').slice(0, 60)}"`);
+    else if (DIAG_ATTRS.has(a.name)) attrs.push(`${a.name}="${a.value.slice(0, 24)}"`);
+    else if (a.name === 'href') attrs.push(`href=«${el instanceof HTMLAnchorElement ? xLinkKind(el.href, X_PAGES) : '?'}»`);
+    else if (DIAG_FLAGS.has(a.name)) attrs.push(a.name);
+  }
+  let note = '';
+  if (tag === 'div' && !el.firstChild) {
+    // 空的块：串帖连接线就是这种，写上大小和有没有底色
+    const r = el.getBoundingClientRect();
+    note = `（空 ${Math.round(r.width)}×${Math.round(r.height)}${transparent(getComputedStyle(el).backgroundColor) ? '' : ' 有底色'}）`;
+  }
+  let out = `${indent}<${tag}${attrs.length ? ` ${attrs.join(' ')}` : ''}>${note}\n`;
+  // 图标、图片和视频里面的东西和认卡片无关：不往里写
+  if (tag === 'svg' || el.matches(SEL.media)) return out;
+  for (const n of el.childNodes) {
+    if (n.nodeType === Node.TEXT_NODE) {
+      const t = squash(n.nodeValue ?? '');
+      if (t) out += `${indent} «${t.length}字»\n`;
+    } else if (n instanceof Element) out += skeleton(n, budget, `${indent} `);
+  }
+  return out;
+}
+
+function diagnose(): XDiagReport {
+  const kinds: Record<XCardKind, number> = { standalone: 0, reply: 0, quote: 0, repost: 0, 'thread-middle': 0, unknown: 0 };
+  const report: XDiagReport = {
+    enabled: settings.enabled,
+    timeline: isXTimelineUrl(location.href, X_PAGES),
+    articles: 0,
+    marked: 0,
+    read: 0,
+    badges: 0,
+    missing: { author: 0, anchor: 0, error: 0 },
+    author: { mark: 0, link: 0 },
+    anchor: { group: 0, buttons: 0, column: 0 },
+    kinds,
+    noAvatar: 0,
+    placeErrors,
+    lastError,
+    sample: '',
+  };
+  // 设置里关着、或不在时间线上：什么都不读
+  if (!report.enabled || !report.timeline) return report;
+  let failed: HTMLElement | undefined;
+  let first: HTMLElement | undefined;
+  for (const article of document.querySelectorAll<HTMLElement>(SEL.card)) {
+    report.articles++;
+    first ??= article;
+    if (article.matches(SEL.cardMark)) report.marked++;
+    const why: { v?: Miss } = {};
+    let card: CardRead | undefined;
+    try {
+      card = readCard(article, (w) => (why.v = w));
+    } catch {
+      why.v = undefined;
+      report.missing.error++;
+      failed ??= article;
+      continue;
+    }
+    if (!card) {
+      report.missing[why.v ?? 'anchor']++;
+      failed ??= article;
+      continue;
+    }
+    report.read++;
+    report.author[card.via.author]++;
+    report.anchor[card.via.anchor]++;
+    kinds[card.verdict.kind]++;
+    if (card.signals.connectorAbove === null) report.noAvatar++;
+  }
+  report.badges = document.querySelectorAll(`[${ATTR}="${HOST}"]`).length;
+  // 结构摘要：优先给读不出来的那一张，没有就给第一张
+  const target = failed ?? first;
+  if (target) report.sample = `${failed ? '（读不出骨架的第一张）' : '（页面上的第一张）'}\n${skeleton(target, { n: X_CONTEXT.diagSampleNodes }, '')}`.slice(0, X_CONTEXT.diagSampleChars);
+  return report;
+}
+
+chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse: (r: { report?: XDiagReport }) => void) => {
+  if ((msg as { type?: string } | undefined)?.type !== X_CONTEXT_MSG.diag || dead) return false;
+  let report: XDiagReport | undefined;
+  try {
+    report = diagnose();
+  } catch {
+    report = undefined;
+  }
+  sendResponse(report ? { report } : {});
+  return false;
+});
 
 // ── 生命周期 ──
 

@@ -10,6 +10,8 @@ import { clip, wellFormed } from './text';
 export const X_CONTEXT_MSG = {
   /** 页面脚本 → 后台：你点了某一条的「解读」 */
   interpret: 'tubemuse:xcontext:interpret',
+  /** 设置页 → 页面脚本：你点了「检查 X 页面」（见 DECISIONS §120）；页面脚本只回一份不含帖子内容的检查结果 */
+  diag: 'tubemuse:xcontext:diag',
 } as const;
 
 // ── 类型判定 ──
@@ -148,6 +150,22 @@ export function xHandleFromHref(href: string, prefixes: readonly string[]): stri
 export function xStatusIdFromHref(href: string, prefixes: readonly string[]): string | undefined {
   const path = xPath(href, prefixes);
   return path === undefined ? undefined : /^[A-Za-z0-9_]{1,15}\/status\/(\d{5,25})$/.exec(path)?.[1];
+}
+
+/** 帖子链接 → 发帖人的用户名（不带 @）。作者栏认不出来时，靠它知道这条是谁发的；别的链接返回 undefined */
+export function xStatusHandleFromHref(href: string, prefixes: readonly string[]): string | undefined {
+  const path = xPath(href, prefixes);
+  const handle = path === undefined ? undefined : /^([A-Za-z0-9_]{1,15})\/status\/\d{5,25}$/.exec(path)?.[1];
+  return handle !== undefined && !NOT_A_HANDLE.has(handle.toLowerCase()) ? handle : undefined;
+}
+
+/** 检查结果里写链接用：只说是哪一类，不带用户名和帖子 ID */
+export function xLinkKind(href: string, prefixes: readonly string[]): '主页' | '帖子' | '帖子的子页' | 'X 的其他页' | '站外' {
+  const path = xPath(href, prefixes);
+  if (path === undefined) return '站外';
+  if (xStatusIdFromHref(href, prefixes)) return '帖子';
+  if (/^[A-Za-z0-9_]{1,15}\/status\/\d/.test(path)) return '帖子的子页';
+  return xHandleFromHref(href, prefixes) ? '主页' : 'X 的其他页';
 }
 
 // ── 串帖里带上哪几条 ──
@@ -383,4 +401,102 @@ export function sanitizeXInterpretReply(raw: unknown): XInterpretReply {
 export function xCostNote(r: { model: string; usd: number; estimatedPrice: boolean }): string {
   const usd = r.usd < 0.01 ? `$${r.usd.toFixed(4)}` : `$${r.usd.toFixed(3)}`;
   return `${r.model || '大模型'} · ${r.estimatedPrice ? '约 ' : ''}${usd}${r.estimatedPrice ? '（模型不在价格表里，按最贵一档估）' : ''} · 只凭上面读到的文字，没有联网核实`;
+}
+
+// ── 检查 X 页面（2026-12-22 新增，见 DECISIONS §120）──
+// 徽章不出现时按用户定的规则是静默的，登录后的 X 页面开发时又打不开：设置页的「检查 X 页面」让页面脚本数一遍
+// "找到几张卡片、每一步认出了几张、卡在哪一步"，外加一张卡片的结构摘要（只有标签、属性名和几样结构标记，文字只写字数）。
+
+/** 页面脚本数出来的东西：全是个数，没有帖子内容 */
+export interface XDiagReport {
+  /** 设置里开着 */
+  enabled: boolean;
+  /** 这一页是首页时间线 */
+  timeline: boolean;
+  /** 页面上的 <article> 一共多少个 */
+  articles: number;
+  /** 其中带着 X 的卡片标记（data-testid="tweet"）的 */
+  marked: number;
+  /** 读出了骨架（知道作者、找到了放徽章的位置）的 */
+  read: number;
+  /** 页面上现在有多少个 TubeMuse 的徽章块 */
+  badges: number;
+  /** 读不出骨架的原因 */
+  missing: { author: number; anchor: number; error: number };
+  /** 作者是怎么认出来的：X 的作者栏标记 / 退到帖子链接 */
+  author: { mark: number; link: number };
+  /** 徽章放在哪儿：操作栏（role=group）上方 / 靠回复、转帖、喜欢按钮认出的操作栏上方 / 认不出操作栏，放在卡片内容的末尾 */
+  anchor: { group: number; buttons: number; column: number };
+  /** 各种类型各几张 */
+  kinds: Record<XCardKind, number>;
+  /** 头像没找到（看不出串帖连接线）的张数 */
+  noAvatar: number;
+  /** 这个标签页里往页面上放徽章时出过几次错，最近一次的错误（浏览器给的错误名和说明，不含页面内容） */
+  placeErrors: number;
+  lastError: string;
+  /** 一张卡片的结构摘要（优先给读不出来的那张）；不含帖子的文字、用户名、链接 */
+  sample: string;
+}
+
+const count = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.min(Math.floor(v), 9999) : 0);
+
+/** 页面脚本交来的检查结果当不可信输入校验；不像样的返回 undefined */
+export function sanitizeXDiagReport(raw: unknown): XDiagReport | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.enabled !== 'boolean' || typeof r.timeline !== 'boolean') return undefined;
+  const group = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {});
+  const missing = group(r.missing);
+  const author = group(r.author);
+  const anchor = group(r.anchor);
+  const kinds = group(r.kinds);
+  return {
+    enabled: r.enabled,
+    timeline: r.timeline,
+    articles: count(r.articles),
+    marked: count(r.marked),
+    read: count(r.read),
+    badges: count(r.badges),
+    missing: { author: count(missing.author), anchor: count(missing.anchor), error: count(missing.error) },
+    author: { mark: count(author.mark), link: count(author.link) },
+    anchor: { group: count(anchor.group), buttons: count(anchor.buttons), column: count(anchor.column) },
+    kinds: Object.fromEntries(KINDS.map((k) => [k, count(kinds[k])])) as Record<XCardKind, number>,
+    noAvatar: count(r.noAvatar),
+    placeErrors: count(r.placeErrors),
+    lastError: typeof r.lastError === 'string' ? wellFormed(clip(r.lastError.replace(/\s+/g, ' '), 200)) : '',
+    sample: typeof r.sample === 'string' ? wellFormed(clip(r.sample, X_CONTEXT.diagSampleChars)) : '',
+  };
+}
+
+/** 检查结果 → 一句结论（卡在哪一步、该怎么办）和几行明细 */
+export function xDiagSummary(d: XDiagReport): { ok: boolean; verdict: string; lines: string[] } {
+  const lines: string[] = [];
+  if (!d.enabled) return { ok: false, verdict: 'X 上下文解读在设置里关着（上面的勾没打）：页面脚本什么都不读，所以没有徽章。', lines };
+  if (!d.timeline) return { ok: false, verdict: '那个标签页现在不在首页时间线（x.com/home）上：徽章只加在首页时间线。', lines };
+  const failed = d.missing.author + d.missing.anchor + d.missing.error;
+  lines.push(`页面上的帖子卡片（<article>）：${d.articles} 张，其中带 X 的卡片标记的 ${d.marked} 张`);
+  lines.push(`读出骨架的：${d.read} 张；读不出的：${failed} 张（认不出作者 ${d.missing.author}、找不到放徽章的位置 ${d.missing.anchor}、读的时候出错 ${d.missing.error}）`);
+  lines.push(`作者怎么认的：X 的作者栏标记 ${d.author.mark} 张，退到帖子链接 ${d.author.link} 张`);
+  lines.push(`徽章放在哪儿：操作栏上方 ${d.anchor.group} 张，靠按钮认出的操作栏上方 ${d.anchor.buttons} 张，卡片内容末尾 ${d.anchor.column} 张`);
+  lines.push(`类型：${KINDS.map((k) => `${X_KIND_LABEL[k]} ${d.kinds[k]}`).join('、')}；没找到头像的 ${d.noAvatar} 张`);
+  lines.push(`页面上现有的徽章：${d.badges} 个；放徽章时出错 ${d.placeErrors} 次${d.lastError ? `（最近一次：${d.lastError}）` : ''}`);
+  if (d.articles === 0) return { ok: false, verdict: '页面上一张帖子卡片都没找到：时间线还没加载出来（等它出来再点一次），或者 X 不再用 <article> 包帖子了。', lines };
+  if (d.read === 0) {
+    const why = d.missing.error ? '读卡片的时候出错了' : d.missing.author >= d.missing.anchor ? '认不出作者（作者栏的标记和帖子链接都没找到）' : '找不到放徽章的位置（操作栏和头像都没认出来）';
+    return { ok: false, verdict: `找到了 ${d.articles} 张卡片，但一张都读不出骨架——${why}。X 的页面结构和 TubeMuse 认的对不上，把下面这份结果发给开发者。`, lines };
+  }
+  if (d.badges === 0) {
+    const why = d.placeErrors ? '往页面上放的时候出错了' : '多半是放上去之后被 X 的页面拿掉了';
+    return { ok: false, verdict: `读出了 ${d.read} 张卡片，但页面上一个徽章都没留住：${why}。把下面这份结果发给开发者。`, lines };
+  }
+  const fallback = d.author.link + d.anchor.buttons + d.anchor.column;
+  const tail = failed ? `；另有 ${failed} 张读不出骨架（广告之外还有的话，把下面这份结果发给开发者）` : '';
+  if (fallback) return { ok: true, verdict: `这一页有 ${d.badges} 个徽章，其中一部分是靠备用办法认出来的（X 的标记和原先认的不一样了）${tail}。能用，但最好把下面这份结果发给开发者对一下。`, lines };
+  return { ok: true, verdict: `正常：这一页有 ${d.badges} 个徽章${tail}。`, lines };
+}
+
+/** 整份检查结果的文字（给你复制） */
+export function xDiagText(d: XDiagReport, version: string): string {
+  const s = xDiagSummary(d);
+  return [`TubeMuse ${version}「X 上下文解读」检查结果（不含帖子的文字、用户名和链接）`, s.verdict, ...s.lines, ...(d.sample ? ['', '一张卡片的结构摘要：', d.sample] : [])].join('\n');
 }

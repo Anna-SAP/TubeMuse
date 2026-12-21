@@ -16,7 +16,7 @@ import { FIREFOX_E2E_ADDON_ID, firefoxRedirectUrl } from '../../../scripts/firef
 import { E2E_CLIENT_SECRET, PORT, dubTranscribes, startMockServer } from '../mock-server.mjs';
 import { SUNO_SONGS } from '../suno-pages.mjs';
 import { QQ_MUSIC_SONGS, qqMusicSongPath } from '../qqmusic-pages.mjs';
-import { X_TL, X_TL_PATH } from '../x-timeline-pages.mjs';
+import { X_TL, X_TL_ALT, X_TL_ALT_PATH, X_TL_PATH } from '../x-timeline-pages.mjs';
 import { MUSE_APP_PATH, MUSE_MAIN_LAST, MUSE_THREADS, MUSE_VISIBLE, museThreadPath } from '../muse-pages.mjs';
 import { findFirefox } from './find-firefox.mjs';
 import { Browser, Marionette, launchFirefox } from './marionette.mjs';
@@ -810,6 +810,37 @@ try {
     'X 页面上没点任何原生的东西、没有打开帖子、没往控制台写',
   );
   await closeTab(xTl);
+
+  console.log('\n[X 上下文解读（DECISIONS §120）：X 改了标记之后备用认法照样贴得上徽章；设置页「检查 X 页面」说得出每一步认出几张]');
+  const xAlt = await openActiveTab(`${MOCK}${X_TL_ALT_PATH}`);
+  await b.switchTo(xAlt);
+  const altBadges = /** @type {Record<string, string>} */ (
+    await b.waitFor(
+      `const out = {}; for (const a of document.querySelectorAll('article')) out[a.id] = a.querySelector('[data-tubemuse="x-context"]')?.shadowRoot?.querySelector('.badge')?.textContent ?? ''; return Object.values(out).filter(Boolean).length === arguments[0] ? out : false;`,
+      { args: [6], timeout: 15_000, what: '改了标记的时间线上的徽章' },
+    )
+  );
+  check(
+    altBadges[X_TL_ALT.noMark.el] === '独立帖' && altBadges[X_TL_ALT.altUserName.el] === '回复' && altBadges[X_TL_ALT.noGroup.el] === '独立帖' && altBadges[X_TL_ALT.plainBar.el] === '串帖中段' && altBadges[X_TL_ALT.everything.el] === '引用' && altBadges[X_TL_ALT.splitBar.el] === '独立帖',
+    `卡片、作者栏、操作栏换了标记的六张照样认得出：${Object.values(altBadges).filter(Boolean).join(' / ')}`,
+  );
+  check(altBadges[X_TL_ALT.ghost.el] === '' && altBadges[X_TL_ALT.lost.el] === '', '认不出作者的、找不到地方放的：没有徽章');
+  await b.switchTo(handles.options);
+  await b.goto(`${EXT}/options.html`);
+  await b.waitFor(`document.querySelector('[data-testid=xcontext-diag]')`, { what: '设置页的「检查 X 页面」' });
+  await b.exec(`document.querySelector('[data-testid=xcontext-diag]').click(); return true;`);
+  const xDiag = /** @type {{ verdict: string; text: string }} */ (
+    await b.waitFor(`const v = document.querySelector('[data-testid=xcontext-diag-verdict]'); const t = document.querySelector('[data-testid=xcontext-diag-text]'); return v && t ? { verdict: v.textContent, text: t.value } : false;`, {
+      timeout: 15_000,
+      what: '检查结果',
+    })
+  );
+  check(xDiag.verdict.includes('这一页有 6 个徽章') && xDiag.verdict.includes('备用办法'), `Firefox 里「检查 X 页面」给得出结论：${xDiag.verdict}`);
+  check(
+    xDiag.text.includes('X 的作者栏标记 4 张，退到帖子链接 2 张') && xDiag.text.includes('操作栏上方 2 张，靠按钮认出的操作栏上方 2 张，卡片内容末尾 2 张') && !xDiag.text.includes(X_TL_ALT.ghost.user) && !xDiag.text.includes('/status/'),
+    '明细写出每一步各靠哪种办法认出几张；结果里没有用户名和链接',
+  );
+  await closeTab(xAlt);
 
   console.log('\n[自动字幕：设置页按 Firefox 写——浏览器识别只在本机、没有云端；本地翻译 Firefox 没有]');
   const OPENAI_KEY = 'e2e-openai-test-key-not-real';

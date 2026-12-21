@@ -3,7 +3,7 @@
 // 以及这一页的红线（只读：不点 X 的任何东西、不滚动、不往控制台写；不点「解读」就一个字都不发；抓不到结构时什么都不显示）。
 import { join } from 'node:path';
 import { check, FAKE_KEY, MOCK, shots } from '../harness.mjs';
-import { X_TL, X_TL_APPENDED, X_TL_PATH } from '../x-timeline-pages.mjs';
+import { X_TL, X_TL_ALT, X_TL_ALT_PATH, X_TL_APPENDED, X_TL_PATH } from '../x-timeline-pages.mjs';
 
 /** @param {import('../harness.mjs').Harness} t */
 export async function xContext(t) {
@@ -317,6 +317,92 @@ export async function xContext(t) {
   check((spent?.calls ?? 0) === xReqs().length && spent.usd > 0, `花费记在"AI $"的"X 帖子解读"里：${spent?.calls} 次、$${spent?.usd}`);
   const stored = await panel.evaluate(async () => JSON.stringify(await /** @type {any} */ (globalThis).chrome.storage.local.get(null)));
   check(!stored.includes(X_TL.quote.text.slice(0, 20)) && !stored.includes('持质疑态度'), '帖子内容和解读结果不存本机（只在那个标签页的内存里）');
+  // ───────────────────────── 检查 X 页面 ─────────────────────────
+  console.log('\n[X 上下文解读：设置页的「检查 X 页面」——数出找到几张卡片、每一步认出几张；结果里没有帖子内容]');
+  const diag = async () => {
+    await options.bringToFront();
+    await options.getByTestId('xcontext-diag').click();
+    await options.getByTestId('xcontext-diag-verdict').waitFor({ timeout: 8000 });
+    await options.waitForFunction(() => !(/** @type {HTMLButtonElement} */ (document.querySelector('[data-testid="xcontext-diag"]')).disabled), null, { timeout: 8000 });
+    const text = (await options.getByTestId('xcontext-diag-text').count()) ? await options.getByTestId('xcontext-diag-text').inputValue() : '';
+    return { verdict: (await options.getByTestId('xcontext-diag-verdict').textContent()) ?? '', text };
+  };
+  // 这时页面上比开头多一张（前面"往下滚"时新加载出来的那张）
+  const shown = await page.locator('article').count();
+  const d1 = await diag();
+  check(shown === total + 1 && d1.verdict.includes(`正常：这一页有 ${shown - 1} 个徽章`) && d1.verdict.includes('另有 1 张读不出骨架'), `正常的时间线：${d1.verdict}`);
+  check(
+    d1.text.includes(`页面上的帖子卡片（<article>）：${shown} 张，其中带 X 的卡片标记的 ${shown} 张`) && d1.text.includes(`读出骨架的：${shown - 1} 张`) && d1.text.includes('认不出作者 1、找不到放徽章的位置 0、读的时候出错 0'),
+    '明细：卡片数、读出骨架的张数、读不出的原因',
+  );
+  check(d1.text.includes(`X 的作者栏标记 ${shown - 1} 张，退到帖子链接 0 张`) && d1.text.includes(`操作栏上方 ${shown - 1} 张，靠按钮认出的操作栏上方 0 张，卡片内容末尾 0 张`) && d1.text.includes('没找到头像的 1 张'), '明细：作者和操作栏都是按 X 的标记认出来的');
+  check(d1.text.includes('（读不出骨架的第一张）') && d1.text.includes('data-testid="UserName-v2"') && d1.text.includes('<article data-testid="tweet"'), '结构摘要给的是读不出来的那一张，看得出它的作者栏换了标记');
+  const leaks = [X_TL.broken.text.slice(0, 8), X_TL.broken.name, X_TL.broken.user, X_TL.standalone.user, '/status/', '/xpage/', X_TL.broken.id];
+  check(
+    leaks.every((x) => !d1.text.includes(x)) && /«\d+字»/.test(d1.text) && d1.text.includes('href=«主页»'),
+    '检查结果里没有帖子的文字、名字、用户名、链接和帖子 ID（文字只写字数，链接只写类别）',
+  );
+  check((await page.evaluate(() => /** @type {any} */ (window).__logs)) === 0, '检查时页面脚本不往控制台写东西');
+  check(xReqs().length === callsDone, '检查不调大模型');
   await page.close();
+
+  // ───────────────────────── X 改了标记 ─────────────────────────
+  console.log('\n[X 上下文解读：X 改了卡片、作者栏、操作栏的标记之后——备用认法照样贴得上徽章；认不出的仍然静默]');
+  const A = X_TL_ALT;
+  const alt = await open(`${MOCK}${X_TL_ALT_PATH}`);
+  await alt.setViewportSize({ width: 900, height: 1000 });
+  await alt.waitForFunction((n) => document.querySelectorAll('[data-tubemuse="x-context"]').length === n, 6, { timeout: 8000 });
+  const altRead = await alt.evaluate(() =>
+    Object.fromEntries(
+      [...document.querySelectorAll('article')].map((a) => {
+        const host = /** @type {HTMLElement | null} */ (a.querySelector('[data-tubemuse="x-context"]'));
+        const bar = a.querySelector('.actions');
+        return [
+          a.id,
+          host
+            ? {
+                badge: host.shadowRoot?.querySelector('.badge')?.textContent ?? '',
+                aboveBar: host.nextElementSibling === bar,
+                endOfColumn: host.parentElement?.className === 'right' && host === host.parentElement.lastElementChild && host.previousElementSibling === bar,
+                height: host.getBoundingClientRect().height,
+              }
+            : null,
+        ];
+      }),
+    ),
+  );
+  check(altRead[A.noMark.el]?.badge === '独立帖' && altRead[A.noMark.el]?.aboveBar === true, '<article> 不带 X 的卡片标记：照样认得出，徽章在操作栏上方');
+  check(altRead[A.altUserName.el]?.badge === '回复' && altRead[A.altUserName.el]?.aboveBar === true, '作者栏换了标记：作者靠帖子链接认，回复对象行照样认得出');
+  check(altRead[A.noGroup.el]?.badge === '独立帖' && altRead[A.noGroup.el]?.aboveBar === true, '操作栏不再是 role=group：靠回复 / 转帖 / 喜欢按钮认出那一排，徽章在它上方');
+  check(altRead[A.splitBar.el]?.badge === '独立帖' && altRead[A.splitBar.el]?.aboveBar === true, '操作栏里分成左右两簇、认到的按钮都在左边那一簇：徽章在整排的上方，没有塞进那一排里');
+  check(altRead[A.plainBar.el]?.badge === '串帖中段' && altRead[A.plainBar.el]?.endOfColumn === true && (altRead[A.plainBar.el]?.height ?? 0) > 10, '操作栏和按钮的标记都换了：徽章放在卡片内容那一栏的末尾（操作栏下面），看得见');
+  check(altRead[A.everything.el]?.badge === '引用' && altRead[A.everything.el]?.endOfColumn === true, '全都换了（引用卡片里的作者栏也换了）：仍然认得出是引用');
+  check(altRead[A.ghost.el] === null && altRead[A.lost.el] === null, '认不出作者的、找不到地方放的：没有徽章');
+  check((await alt.evaluate(() => /** @type {any} */ (window).__logs)) === 0 && (await alt.evaluate(() => /** @type {any} */ (window).__nativeClicks)) === 0, '仍然不往控制台写东西、不点页面上的东西');
+
+  const altBefore = xReqs().length;
+  await alt.locator(`#${A.everything.el} ${HOST} .row button`).click();
+  await alt.locator(`#${A.everything.el} ${HOST}[data-state="done"]`).waitFor({ timeout: 10000 });
+  const altBody = xReqs().at(-1)?.body ?? '';
+  check(
+    xReqs().length === altBefore + 1 && altBody.includes(A.everything.user) && altBody.includes(A.everything.name) && altBody.includes(A.everything.text.slice(0, 12)) && altBody.includes(A.everything.quote.text) && altBody.includes(A.everything.quote.user),
+    '靠备用认法认出来的卡片照样能解读：作者、正文、引用的原帖都带上了',
+  );
+  check((await alt.evaluate(() => /** @type {any} */ (window).__opened)) === 0, '点「解读」没有被 X 当成点了帖子');
+
+  const d2 = await diag();
+  check(d2.verdict.includes('这一页有 6 个徽章') && d2.verdict.includes('备用办法') && d2.verdict.includes('另有 2 张读不出骨架'), `改了标记的时间线：${d2.verdict}`);
+  check(
+    d2.text.includes('页面上的帖子卡片（<article>）：8 张，其中带 X 的卡片标记的 6 张') &&
+      d2.text.includes('认不出作者 1、找不到放徽章的位置 1、读的时候出错 0') &&
+      d2.text.includes('X 的作者栏标记 4 张，退到帖子链接 2 张') &&
+      d2.text.includes('操作栏上方 2 张，靠按钮认出的操作栏上方 2 张，卡片内容末尾 2 张'),
+    '明细写出了每一步各靠哪种办法认出几张',
+  );
+  check(d2.text.includes('<TubeMuse 的徽章块>') === false && d2.text.includes('（空 2×') && !d2.text.includes(A.ghost.user), '结构摘要里空块（连接线那种）写着大小；没有用户名');
+  await alt.close();
+
+  const d3 = await diag();
+  check(d3.verdict.includes('没有哪个标签页里的 TubeMuse 页面脚本应答') && d3.verdict.includes('刷新一次') && d3.verdict.includes('网站访问权限') && d3.text === '', '没有开着 X 的标签页（或页面是扩展更新前打开的）：照实说，并写明怎么办');
   await panel.bringToFront();
 }

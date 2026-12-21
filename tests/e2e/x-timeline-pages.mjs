@@ -12,8 +12,10 @@
 // 点「解读」也不会打开帖子；__scrolls 记页面被滚动的次数。
 
 export const X_TL_PATH = '/xpage/home?tl=ctx';
+/** X 改了标记之后的时间线（卡片、作者栏、操作栏各换一种写法）：核对备用认法和「检查 X 页面」 */
+export const X_TL_ALT_PATH = '/xpage/home?tl=alt';
 
-/** @typedef {{ id: string; el: string; user: string; name: string; text?: string; html?: string; reposter?: { user: string; name: string }; replyTo?: string[]; quote?: { user: string; name: string; text: string }; above?: boolean; below?: boolean; showMore?: boolean; media?: boolean; ad?: boolean; noAvatar?: boolean; broken?: boolean }} Card */
+/** @typedef {{ id: string; el: string; user: string; name: string; text?: string; html?: string; reposter?: { user: string; name: string }; replyTo?: string[]; quote?: { user: string; name: string; text: string }; above?: boolean; below?: boolean; showMore?: boolean; media?: boolean; ad?: boolean; noAvatar?: boolean; broken?: boolean; noMark?: boolean; altUserName?: boolean; noGroup?: boolean; plainBar?: boolean; altQuote?: boolean; splitBar?: boolean }} Card */
 
 /** 时间线上的卡片，按页面顺序。el 是 <article> 的 id */
 export const X_TL = {
@@ -40,6 +42,39 @@ export const X_TL = {
   noAvatar: { id: '2130000000000000051', el: 'c-noavatar', user: 'odd_layout', name: '结构不全', text: '这张卡片没有头像。', noAvatar: true },
   broken: { id: '2130000000000000061', el: 'c-broken', user: 'changed_dom', name: '选择器失效', text: '这张卡片的作者栏换了写法。', broken: true },
 };
+/**
+ * X 改了标记之后的卡片（DECISIONS §120）。el 是 <article> 的 id：
+ * - noMark：<article> 不带 data-testid="tweet"；
+ * - altUserName：作者栏换了标记（作者靠帖子链接认）；
+ * - noGroup：操作栏不再是 role="group"（靠回复 / 转帖 / 喜欢按钮认）；
+ * - plainBar：操作栏既不是 role="group"，按钮也换了标记（徽章放在卡片内容那一栏的末尾）；
+ * - altQuote：引用卡片里的作者栏也换了标记（靠正文和不带链接的时间认）；
+ * - splitBar：操作栏不是 role="group"，里面还分成左右两簇（认到的按钮都在左边那一簇里：要往外取到整排）。
+ */
+export const X_TL_ALT = {
+  noMark: { id: '2130000000000000101', el: 'a-nomark', user: 'plain_article', name: '没有卡片标记', text: '这张卡片的 article 上没有 data-testid。', noMark: true },
+  altUserName: { id: '2130000000000000102', el: 'a-username', user: 'renamed_bar', name: '作者栏改了', text: '作者栏换了标记，作者靠帖子链接认。', altUserName: true, replyTo: ['reply_target'] },
+  noGroup: { id: '2130000000000000103', el: 'a-nogroup', user: 'no_group', name: '操作栏改了', text: '操作栏不再是 role=group。', noGroup: true },
+  plainBar: { id: '2130000000000000104', el: 'a-plainbar', user: 'plain_bar', name: '按钮也改了', text: '操作栏和按钮的标记都换了。', plainBar: true, above: true, below: true },
+  everything: {
+    id: '2130000000000000105',
+    el: 'a-everything',
+    user: 'all_changed',
+    name: '全都改了',
+    text: '卡片、作者栏、操作栏、引用卡片的标记全换了。',
+    noMark: true,
+    altUserName: true,
+    plainBar: true,
+    altQuote: true,
+    quote: { user: 'quoted_alt', name: '被引用的', text: '被引用的原帖正文。' },
+  },
+  splitBar: { id: '2130000000000000108', el: 'a-splitbar', user: 'split_bar', name: '操作栏分两簇', text: '操作栏里分成左右两簇。', noGroup: true, splitBar: true },
+  // 认不出作者：作者栏换了标记，又没有帖子链接
+  ghost: { id: '2130000000000000106', el: 'a-ghost', user: 'no_author', name: '认不出作者', text: '没有作者栏标记，也没有帖子链接。', broken: true },
+  // 找不到放徽章的位置：操作栏认不出，头像也没有
+  lost: { id: '2130000000000000107', el: 'a-lost', user: 'no_anchor', name: '没地方放', text: '操作栏认不出，头像也没有。', plainBar: true, noAvatar: true },
+};
+
 /** 时间线往下滚时新加载出来的一张（window.__appendCard()） */
 export const X_TL_APPENDED = { id: '2130000000000000071', el: 'c-appended', user: 'new_poster', name: '新刷出来的', text: '刚加载出来的帖子。', quote: { user: 'quoted_two', name: '另一个被引用的', text: '第二条被引用的原帖。' } };
 
@@ -50,7 +85,7 @@ const LINE = 'width: 2px; background: rgb(207, 217, 222)';
 function card(c) {
   const userName = c.broken
     ? `<div data-testid="UserName-v2"><a href="/xpage/${c.user}" role="link"><span>${esc(c.name)}</span></a></div>`
-    : `<div data-testid="User-Name"><div><a href="/xpage/${c.user}" role="link"><span><span>${esc(c.name)}</span></span></a></div>` +
+    : `<div data-testid="${c.altUserName ? 'UserName-v2' : 'User-Name'}"><div><a href="/xpage/${c.user}" role="link"><span><span>${esc(c.name)}</span></span></a></div>` +
       `<div><a href="/xpage/${c.user}" role="link" tabindex="-1"><span>@${c.user}</span></a>` +
       (c.ad ? '' : `<span> · </span><a href="/xpage/${c.user}/status/${c.id}" role="link"><time datetime="2026-12-21T04:05:00.000Z">4小时</time></a>`) +
       `</div></div>`;
@@ -71,16 +106,16 @@ function card(c) {
   const showMore = c.showMore ? `<button data-testid="tweet-text-show-more-link" type="button">显示更多</button>` : '';
   const media = c.media ? `<div data-testid="tweetPhoto"><img alt="图像" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="200" height="120"></div>` : '';
   const quote = c.quote
-    ? `<div role="link" tabindex="0" class="quote"><div data-testid="User-Name"><div data-testid="Tweet-User-Avatar" class="mini"></div><span><span>${esc(c.quote.name)}</span></span><span>@${c.quote.user}</span><span>·</span><time datetime="2026-12-21T03:05:00.000Z">1小时</time></div>` +
+    ? `<div role="link" tabindex="0" class="quote"><div data-testid="${c.altQuote ? 'UserName-v2' : 'User-Name'}"><div data-testid="Tweet-User-Avatar" class="mini"></div><span><span>${esc(c.quote.name)}</span></span><span>@${c.quote.user}</span><span>·</span><time datetime="2026-12-21T03:05:00.000Z">1小时</time></div>` +
       `<div data-testid="tweetText"><span>${esc(c.quote.text)}</span></div></div>`
     : '';
   const actions =
-    `<div role="group" aria-label="3 回复、30 喜欢" class="actions"><button data-testid="reply" type="button">回复 3</button><button data-testid="retweet" type="button">转帖</button>` +
-    `<button data-testid="like" type="button">喜欢 30</button><button data-testid="bookmark" type="button">书签</button>` +
+    `<div ${c.noGroup || c.plainBar ? '' : 'role="group" '}aria-label="3 回复、30 喜欢" class="actions">${c.splitBar ? '<div class="cluster">' : ''}<button data-testid="${c.plainBar ? 'act-reply' : 'reply'}" type="button">回复 3</button><button data-testid="${c.plainBar ? 'act-repost' : 'retweet'}" type="button">转帖</button>` +
+    `<button data-testid="${c.plainBar ? 'act-like' : 'like'}" type="button">喜欢 30</button>${c.splitBar ? '</div><div class="cluster">' : ''}<button data-testid="${c.plainBar || c.splitBar ? 'act-save' : 'bookmark'}" type="button">书签</button>` +
     (c.ad ? `<a href="/xpage/${c.user}/status/2095224761861206505/analytics" role="link">701万</a>` : '') +
-    `</div>`;
+    `${c.splitBar ? '</div>' : ''}</div>`;
   return (
-    `<div data-testid="cellInnerDiv"><div><div><article data-testid="tweet" id="${c.el}" tabindex="0" role="article"><div class="inner">${top}` +
+    `<div data-testid="cellInnerDiv"><div><div><article ${c.noMark ? '' : 'data-testid="tweet" '}id="${c.el}" tabindex="0" role="article"><div class="inner">${top}` +
     `<div class="main"><div class="left">${avatar}${c.below ? `<div style="${LINE}; flex-grow: 1"></div>` : ''}</div>` +
     `<div class="right"><div class="header">${userName}<button data-testid="caret" type="button">⋯</button></div>${replyRow}${text}${showMore}${media}${quote}${actions}</div>` +
     `</div></div></article></div></div></div>`
@@ -105,6 +140,7 @@ article { display: block; padding: 0 16px; border-bottom: 1px solid rgb(239, 243
 .header { display: flex; justify-content: space-between; }
 .quote { border: 1px solid rgb(207, 217, 222); border-radius: 16px; padding: 12px; margin-top: 12px; }
 .actions { display: flex; justify-content: space-between; margin-top: 12px; }
+.cluster { display: flex; gap: 24px; }
 `;
 
 const SCRIPT = `
@@ -123,9 +159,13 @@ window.__recycle = (id) => { const cell = document.getElementById(id).closest('[
   const box = document.createElement('div'); box.innerHTML = html; const fresh = box.firstElementChild; fresh.querySelectorAll('[data-tubemuse]').forEach((x) => x.remove()); document.getElementById('timeline').insertBefore(fresh, next); };
 `;
 
-export function xTimelinePage() {
+/** @param {string} [variant] 'alt' = X 改了标记之后的时间线 */
+export function xTimelinePage(variant) {
   const t = X_TL;
-  const cells = [t.standalone, t.quote, t.reply, t.repost, t.t1, t.t2, t.t3, t.convRoot, t.convReply].map(card).join('') + GAP + [t.gapReply, t.media, t.bad, t.ad, t.noAvatar, t.broken].map(card).join('');
+  const cells =
+    variant === 'alt'
+      ? Object.values(X_TL_ALT).map(card).join('')
+      : [t.standalone, t.quote, t.reply, t.repost, t.t1, t.t2, t.t3, t.convRoot, t.convReply].map(card).join('') + GAP + [t.gapReply, t.media, t.bad, t.ad, t.noAvatar, t.broken].map(card).join('');
   return (
     `<!doctype html><html><head><meta charset="utf-8"><title>主页 / X</title><style>${STYLE}</style></head>` +
     `<body><div id="app"><div aria-label="时间线：你的主页时间线"><div id="timeline" style="position: relative">${cells}</div></div></div><script>${SCRIPT}</script></body></html>`

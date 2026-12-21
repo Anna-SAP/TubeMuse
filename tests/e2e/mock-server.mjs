@@ -753,8 +753,9 @@ export function startMockServer() {
       }
       // 仿 X 网页版（/x/ 是 X 官方 API 的 mock）
       if (p.startsWith('/xpage/')) {
-        // ?tl=ctx：「X 上下文解读」用的时间线（x-timeline-pages.mjs）；不带的是片段录制用的那一页
-        const html = p === '/xpage/home' && url.searchParams.get('tl') === 'ctx' ? xTimelinePage() : xPage(p);
+        // ?tl=ctx / ?tl=alt：「X 上下文解读」用的时间线（x-timeline-pages.mjs；alt 是 X 改了标记之后的）；不带的是片段录制用的那一页
+        const tl = p === '/xpage/home' ? url.searchParams.get('tl') : null;
+        const html = tl === 'ctx' || tl === 'alt' ? xTimelinePage(tl) : xPage(p);
         if (!html) return send(404, {});
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         return res.end(html);

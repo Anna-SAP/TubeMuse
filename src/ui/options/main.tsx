@@ -26,6 +26,7 @@ import type { LlmProvider } from '../../services/llm';
 import { appCtx, asAppError, requestYouTubeConnect, useLlmSpend, useQuota, useStore } from '../shared/app';
 import { AuthAttemptNote, ErrorBox, Notice, QuotaMeter } from '../shared/components';
 import { HostAccessBanner } from '../shared/host-access';
+import { XContextDiag } from './XContextDiag';
 
 function Section({ title, children, id }: { title: string; children: ComponentChildren; id?: string }) {
   return (
@@ -964,6 +965,7 @@ function App() {
           <input type="checkbox" data-testid="xcontext-enabled" checked={settings.xContext.enabled} onChange={(e) => updateSection('xContext', { enabled: e.currentTarget.checked })} />
           启用 X 上下文解读（关掉后时间线上的徽章和「解读」按钮都拿掉，脚本不再读时间线）
         </label>
+        <XContextDiag />
       </Section>
 
       <Section title="网络出口" id="egress">
