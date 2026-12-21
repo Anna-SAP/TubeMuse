@@ -3094,3 +3094,29 @@ Web Speech API。检测 `SpeechRecognition.available({processLocally:true})`：�
 - **验证**：单测 `tests/unit/suno-lyrics.test.ts`（用户截图那首的原文整理出来和用户给的样子一字不差；详情栏的结构整理出来一样；换行 / 空白 / 零宽 / 控制字符；标记和歌词挤一行时拆开、`[Chorus][Male]` 拆成相邻两行；空行；文件名；各种原因的提示，含"认不出按钮、没有点"和"点了 2 秒内没展开"；`expanded` 只在从主区读时算数；超长；不合格的 ID）和 `tests/unit/suno.test.ts`（`songPage` 只认合格的 ID）。e2e `tests/e2e/parts/suno.mjs` 加了一段（仿 Suno 页面 `tests/e2e/suno-pages.mjs` 照上面实测的结构加了主区歌词栏、"Styles"栏、详情栏和一首纯音乐；歌词的"… More"点了以后隔一会儿才展开，像 React 重画；页面把点在它上面的次数另记一份）：创作页上没有按钮；折叠着、详情栏没开时替你点"… More"、展开后存下，文件名和内容逐字核对，页面停在展开的样子；详情栏显示这一首时取全文、一下都不点；播放条换成另一首、详情栏跟着显示那首时（用户截图的情况）标出"不是播放条上那首"、替你展开主区、取的是这一页的歌；已展开时不再点；歌词栏正在变时说"页面还在变"、停了再点照常存；点了不展开时等 2 秒照实说、不存；按钮上的字认不出时不点、照实说；纯音乐说没有歌词；全程只点过歌词的"… More"（"Less"、"Styles"的"More"、播放条、详情栏一概没点），侧边栏没向 Suno 发请求。Firefox e2e（`tests/e2e/firefox/run.mjs`）加了一段：Firefox 的内容脚本一样点得开、存下的一样，页面上只有这一下点击。构建时检查：`content-suno.js` 里正好一处 `.click()`。**真实页面**（构建出的扩展装进 Chromium 打开真实的"Paper Margins"歌曲页，未登录；测试脚本在页面上记下每一次点击）：①折叠着、详情栏没开时点下载——页面上只收到一次点击，`isTrusted` 为 false、点在"Lyrics"一栏的"... More"上，3 毫秒后展开，存成 `Paper Margins lyrics.txt`（64 行、2155 字节），和第一版从详情栏读到的那份一字不差，侧边栏写"先替你点了页面上歌词末尾的'… More'展开全文"，页面停在展开的样子（按钮变成"Less"）；②在页面上收起歌词、播放"With Your Blue Cup"并打开它的详情栏（用户截图的情况）再点——同样只点了一下"... More"，存的仍是"Paper Margins"、一字不差，一行"With Your Blue Cup"的歌词都没有；③已展开时再点——一下都没点，照常存；侧边栏只加载了 `cdn2.suno.ai` 的封面图。还要用户手测的见 README"首次测试打卡清单"（登录后自己的歌曲页、改过名的歌）。
 - **CLAUDE.md**：§98 时被权限系统拦下、一直没补上的 Suno 条目这次补上（照实写现状，请用户过目）：§1 加"Suno"一条（收藏、导出导入、这次的下载歌词），§2 加"Suno 网页版"一段（页面脚本读什么、不做什么）；两处都按用户的决定写明"折叠着时替我点一下'… More'，只点这一个"。§2"网络出口"那一句里的 `cdn2.suno.ai`（只作图片加载）仍没写进去，留给用户定。
 - **日后如何替换**：Suno 改版时只看 `src/content/suno.ts` 里认歌词栏的几处（"Lyrics"标题、`aria-expanded`、`aside` 与"Copy lyrics"按钮），e2e 的仿页面照新结构改；要收回"替你点'… More'"，删掉 `readLyrics()` 里展开那一步（折叠着就照实说），并把 `scripts/build.mjs` 里"只许一处 `.click()`"改回一处都不许。
+
+## 114. 版本号：侧边栏标题栏里"TubeMuse"右边显示扩展的版本号（2026-12-21，用户要求；做法由主程定）
+
+- **需求**：用户的截图是 Comet（Chromium 内核）——左边扩展管理页上"TubeMuse 0.1.0.97"，右边开着 TubeMuse 的侧边栏，箭头指着侧边栏最顶端标题栏里"TubeMuse"右边的空白："在侧边栏最顶端的标题栏中，紧跟『TubeMuse』名称右侧，同一行展示当前扩展的版本号。版本号应从扩展的 manifest 中动态读取，与浏览器扩展管理页面显示的版本号保持一致，升级后自动同步。展示样式与现有标题栏协调，保留原有图标、固定按钮和关闭按钮的布局及功能。"产品意图里加了一条（CLAUDE.md 第 1 节）。不联网、不新增权限、不存本机，红线没有变化。
+- **外部事实（2026-12-21 核实）**
+  - 截图里那一栏（图标、"TubeMuse"、固定按钮、关闭按钮）是**浏览器自己的界面**，不是扩展的页面（§102 已经碰到过）：`chrome.sidePanel` 没有改标题的接口，页面里的代码够不着它。
+  - 但它的文字不是写死的扩展名：Chromium 源码 `chrome/browser/ui/extensions/extension_side_panel_coordinator.cc` 里，侧边栏条目的标题是 `extension_->short_name()`（`kSidePanelTitleKey`）——即 manifest 的 **`short_name`**，没写才退回 `name`。查了 116.0.5845.96（本扩展要求的最低版本）、124.0.6367.60 和 main 三处，一直如此。§102 里"标题栏固定显示扩展名（manifest 的 `name`）"说得不准，准确的是"固定显示 manifest 里的 `short_name`，运行时改不了"；日期每天变，仍然只能写在页面里，那一条的结论不变。
+  - `short_name` 在 Chromium 里另外的用处：工具栏上"固定侧边栏"那个动作项的文字（`extension_side_panel_action_item_util.cc`），以及应用启动器、新标签页上的应用图标（只对 Chrome 应用有意义）。扩展管理页显示的是 `name`（实测，见下面"验证"），工具栏图标的提示是 `action.default_title`，都不受影响。官方文档建议 `short_name` 不超过 12 个字符（超了可能被截断），不是硬限制。
+  - Firefox 的侧边栏标题是 `sidebar_action.default_title`，可以用 `sidebarAction.setTitle` 改（§102 已经在用它写日期）。
+- **做法**
+  - **Chrome**：`scripts/build.mjs` 给 Chrome 版 manifest 加 `short_name: "<name> <version>"`（正式版 `TubeMuse 0.1.0.97`），和 `version` 用的是构建脚本里的同一个变量；`name` 不动。浏览器自己从 manifest 读出来画在标题栏里——和扩展管理页的版本号出自同一个 manifest，装上新版本后标题栏自己跟着变，扩展里没有任何一处写死版本号。图标、固定按钮、关闭按钮都是浏览器画的，没有碰。
+  - **Firefox**：`src/ui/sidepanel/today.tsx` 写标题时现读 `chrome.runtime.getManifest().version`，标题从"TubeMuse　日期"变成"TubeMuse 0.1.0.97　日期"（名字、半角空格、版本号，再一个全角空格、日期）。Firefox 版 manifest 不加 `short_name`（用不上），`default_title` 仍是"TubeMuse"——侧边栏关着时「查看 → 侧栏」菜单里只是名字。标题栏窄的时候 Firefox 从末尾截断，版本号排在前面、一直看得见；日期放不下时页面顶部补一行完整日期的逻辑（§102）照旧，量的是带版本号的整段标题。
+  - **写法**：`TubeMuse 0.1.0.97`——和扩展管理页一样（名字、空格、版本号），不加"v"。字体、颜色由浏览器按标题栏的样式画，天然和"TubeMuse"一致。
+  - 页面里的头部（日期行、品牌名、缩放、配额条）一个字没动：标题栏里已经有了，不在页面里再写一份。
+- **和用户原话的出入（汇报里说明了）**：用户说"从 manifest 中动态读取"。Firefox 上是字面意思（页面运行时读 `version`）。Chrome 上页面写不进标题栏，是**浏览器**从 manifest 读（`short_name`），这个字段在构建时由同一个版本号生成——效果相同（和扩展管理页一致、升级后自动变），但读的不是 `version` 这个键本身；e2e 和正式版冒烟守着两者一致。
+- **放弃了的**
+  - **在页面里的品牌名"TubeMuse"后面写版本号**（`chrome.runtime.getManifest().version`，最直白的"动态读取"）：不在用户指的那一栏里，而且 Chrome 上标题栏已经显示了，页面里再写一份是重复。日后哪个 Chromium 分支不认 `short_name` 时，这是退路（见"日后如何替换"）。
+  - **把版本号写进 `name`**：凡是显示扩展名字的地方都变成"TubeMuse 0.1.0.97"，扩展管理页上版本号还会出现两遍。
+  - **Firefox 也写进 manifest 的 `default_title`**：能省掉运行时那一步，但「查看 → 侧栏」菜单、侧边栏切换列表里的名字都会带上版本号；而且 §102 的"关着时改回默认标题"已经有一套，沿用它更简单。
+- **验证**
+  - **真的 Chromium、真的侧边栏**（一次性核对，不进 CI：浏览器自己的界面 Playwright 读不到，只能截屏幕）：Xvfb 里有界面地启动 Chromium 158，装上 `--version=0.1.0.97` 构建的 `dist/`，从扩展页面的一次真实点击里调 `chrome.sidePanel.open`，截整个屏幕——标题栏是"图标 · TubeMuse 0.1.0.97 · 固定按钮 · 关闭按钮"；同一张图里 `chrome://extensions` 上的名字仍是"TubeMuse"。
+  - Chrome e2e（`tests/e2e/parts/today.mjs`）：装上的扩展里 `short_name` = `name + ' ' + version`；页面头部照旧、不含版本号。正式版冒烟（`tests/e2e/smoke-prod.mjs`）：`name` 是"TubeMuse"，`short_name` 是"TubeMuse " + 版本号，版本号和 `dist/manifest.json` 一致。
+  - Firefox e2e（真的 Firefox 161、真的侧边栏，`tests/e2e/firefox/run.mjs`）：标题栏的 `h4` 以"TubeMuse <manifest 的版本号>　"开头，后面是今天的日期；拉窄 / 拉宽、零点闹钟、关上后菜单改回"TubeMuse"、再打开重新写上，都照旧。安装包冒烟（`smoke-xpi.mjs`）：Firefox 版 manifest 没有 `short_name`，默认标题只是名字。
+  - **没能验证的**：Comet 本身（这里没有）。它用的是 Chromium 的侧边栏、截图里标题栏的样子也和 Chrome 一致，按理读同一个 `short_name`；列进了手测清单。
+- **已知影响**：Chrome 工具栏上"固定侧边栏"那个动作项（如果用了）的文字也会是"TubeMuse 0.1.0.97"。`short_name` 超过了文档建议的 12 个字符——侧边栏标题栏放得下（实测），别处可能被截断。
+- **日后如何替换**：想换写法（比如加"v"）——改 `scripts/build.mjs` 里 `short_name` 那一行和 `today.tsx` 的 `titleWithVersion`，两处保持一样。某个浏览器不认 `short_name`——在 `main.tsx` 头部的品牌名后面加一个读 `chrome.runtime.getManifest().version` 的小标签。不想要了——删掉 `short_name` 那一行，`titleWithVersion` 改成只返回名字。

@@ -1366,9 +1366,16 @@ try {
   };
   const DATE_LINE = /^\d{4}年\d{1,2}月\d{1,2}日 · 农历闰?[正二三四五六七八九十冬腊]月[初十廿三][一二三四五六七八九十] · [甲乙丙丁戊己庚辛壬癸][子丑寅卯辰巳午未申酉戌亥]年 · [鼠牛虎兔龙蛇马羊猴鸡狗猪]年 · (今日|明日|\d+天后)\S{2}$/;
   const todays = () => [new Date(), new Date(Date.now() - 60_000)].map((d) => `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`);
-  const dated = await waitTitleBar((st) => st.title.startsWith('TubeMuse　'));
-  const titleLine = dated.title.slice('TubeMuse　'.length);
-  check(dated.title.startsWith('TubeMuse　') && DATE_LINE.test(titleLine) && todays().some((d) => titleLine.startsWith(`${d} · `)), `打开侧边栏：标题栏"TubeMuse"后面是今天的日期——${dated.title}`);
+  // 版本号（DECISIONS §114）：标题栏里"TubeMuse"后面先是版本号——就是 manifest 里的那个（about:addons 显示的同一个值），然后才是日期
+  const installed = await b.run(`const m = browser.runtime.getManifest(); return { version: m.version, title: m.sidebar_action.default_title };`);
+  const TITLE_HEAD = `TubeMuse ${installed.version}　`;
+  const dated = await waitTitleBar((st) => st.title.startsWith(TITLE_HEAD));
+  check(
+    /^\d+(\.\d+){0,3}$/.test(installed.version) && installed.title === 'TubeMuse' && dated.title.startsWith(TITLE_HEAD),
+    `打开侧边栏：标题栏里"TubeMuse"右边紧跟着 manifest 里的版本号（${installed.version}）——${dated.title}`,
+  );
+  const titleLine = dated.title.slice(TITLE_HEAD.length);
+  check(dated.title.startsWith(TITLE_HEAD) && DATE_LINE.test(titleLine) && todays().some((d) => titleLine.startsWith(`${d} · `)), `版本号后面是今天的日期——${dated.title}`);
   // 侧边栏页面里（从同一个扩展的标签页看过去）：标题栏放不下、被浏览器截断时，页面顶部补一行完整的；放得下就不重复
   await b.switchTo(handles.panel);
   const inSidebar = () => b.exec(`const v = browser.extension.getViews({ type: 'sidebar' })[0]; return v ? { width: v.innerWidth, line: v.document.querySelector('[data-testid=today]')?.textContent ?? null } : null;`);
@@ -1406,11 +1413,11 @@ try {
   check(!closed.open, '再点一下：侧边栏关上');
   await ringAlarm();
   const tidied = await waitTitleBar((st) => st.menu === 'TubeMuse');
-  check(tidied.menu === 'TubeMuse', `侧边栏关着时闹钟响：「查看 → 侧栏」菜单里的标题改回"${tidied.menu}"，不留旧日期`);
+  check(tidied.menu === 'TubeMuse', `侧边栏关着时闹钟响：「查看 → 侧栏」菜单里的标题改回"${tidied.menu}"，不留旧日期（菜单里只是名字，不带版本号）`);
   await b.chromeClick(button);
   await waitSidebar(true);
-  const again = await waitTitleBar((st) => st.title.startsWith('TubeMuse　'));
-  check(again.title === dated.title || todays().some((d) => again.title.startsWith(`TubeMuse　${d} · `)), `再打开：标题栏重新写上当时的日期——${again.title}`);
+  const again = await waitTitleBar((st) => st.title.startsWith(TITLE_HEAD));
+  check(again.title === dated.title || todays().some((d) => again.title.startsWith(`${TITLE_HEAD}${d} · `)), `再打开：标题栏重新写上版本号和当时的日期——${again.title}`);
   await b.chromeClick(button);
   await waitSidebar(false);
 } catch (e) {
