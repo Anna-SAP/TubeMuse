@@ -8,6 +8,8 @@
 // - 悬停日期：写在那一行里链接外面（out）、写在链接里面（in）、写在挂在 body 下面的浮层里（float），或一直带着 <time datetime>（time）；
 // - 消息：元素上带 aria-label（label）、消息里一个只给读屏软件看的小标注（mark）、带 data-message-* 属性（attr）、什么标记都没有（layout）；
 // - 消息之间的日期分隔行（"今天""昨天""12月14日"）；消息正文里碰巧写着的日期、指向别的旁聊的链接（都不该被当成列表里的东西）。
+// 2026-12-21 在真实的 muse.ai 上手测后补了一种左侧栏（__sidebarMode('plain')，照用户的截图）：旁聊那几行不是链接、页面上哪儿都没有会话 ID，
+// 行是 role="button" 的 div；选中的（当前打开的）那一行底色不同，并且常驻显示着"2h"这样的相对时间和"⋯"按钮，别的行鼠标停上去才有。
 // 单页应用：在站内点左侧栏，网址先换、消息稍后才到；刷新后列表收回到前 6 个加一个"显示更多"。
 // 页面把自己元素上的点击次数记在 sessionStorage，并记下每次自己渲染后的样子，用来确认 TubeMuse 从不点、不改 Muse 的页面。
 
@@ -141,7 +143,8 @@ const CLIENT = String.raw`
   var DAY = 86400000;
   var clicks = function () { return Number(sessionStorage.getItem('mchat-clicks') || '0'); };
   Object.defineProperty(window, '__nativeClicks', { get: clicks });
-  document.addEventListener('click', function () { sessionStorage.setItem('mchat-clicks', String(clicks() + 1)); }, true);
+  // 只数不是用户自己点的（脚本调 click() / dispatchEvent 出来的）：测试替用户真的点左侧栏时不算
+  document.addEventListener('click', function (e) { if (!e.isTrusted) sessionStorage.setItem('mchat-clicks', String(clicks() + 1)); }, true);
   var snap = function () { window.__rendered = root.innerHTML + '\u0000' + layer.innerHTML; };
 
   // 日期的写法：今天、昨天、更早的是"12月14日"
@@ -160,8 +163,27 @@ const CLIENT = String.raw`
     return t ? { thread: t } : {};
   };
 
+  // 左侧栏的写法：links 是带会话网址的链接（最初猜的）；plain 是照真实页面截图写的——不是链接，页面上没有会话 ID
+  var mode = sessionStorage.getItem('mchat-side') || 'links';
+  window.__sidebarMode = function (m) { mode = m; sessionStorage.setItem('mchat-side', m); renderSide(); };
+  var shownNow = [];
+  function plainSidebar() {
+    var cur = current();
+    shownNow = expanded ? threads : threads.slice(0, DATA.visible);
+    var rows = shownNow.map(function (t) {
+      // bare：选中的那一行没有任何记号（不高亮、不常驻显示日期）——只能靠"用户点了哪一行"对上
+      var active = cur.thread === t && mode !== 'bare';
+      var deco = active || hovering === t.id ? '<span class="d">' + (t.days === 0 ? '2h' : label(t.days)) + '</span><button class="opt" type="button" aria-label="旁聊选项">⋯</button>' : '';
+      return '<div class="item' + (active ? ' on' : '') + '" role="button" tabindex="0"><span class="t">' + esc(t.title) + '</span>' + deco + '</div>';
+    }).join('');
+    return '<div class="item main-chat' + (cur.main && mode !== 'bare' ? ' on' : '') + '" role="button" tabindex="0"><span>主聊天</span></div>' +
+      '<div class="group"><span class="h">旁聊</span><button type="button" aria-label="新旁聊">+</button></div>' +
+      '<div class="list">' + rows + '</div>' + (!expanded && threads.length > DATA.visible ? '<div class="more" role="button" tabindex="0">显示更多</div>' : '');
+  }
+
   // ── 左侧栏 ──
   function sidebar() {
+    if (mode === 'plain' || mode === 'bare') return plainSidebar();
     var cur = current();
     var shown = expanded ? threads : threads.slice(0, DATA.visible);
     var rows = shown.map(function (t) {
@@ -209,6 +231,13 @@ const CLIENT = String.raw`
     Array.prototype.forEach.call(document.querySelectorAll('#threads li'), function (li) {
       li.addEventListener('mouseenter', function () { if (hovering !== li.dataset.id) { hovering = li.dataset.id; renderSide(); } });
       li.addEventListener('mouseleave', function () { if (hovering === li.dataset.id) { hovering = null; renderSide(); } });
+    });
+    // plain：行上没有会话 ID，页面自己按第几行记着是哪个旁聊；点一行就在站内换过去
+    Array.prototype.forEach.call(document.querySelectorAll('.list .item'), function (el, i) {
+      var t = shownNow[i];
+      el.addEventListener('mouseenter', function () { if (hovering !== t.id) { hovering = t.id; renderSide(); } });
+      el.addEventListener('mouseleave', function () { if (hovering === t.id) { hovering = null; renderSide(); } });
+      el.addEventListener('click', function (e) { if (e.target instanceof Element && e.target.closest('.opt')) return; window.__go('/mchat/thread/' + t.id, { delay: 300 }); });
     });
   }
   // 站内跳转：网址和左侧栏先换，消息过 delay 毫秒才到（这之间主区是空的）
@@ -260,6 +289,7 @@ const STYLE =
   `body { margin: 0; font: 14px/1.5 system-ui, sans-serif; } nav { padding: 8px; background: #f4f4f5; } nav a { display: block; padding: 4px 6px; color: #111; text-decoration: none; }` +
   ` nav .on, nav .on > a { font-weight: 700; } .group { display: flex; justify-content: space-between; align-items: center; } .group h2 { font-size: 12px; margin: 6px; color: #666; }` +
   ` #threads { list-style: none; margin: 0; padding: 0; } #threads li { display: flex; align-items: center; gap: 6px; } #threads a { flex: 1; min-width: 0; display: flex; gap: 6px; }` +
+  ` .item { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 6px; cursor: pointer; } .item.on { background: #dcdce0; } .item:hover { background: #e9e9ec; } .more { padding: 4px 6px; color: #555; cursor: pointer; }` +
   ` .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .d { flex: none; font-size: 12px; color: #777; } .opt { flex: none; }` +
   ` main { padding: 8px 12px; } .msg, .turn { margin: 6px 0; } .user .bubble { background: #e8f0ff; } .bubble, .plain { padding: 6px 8px; border-radius: 8px; } .bubble p, .plain p { margin: 0 0 4px; }` +
   ` .day { text-align: center; font-size: 12px; color: #888; } .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }` +

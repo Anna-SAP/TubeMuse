@@ -518,6 +518,7 @@ if (origins.some((o) => /(^|\.)y\.qq\.com$|(^|\.)gtimg\.cn$/i.test(new URL(o).ho
 if (imgOrigins.some((o) => /(^|\.)y\.qq\.com$|(^|\.)gtimg\.cn$/i.test(new URL(o).hostname))) fail('QQ 音乐的域名不应出现在 img-src 里：收藏列表不显示封面（DECISIONS §111）。');
 
 // 「Muse」页（2026-12-21 新增，DECISIONS §115）：注入 muse.ai 的脚本只读网址、左侧栏里各个旁聊的链接 / 标题 / 那一行上的日期，
+// （旁聊不是带网址的链接时：从"旁聊"分组标题往下认那一组行，会话 ID 只从行的属性或"你点开的 / 选中的那一行 = 网址里的这个会话"来，DECISIONS §116）
 // 以及当前打开的这个聊天里最后一条消息的文字，交给扩展后台记在本机。
 // 不得发任何网络请求（不调 Muse 的接口）、不得往页面写任何东西（一个元素都不加、不改文字和属性）、不得点击或模拟事件
 // （不会替你发消息、新建 / 删除 / 归档聊天、点"显示更多"）、不得碰输入框的内容、不得碰播放器或采集声音、
@@ -536,6 +537,8 @@ for (const bad of [
   /setAttribute\(|removeAttribute\(|toggleAttribute\(|classList\.(add|remove|toggle)\(/,
   /\.(textContent|innerText|nodeValue|value|src|href)\s*=[^=]/,
   /\.click\(\)|dispatchEvent\(|\.focus\(\)|\.submit\(\)|\.scrollIntoView\(|\.scrollTo\(/,
+  // 它看着你在左侧栏按下了哪一行（DECISIONS §116），但不拦、不改这次点击
+  /preventDefault\(|stopPropagation\(|stopImmediatePropagation\(/,
   /\.play\(\)|\.pause\(\)|\.load\(\)|\.currentTime\s*=[^=]|\.volume\s*=[^=]|\.muted\s*=[^=]|\.playbackRate\s*=[^=]/,
   /getUserMedia|getDisplayMedia|captureStream|createMediaElementSource/,
   /document\.cookie|cookieStore/,

@@ -10,6 +10,7 @@ import {
   forgetMuseChats,
   isMuseChatId,
   isMuseSite,
+  isMuseUnlinkedId,
   mergeMuseSnapshot,
   museChatIdFromUrl,
   museChatList,
@@ -18,6 +19,7 @@ import {
   museDateText,
   museMessageLabel,
   museOneLine,
+  museUnlinkedId,
   museUpdated,
   parseMuseDate,
   parseMuseSnapshot,
@@ -385,6 +387,149 @@ describe('Muse 聊天：并进本机的列表', () => {
   });
 });
 
+describe('Muse 聊天：左侧栏里旁聊那几行不带会话网址（2026-12-21 在真实的 muse.ai 上手测到的）', () => {
+  // 页面脚本交来的行：没有 id，整行的几段文字都在 link 里；选中的那一行由页面脚本对上网址里的会话 ID
+  const item = (title: string, ...more: string[]) => ({ link: [title, ...more], extra: [] });
+  const bound = (id: string, title: string, ...more: string[]) => ({ id, link: [title, ...more], extra: [] });
+  const titles = (s: MuseChatsState) => list(s).rows.map((r) => r.title);
+
+  it('"~" 开头的键：只给还没对上会话 ID 的旁聊用，和会话 ID 不会撞', () => {
+    const key = museUnlinkedId('2026 告别说唱风格方案');
+    expect(key).toMatch(/^~[0-9a-z]+$/);
+    expect(isMuseUnlinkedId(key)).toBe(true);
+    expect(isMuseChatId(key)).toBe(false);
+    expect(isMuseUnlinkedId(A)).toBe(false);
+    expect(museUnlinkedId('同名', 1)).toBe(`${museUnlinkedId('同名')}-1`);
+    expect(museUnlinkedId('甲')).not.toBe(museUnlinkedId('乙'));
+    expect(museChatIdFromUrl(`https://muse.ai/thread/${key}`)).toBeUndefined();
+  });
+
+  it('快照校验：没有会话 ID 的行要有标题；同名的行都留着', () => {
+    const snap = parseMuseSnapshot({ rows: [item('甲'), { link: [], extra: [] }, item('甲'), { id: 'bad id', link: ['乙'], extra: [] }, bound(A, '丙')] });
+    expect(snap?.rows?.map((r) => [r.id, r.link[0]])).toEqual([
+      [undefined, '甲'],
+      [undefined, '甲'],
+      [A, '丙'],
+    ]);
+  });
+
+  it('那一行的标题和日期：选中的行常驻显示"2h"，日期也可能写在标题前面', () => {
+    expect(readMuseRow(item('2026 告别说唱风格方案', '2h'), NOW, TZ)).toEqual({ title: '2026 告别说唱风格方案', date: { day: TODAY, at: NOW - 2 * HOUR } });
+    expect(readMuseRow(item('监测小红书限时免费活动可行性'), NOW, TZ)).toEqual({ title: '监测小红书限时免费活动可行性' });
+    expect(readMuseRow(item('12月14日', '找到 BBC 原始视频'), NOW, TZ)).toEqual({ title: '找到 BBC 原始视频', date: { day: '2026-12-14' } });
+    // 只有一段：它是标题，哪怕长得像日期
+    expect(readMuseRow(item('今天'), NOW, TZ)).toEqual({ title: '今天' });
+  });
+
+  it('用户报的问题：以前只按会话 ID 记下的旁聊（没有标题，显示成"旁聊 8699cee7…"）——读到左侧栏、对上选中的那一行后，显示标题', () => {
+    const X = '8699cee7-7102-4b48-bb3a-67615f555c8d';
+    // 升级前的状态：打开过这个旁聊，读到了最后一条，但左侧栏的列表一个都没认出来
+    let s = merge(emptyMuseChatsState(), { conversation: { id: X, text: '今晚 21:00 的热点叙事歌来了', how: 'label', role: 'assistant' } });
+    expect(list(s).rows.find((r) => r.chat.id === X)?.title).toBe('旁聊 8699cee7…');
+    // 左侧栏读到了，选中的行还没稳定下来（没对上）：标题都列出来了；以前记的那一条不当成"不在了"，总数以左侧栏为准
+    s = merge(s, { rows: [item('Dax 背景和 Elon Musk 互动'), item('2026 告别说唱风格方案', '2h'), item('监测小红书限时免费活动可行性')] }, NOW + 1000);
+    expect(list(s).sideCount).toBe(3);
+    expect(list(s).gone).toEqual([]);
+    expect(list(s).unlinked).toBe(3);
+    expect(s.chats[X]?.goneSince).toBeUndefined();
+    // 对上了：这个旁聊有了标题，只按标题记着的那一条并进来（不出现两次），左侧栏上的日期也带过来
+    s = merge(s, { rows: [item('Dax 背景和 Elon Musk 互动'), bound(X, '2026 告别说唱风格方案', '2h'), item('监测小红书限时免费活动可行性')] }, NOW + 3000);
+    const l = list(s);
+    expect(l.rows.map((r) => [r.title, r.unlinked, r.date])).toEqual([
+      ['Dax 背景和 Elon Musk 互动', true, undefined],
+      ['2026 告别说唱风格方案', false, '2026/12/21'],
+      ['监测小红书限时免费活动可行性', true, undefined],
+      ['主聊天', false, undefined],
+    ]);
+    expect(l.sideCount).toBe(3);
+    expect(l.unlinked).toBe(2);
+    expect(s.chats[X]).toMatchObject({ title: '2026 告别说唱风格方案', order: 1, sideDay: TODAY, last: { text: '今晚 21:00 的热点叙事歌来了' } });
+    expect(Object.keys(s.chats).filter(isMuseUnlinkedId)).toHaveLength(2);
+  });
+
+  it('对上之后换到别的页面（那一行不再是选中的，又没有会话 ID 了）：靠标题认回同一个旁聊，不多出一条', () => {
+    let s = merge(emptyMuseChatsState(), { rows: [item('甲'), bound(A, '乙', '2h'), item('丙')] });
+    s = merge(s, { rows: [item('甲'), item('乙'), item('丙')] }, NOW + MIN);
+    expect(titles(s)).toEqual(['甲', '乙', '丙', '主聊天']);
+    expect(s.chats[A]).toMatchObject({ title: '乙', order: 1 });
+    expect(list(s).unlinked).toBe(2);
+    // 再打开另一个：两个都对上了
+    s = merge(s, { rows: [bound(B, '甲', '刚刚'), item('乙'), item('丙')], conversation: { id: B, text: '甲的最后一句', how: 'label' } }, NOW + 2 * MIN);
+    expect(list(s).rows.map((r) => [r.chat.id, r.title])).toEqual([
+      [B, '甲'],
+      [A, '乙'],
+      [museUnlinkedId('丙'), '丙'],
+      [MUSE_MAIN_ID, '主聊天'],
+    ]);
+    // 「逐个读一遍」只读有网址的；没对上的不在内
+    expect(museChatsToRead(list(s))).toEqual([A, MUSE_MAIN_ID]);
+  });
+
+  it('鼠标划过没对上的那一行：日期照样记下；之后对上会话 ID，日期不丢', () => {
+    let s = merge(emptyMuseChatsState(), { rows: [item('甲'), item('乙', '12月14日')] });
+    expect(list(s).rows.map((r) => [r.title, r.date])).toEqual([
+      ['甲', undefined],
+      ['乙', '2026/12/14'],
+      ['主聊天', undefined],
+    ]);
+    s = merge(s, { rows: [item('甲'), bound(A, '乙')] }, NOW + MIN);
+    expect(s.chats[A]).toMatchObject({ title: '乙', sideDay: '2026-12-14' });
+    expect(Object.keys(s.chats).filter(isMuseUnlinkedId)).toEqual([museUnlinkedId('甲')]);
+  });
+
+  it('同名的两个旁聊各算各的；对上其中一个，另一个还在', () => {
+    let s = merge(emptyMuseChatsState(), { rows: [item('新旁聊的标题'), item('新旁聊的标题'), item('别的')] });
+    expect(list(s).sideCount).toBe(3);
+    expect(Object.keys(s.chats).filter(isMuseUnlinkedId).sort()).toEqual([museUnlinkedId('别的'), museUnlinkedId('新旁聊的标题'), museUnlinkedId('新旁聊的标题', 1)].sort());
+    s = merge(s, { rows: [bound(A, '新旁聊的标题'), item('新旁聊的标题'), item('别的')] }, NOW + MIN);
+    expect(list(s).sideCount).toBe(3);
+    expect(list(s).rows.filter((r) => r.title === '新旁聊的标题').map((r) => r.unlinked)).toEqual([false, true]);
+  });
+
+  it('在 Muse 里改了名：对上过的那个先留着（不当成不在了），按新标题再对上后合成一条', () => {
+    let s = merge(emptyMuseChatsState(), { rows: [bound(A, '旧名'), item('别的')], conversation: { id: A, text: '说过的话', how: 'label' } });
+    s = merge(s, { rows: [item('新名'), item('别的')] }, NOW + MIN);
+    expect(s.chats[A]).toMatchObject({ title: '旧名' });
+    expect(s.chats[A]?.goneSince).toBeUndefined();
+    expect(list(s).sideCount).toBe(2);
+    s = merge(s, { rows: [bound(A, '新名'), item('别的')] }, NOW + 2 * MIN);
+    // 谁都没有日期时：主聊天在最前，旁聊照左侧栏的顺序（和 Muse 左侧栏一样）
+    expect(titles(s)).toEqual(['主聊天', '新名', '别的']);
+    expect(s.chats[A]?.last?.text).toBe('说过的话');
+  });
+
+  it('只按标题记着的：列表读全了而它不在就不留；列表没展开完（还有"显示更多"）时留着', () => {
+    let s = merge(emptyMuseChatsState(), { rows: [item('甲'), item('乙'), item('丙')] });
+    s = merge(s, { rows: [item('甲'), item('乙')], more: true }, NOW + MIN);
+    expect(titles(s)).toEqual(['主聊天', '甲', '乙', '丙']);
+    s = merge(s, { rows: [item('甲'), item('乙')] }, NOW + 2 * MIN);
+    expect(titles(s)).toEqual(['主聊天', '甲', '乙']);
+    expect(list(s).gone).toEqual([]);
+  });
+
+  it('后来左侧栏每一行都带着会话 ID 了：只按标题记着的那些并进去，总数不再单独记', () => {
+    let s = merge(emptyMuseChatsState(), { rows: [item('甲', '昨天'), item('乙')] });
+    expect(s.sideCount).toBe(2);
+    s = merge(s, { rows: [row(A, '甲'), row(B, '乙')] }, NOW + MIN);
+    expect(s.sideCount).toBeUndefined();
+    expect(Object.keys(s.chats).sort()).toEqual([A, B, MUSE_MAIN_ID].sort());
+    expect(s.chats[A]?.sideDay).toBe('2026-12-20');
+    expect(list(s).unlinked).toBe(0);
+  });
+
+  it('存进本机的、页面脚本告诉侧边栏的，都照样校验', () => {
+    const s = merge(emptyMuseChatsState(), { rows: [item('甲'), bound(A, '乙')] });
+    expect(sanitizeMuseChatsState(JSON.parse(JSON.stringify(s)))).toEqual(s);
+    const broken = { ...s, sideCount: -1, chats: { ...s.chats, '~zz': { id: '~zz', title: '', firstSeenAt: 1 }, '~!': { id: '~!', title: '坏键', firstSeenAt: 1 } } };
+    const clean = sanitizeMuseChatsState(broken);
+    expect(Object.keys(clean.chats).sort()).toEqual(Object.keys(s.chats).sort());
+    expect(clean.sideCount).toBeUndefined();
+    expect(sanitizeMuseTabState({ enabled: true, rows: 5, unlinked: 4, more: false, current: A })).toEqual({ enabled: true, rows: 5, unlinked: 4, more: false, current: A });
+    expect(sanitizeMuseTabState({ enabled: true, rows: 0, more: false, error: 'TypeError: x is not a function' })).toEqual({ enabled: true, rows: 0, more: false, error: 'TypeError: x is not a function' });
+    expect(sanitizeMuseTabState({ enabled: true, rows: 2, unlinked: 'x', error: 5 })).toEqual({ enabled: true, rows: 2, more: false });
+  });
+});
+
 describe('Muse 聊天：列表（需求 1–4）', () => {
   function sample(): MuseChatsState {
     let s = merge(emptyMuseChatsState(), {
@@ -401,7 +546,7 @@ describe('Muse 聊天：列表（需求 1–4）', () => {
     expect(l.rows).toHaveLength(5);
   });
 
-  it('2. 全部聊天（含主聊天）按更新时间从新到旧；日期写成 YYYY/MM/DD；不知道日期的排在最后', () => {
+  it('2. 全部聊天（含主聊天）按更新时间从新到旧；日期写成 YYYY/MM/DD；不知道日期的不显示日期', () => {
     const l = list(sample());
     expect(l.rows.map((r) => [r.chat.id, r.date])).toEqual([
       [MUSE_MAIN_ID, '2026/12/21'],
@@ -413,11 +558,34 @@ describe('Muse 聊天：列表（需求 1–4）', () => {
     expect(museDateText('2026-01-05')).toBe('2026/01/05');
   });
 
-  it('2. 同一天里：知道确切时刻的按时刻；否则按 Muse 左侧栏自己的顺序（它把最近聊过的排在上面）', () => {
+  it('2. 同一天里：按 Muse 左侧栏自己的顺序（它把最近聊过的排在上面，比这边记下的时刻可靠）；主聊天在同一天的最前', () => {
     let s = merge(emptyMuseChatsState(), { rows: [row(A, '甲', '今天'), row(B, '乙', '今天'), row(C, '丙', '今天')] });
     expect(list(s).rows.map((r) => r.chat.id)).toEqual([A, B, C, MUSE_MAIN_ID]);
-    s = merge(s, { rows: [row(A, '甲', '3小时前'), row(B, '乙', '5分钟前'), row(C, '丙', '1小时前')] }, NOW + MIN);
+    s = merge(s, { rows: [row(B, '乙', '5分钟前'), row(C, '丙', '1小时前'), row(A, '甲', '3小时前')] }, NOW + MIN);
     expect(list(s).rows.map((r) => r.chat.id)).toEqual([B, C, A, MUSE_MAIN_ID]);
+    // 记下的时刻和左侧栏的顺序打架时（"2h"是读到那一刻往前推的，很粗），听左侧栏的
+    s = merge(s, { rows: [row(A, '甲', '3小时前'), row(B, '乙', '5分钟前'), row(C, '丙', '1小时前')] }, NOW + 2 * MIN);
+    expect(list(s).rows.map((r) => r.chat.id)).toEqual([A, B, C, MUSE_MAIN_ID]);
+    s = merge(s, { conversation: { id: MUSE_MAIN_ID, text: '主聊天', how: 'label', mark: '今天' } }, NOW + 3 * MIN);
+    expect(list(s).rows.map((r) => r.chat.id)).toEqual([MUSE_MAIN_ID, A, B, C]);
+  });
+
+  it('2. 不知道日期的旁聊（Muse 只在悬停时显示日期）不显示日期，排序跟着左侧栏的顺序：排在上面离它最近、知道日期的那个后面', () => {
+    // 左侧栏从上到下：甲（今天）、乙（没划过）、丙（没划过）、丁（12月14日）、戊（没划过）
+    const E = 'eeeeeeee-5555-4666-8777-888899990000';
+    let s = merge(emptyMuseChatsState(), { rows: [row(A, '甲', '2h'), row(B, '乙'), row(C, '丙'), row(D, '丁', '12月14日'), row(E, '戊')] });
+    expect(list(s).rows.map((r) => [r.chat.id, r.date])).toEqual([
+      [A, '2026/12/21'],
+      [B, undefined],
+      [C, undefined],
+      [D, '2026/12/14'],
+      [E, undefined],
+      [MUSE_MAIN_ID, undefined],
+    ]);
+    expect(list(s).rows.filter((r) => r.today).map((r) => r.chat.id)).toEqual([A]);
+    // 上面一个知道日期的都没有：排在下面离它最近的那个前面
+    s = merge(emptyMuseChatsState(), { rows: [row(B, '乙'), row(D, '丁', '12月14日'), row(A, '甲', '12月1日')] });
+    expect(list(s).rows.map((r) => r.chat.id)).toEqual([B, D, A, MUSE_MAIN_ID]);
   });
 
   it('3. 每条带最后一条消息；读过之后又有更新的标出来', () => {
@@ -431,7 +599,8 @@ describe('Muse 聊天：列表（需求 1–4）', () => {
     const tomorrow = dayKey(NOW + 24 * HOUR, TZ);
     const b = list(s, tomorrow).rows.find((r) => r.chat.id === B);
     expect(b).toMatchObject({ stale: true, today: true, date: '2026/12/22' });
-    expect(museChatsToRead(list(s, tomorrow))).toEqual([B, A, D, C]);
+    // C 没有日期：跟着左侧栏的顺序排在 A 后面（A 是 12/21，D 是 12/20）
+    expect(museChatsToRead(list(s, tomorrow))).toEqual([B, A, C, D]);
   });
 
   it('4. 更新日期是今天的标成"今天"（整条显示为蓝色）；过了午夜就不再是', () => {

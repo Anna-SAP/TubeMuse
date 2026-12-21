@@ -47,6 +47,7 @@ export async function museChats(t) {
           id: li.getAttribute('data-id') ?? '',
           main: li.getAttribute('data-main') === 'true',
           today: li.getAttribute('data-today') === 'true',
+          unlinked: li.getAttribute('data-unlinked') === 'true',
           date: date?.textContent ?? '',
           hint: date?.title ?? '',
           title: title?.textContent ?? '',
@@ -127,11 +128,12 @@ export async function museChats(t) {
 
   console.log('\n[Muse：需求 2——全部聊天（含主聊天）按更新时间从新到旧，日期是 YYYY/MM/DD；需求 4——今天更新的是蓝色]');
   const sorted = await rows();
-  const expectOrder = ['main', T.today.id, T.yest.id, T.two.id, T.timed.id, T.week.id, T.ten.id, T.old.id, T.quiet.id];
+  // 没划过的那个（不知道日期）跟着 Muse 左侧栏的顺序：排在左侧栏里它上面那个（3 天前的）后面
+  const expectOrder = ['main', T.today.id, T.yest.id, T.two.id, T.timed.id, T.quiet.id, T.week.id, T.ten.id, T.old.id];
   check(JSON.stringify(sorted.map((r) => r.id)) === JSON.stringify(expectOrder), `顺序：${sorted.map((r) => `${r.title.slice(0, 6)} ${r.date}`).join(' → ')}`);
   const dated = sorted.filter((r) => r.id !== T.quiet.id);
   check(dated.every((r) => /^\d{4}\/\d{2}\/\d{2}$/.test(r.date)) && dated.map((r) => r.date).join() === [0, 0, 1, 2, 3, 7, 10, 40].map(ymd).join(), `每条带更新日期，格式 YYYY/MM/DD：${dated.map((r) => r.date).join('、')}`);
-  check(sorted.at(-1)?.id === T.quiet.id && sorted.at(-1)?.date === '日期未知', '不知道日期的（从没划过、聊天里也没有日期）排在最后，照实写"日期未知"');
+  check(sorted.find((r) => r.id === T.quiet.id)?.date === '日期未知', '不知道日期的（从没划过、聊天里也没有日期）照实写"日期未知"，位置跟着 Muse 左侧栏的顺序');
   const blue = sorted.filter((r) => r.today);
   check(blue.map((r) => r.id).join() === ['main', T.today.id].join() && blue.every((r) => r.allBlue), '今天更新的两个（主聊天、今天聊过的旁聊）整条是蓝色：日期、标题、最后一条');
   check(
@@ -254,6 +256,104 @@ export async function museChats(t) {
   await panel.getByTestId('muse-tab-status').filter({ hasText: '这一页不是聊天页' }).waitFor({ timeout: 10_000 });
   check((await panel.getByTestId('muse-current').count()) === 0, '资源库不是聊天页：没有哪一行标着"当前页"');
 
+  console.log('\n[Muse：真实页面的写法（2026-12-21 手测到的）——左侧栏的旁聊不是链接、页面上没有会话 ID → 标题照样读到，不再显示成"旁聊 xxxxxxxx…"]');
+  // 重新加载（仿页面回到最初的 8 个旁聊、列表收起），把左侧栏换成照真实页面截图写的那一种，再清空本机记的（之前都是按链接读到的）：页面脚本会把这一页重新交一遍
+  await page.reload();
+  await page.waitForLoadState();
+  await page.evaluate(() => /** @type {any} */ (window).__sidebarMode('plain'));
+  await page.evaluate((path) => /** @type {any} */ (window).__go(path), MUSE_APP_PATH);
+  if (!(await panel.getByTestId('muse-clear').isVisible())) await panel.getByTestId('muse-help').locator('summary').click();
+  await panel.getByTestId('muse-clear').click();
+  await panel.getByTestId('muse-clear-yes').click();
+  await panel.waitForFunction((n) => document.querySelectorAll('[data-testid="muse-list"] > [data-testid="muse-chat"][data-unlinked="true"]').length === n, MUSE_VISIBLE, { timeout: 15_000 });
+  await waitCount(MUSE_VISIBLE);
+  check(true, '清空这份列表之后不用刷新 Muse 的页面：页面脚本把这一页读到的重新交了一遍');
+  const plainTitles = () => page.evaluate(() => [...document.querySelectorAll('.list .item .t')].map((el) => el.textContent ?? ''));
+  const sideRows = async () => (await rows()).filter((r) => !r.main);
+  check((await page.evaluate(() => document.querySelectorAll('#side a[href]').length)) === 0, '这种左侧栏里一个链接都没有（行是 role="button" 的 div，页面上没有会话 ID）');
+  const p1 = await sideRows();
+  check(
+    JSON.stringify(p1.map((r) => r.title)) === JSON.stringify(await plainTitles()) && p1.every((r) => r.unlinked && r.href === '' && !r.title.startsWith('旁聊 ')),
+    `用户报的问题：标题都读到了，顺序和 Muse 左侧栏一样（${p1.map((r) => r.title.slice(0, 6)).join('、')}）；还没有网址的不是链接`,
+  );
+  const stPlain = await status();
+  check(stPlain.includes(`读到 ${MUSE_VISIBLE} 个旁聊`) && stPlain.includes('只读到标题') && stPlain.includes('显示更多'), `这一页的情况照实说：${stPlain}`);
+  check(p1.every((r) => !r.read && r.line === '') && ((await panel.getByTestId('muse-summary').textContent()) ?? '').includes('只读到了标题'), '只读到标题的旁聊：说明要在 Muse 里点开一次才读得到最后一条');
+  await page.evaluate(() => /** @type {any} */ (window).__more());
+  await waitCount(ALL.length);
+  check(!(await status()).includes('显示更多'), '"显示更多"不是按钮也认得出；展开后总数完整');
+
+  console.log('\n[Muse：打开一个旁聊 → 左侧栏里选中的那一行和网址里的会话对上：有了网址、最后一条、日期；别的行不受影响]');
+  await page.evaluate((path) => /** @type {any} */ (window).__go(path, { delay: 400 }), museThreadPath(T.yest.id));
+  await rowLoc(T.yest.id).waitFor({ timeout: 15_000 });
+  await waitLine(T.yest.id, '锚定效应');
+  const yest2 = await row(T.yest.id);
+  check(yest2?.title === T.yest.title && !yest2.unlinked && yest2.current && yest2.href.endsWith(museThreadPath(T.yest.id)), `打开的那个旁聊对上了：标题「${yest2?.title}」，可以从这里打开，标着"当前页"`);
+  check(yest2?.date === ymd(T.yest.days), `选中的那一行上常驻显示的日期也读到了：${yest2?.date}`);
+  const p2 = await sideRows();
+  check(p2.length === ALL.length && p2.filter((r) => r.unlinked).length === ALL.length - 1 && new Set(p2.map((r) => r.title)).size === p2.length, '总数没变、没有哪个旁聊出现两次；其余的仍只有标题');
+
+  console.log('\n[Muse：鼠标划过另一行（它也显示出日期）→ 记下它的日期，但不会把它错当成当前打开的那个]');
+  await page.locator('.list .item', { hasText: T.ten.title }).hover();
+  await panel.waitForFunction(([title, d]) => [...document.querySelectorAll('[data-testid="muse-chat"]')].some((li) => li.querySelector('[data-testid="muse-title"]')?.textContent === title && li.querySelector('[data-testid="muse-date"]')?.textContent === d), [T.ten.title, ymd(T.ten.days)], { timeout: 10_000 });
+  await page.waitForTimeout(2500);
+  const p3 = await sideRows();
+  check(p3.find((r) => r.title === T.ten.title)?.unlinked === true && (await row(T.yest.id))?.title === T.yest.title && p3.filter((r) => !r.unlinked).length === 1, '划过的那一行只记了日期；当前聊天还是原来那个，没有对错');
+  await page.mouse.move(600, 880);
+
+  console.log('\n[Muse：再打开另一个（消息里带着一个指向别的旁聊的链接）→ 它也对上；之前对上的那个靠标题认回来，不多出一条]');
+  await page.evaluate((path) => /** @type {any} */ (window).__go(path, { delay: 400 }), museThreadPath(T.week.id));
+  await rowLoc(T.week.id).waitFor({ timeout: 15_000 });
+  await waitLine(T.week.id, '建议订周五晚上的');
+  const p4 = await sideRows();
+  check(
+    p4.length === ALL.length && p4.filter((r) => !r.unlinked).map((r) => r.id).sort().join() === [T.yest.id, T.week.id].sort().join() && (await row(T.week.id))?.title === T.week.title && (await row(T.yest.id))?.read === true,
+    '两个都有网址和最后一条了；消息里那个指向别的旁聊的链接没有被当成列表',
+  );
+  check(((await panel.getByTestId('muse-read-all').textContent()) ?? '').includes('（1 个）'), '「逐个读一遍」只算有网址的（主聊天 1 个）；只有标题的不在内');
+
+  check((await panel.getByTestId('muse-tab-status').getAttribute('data-error')) === 'false', '状态行里没有"读页面时出错了"：左侧栏和当前聊天都读成了');
+
+  console.log('\n[Muse：这种页面的结构摘要——说明是按"旁聊"分组标题找的、选中的是第几行；不含标题和内容]');
+  await panel.getByTestId('muse-diag').click();
+  await panel.waitForFunction(() => /** @type {HTMLTextAreaElement | null} */ (document.querySelector('[data-testid="muse-diag-text"]'))?.value.includes('分组标题找'), undefined, { timeout: 5000 });
+  const diag2 = await panel.getByTestId('muse-diag-text').inputValue();
+  check(diag2.includes(`找到 ${ALL.length} 行`) && /选中的行：第 \d+ 行/.test(diag2) && diag2.includes('属性里带 UUID 的 0 行'), `摘要：${diag2.split('\n')[2]?.slice(0, 90)}…`);
+  check(ALL.every((x) => !diag2.includes(x.title)) && !diag2.includes(T.week.id) && !diag2.includes('周五'), '摘要里没有聊天的标题、内容和会话 ID');
+
+  console.log('\n[Muse：选中的那一行没有任何记号（不高亮、不常驻显示日期）→ 你在左侧栏点哪一行、网址随即换成哪个会话，就对上哪个]');
+  await page.evaluate(() => /** @type {any} */ (window).__sidebarMode('bare'));
+  await page.waitForTimeout(2500);
+  check((await sideRows()).filter((r) => !r.unlinked).length === 2 && (await page.evaluate(() => document.querySelectorAll('#side .on, #side .d').length)) === 0, '这种左侧栏里看不出哪一行选中着；之前对上的两个还在');
+  // 测试替用户真的点一下左侧栏里的那一行（TubeMuse 自己不点：它只看着）
+  await page.locator('.list .item', { hasText: T.two.title }).click();
+  await rowLoc(T.two.id).waitFor({ timeout: 15_000 });
+  await waitLine(T.two.id, '先做三组');
+  const two2 = await row(T.two.id);
+  check(two2?.title === T.two.title && !two2.unlinked && two2.current, `点开的那个旁聊对上了：标题「${two2?.title}」，有最后一条，标着"当前页"`);
+  const p6 = await sideRows();
+  check(p6.length === ALL.length && p6.filter((r) => !r.unlinked).length === 3 && new Set(p6.map((r) => r.title)).size === p6.length, '总数没变、没有哪个旁聊出现两次');
+  // 按的是另一行里的"⋯"（不换聊天），随后网址因为别的原因换了：不能把那一行错绑到新的会话上
+  await page.locator('.list .item', { hasText: T.ten.title }).hover();
+  await page.locator('.list .item', { hasText: T.ten.title }).locator('.opt').click();
+  await page.evaluate((path) => /** @type {any} */ (window).__go(path, { delay: 300 }), museThreadPath(T.old.id));
+  await rowLoc(T.old.id).waitFor({ timeout: 15_000 });
+  await page.mouse.move(600, 880);
+  await page.waitForTimeout(3500);
+  const old2 = await row(T.old.id);
+  const p7 = await sideRows();
+  check(
+    old2?.title !== T.ten.title && p7.find((r) => r.title === T.ten.title)?.unlinked === true && p7.find((r) => r.title === T.old.title)?.unlinked === true,
+    `按"⋯"不算点那一行：没有错绑（这个会话还没对上标题，显示为「${old2?.title}」；它的标题那一行还在）`,
+  );
+  check((await status()).includes('只读到标题'), `这一页的情况照实说：${await status()}`);
+
+  console.log('\n[Muse：换回带链接的左侧栏 → 只按标题记着的并进按会话 ID 记的，不留重复]');
+  await page.evaluate(() => /** @type {any} */ (window).__sidebarMode('links'));
+  await panel.waitForFunction(() => document.querySelectorAll('[data-testid="muse-chat"][data-unlinked="true"]').length === 0, undefined, { timeout: 10_000 });
+  const p5 = await sideRows();
+  check(p5.length === ALL.length && p5.every((r) => !r.unlinked && r.href !== '') && (await row(T.ten.id))?.date === ymd(T.ten.days), '每个旁聊一条、都有网址；之前只按标题记下的日期带过来了');
+
   console.log('\n[Muse：红线——不点 Muse 的任何东西、不往页面加东西、不改页面、不向 Muse 发请求]');
   await page.mouse.move(210, 880);
   await page.waitForTimeout(300);
@@ -265,13 +365,15 @@ export async function museChats(t) {
   check(untouched && (await page.evaluate(() => document.body.childElementCount)) === bodyChildren, 'Muse 页面上一个元素都没加、页面自己渲染出的内容原样未动；输入框没碰');
   check((await page.evaluate(() => /** @type {HTMLTextAreaElement | null} */ (document.querySelector('textarea'))?.value ?? '')) === '', '输入框里什么都没写');
   const museReqs = requests.slice(reqStart).filter((r) => r.path.startsWith('/mchat'));
-  const pagePaths = new Set([MUSE_APP_PATH, ...ALL.map((x) => museThreadPath(x.id))]);
+  // 资源库那一页是测试自己在上面重新加载过一次（标签页自己的跳转）
+  const pagePaths = new Set([MUSE_APP_PATH, MUSE_LIBRARY_PATH, ...ALL.map((x) => museThreadPath(x.id))]);
   const foreign = museReqs.filter((r) => r.method !== 'GET' || !pagePaths.has(r.path));
   check(museReqs.length > 0 && foreign.length === 0, `仿 Muse 收到的请求只有打开页面本身（标签页自己的跳转），没有 TubeMuse 另外发去的：${[...new Set(foreign.map((r) => `${r.method} ${r.path}`))].join(', ') || '无'}`);
   check(panelRequests.length === 0, `侧边栏没向 Muse 发任何请求（${panelRequests.join(', ') || '无'}）`);
   panel.off('request', onPanelRequest);
+  const beforeClose = (await rows()).length;
   await page.close();
   await panel.bringToFront();
   await panel.getByTestId('muse-tab-status').filter({ hasText: '不是 Muse' }).waitFor({ timeout: 8000 });
-  check((await rows()).length === ALL.length, '关掉 Muse 的标签页：之前读到的列表还在（记在本机）');
+  check(beforeClose === ALL.length + 1 && (await rows()).length === beforeClose, '关掉 Muse 的标签页：之前读到的列表还在（记在本机）');
 }
