@@ -15,6 +15,7 @@ import { emptyXhsState, sanitizeXhsState, type XhsState } from '../core/xhs';
 import { emptyBiliState, sanitizeBiliState, sanitizePartsCache, sanitizePubdateCache, type BiliPartsCache, type BiliPubdateCache, type BiliState } from '../core/bili';
 import { emptySunoState, sanitizeSunoState, type SunoState } from '../core/suno';
 import { emptyQqMusicState, sanitizeQqMusicState, type QqMusicState } from '../core/qqmusic';
+import { emptyMuseChatsState, sanitizeMuseChatsState, type MuseChatsState } from '../core/muse-chats';
 import { emptyEmailState, sanitizeEmailState, type EmailScores, type EmailState, type EmailVerdicts } from '../core/email';
 import { emptyXyzSaved, sanitizeXyzSaved, type XyzListen, type XyzSaved, type XyzSnapshotRecord, type XyzTranscript } from '../core/xyz';
 import { defaultXyzFollows, sanitizeXyzFollows, type XyzFollowState } from '../core/xyz-follow';
@@ -133,6 +134,7 @@ export function mergeSettings(stored: unknown): Settings {
     bili: { ...d.bili, ...(s.bili as object) },
     suno: { ...d.suno, ...(s.suno as object) },
     qqMusic: { ...d.qqMusic, ...(s.qqMusic as object) },
+    museChats: { ...d.museChats, ...(s.museChats as object) },
     email: { ...d.email, ...(s.email as object) },
     muse: { ...d.muse, ...(s.muse as object) },
     xyz: { ...d.xyz, ...(s.xyz as object) },
@@ -233,6 +235,11 @@ export const stores = {
   suno: new Store<SunoState>('suno', emptySunoState, sanitizeSunoState),
   /** QQ 音乐：收进 TubeMuse 的单曲（按网址里的歌曲 ID）与各自的标签；只有歌名、歌手、专辑，没有音频和封面（只存在本机，与 QQ 音乐账号里的收藏无关；DECISIONS §111） */
   qqMusic: new Store<QqMusicState>('qqMusic', emptyQqMusicState, sanitizeQqMusicState),
+  /**
+   * 「Muse」页：在 Muse 网页版上读到的聊天列表——主聊天和各个旁聊的标题、更新日期、最后一条消息的文字（DECISIONS §115）。
+   * 是页面脚本在你开着 muse.ai 时从页面上读来的，只存在本机；不是从 Muse 的接口取的
+   */
+  museChats: new Store<MuseChatsState>('museChats', emptyMuseChatsState, sanitizeMuseChatsState),
   /** eMails：收藏的文章与各自的标签（只存在本机，与邮箱、Medium 账号无关） */
   emailSaved: new Store<EmailState>('emailSaved', emptyEmailState, sanitizeEmailState),
   /** eMails：大模型给每篇文章打的分（按文章缓存：同一篇隔天再出现时不再花钱） */

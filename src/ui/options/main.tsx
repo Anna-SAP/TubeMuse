@@ -941,6 +941,17 @@ function App() {
         </label>
       </Section>
 
+      <Section title="24. Muse 聊天列表" id="musechats">
+        <p class="muted small">
+          在 Muse 网页版（muse.ai）开着时：页面上的脚本读左侧栏里的主聊天和各个旁聊（会话 ID、标题、鼠标停上去时显示的日期），以及当前打开的这个聊天的最后一条消息，交给扩展记在本机；侧边栏「Muse」页据此列出全部聊天——旁聊总数、按更新时间从新到旧、每条的更新日期和最后一条消息，今天更新过的显示为蓝色。
+          脚本不发任何网络请求（不调 Muse 的接口）、不往页面加东西、不点击 Muse 的任何按钮，不会替你发消息、新建、删除或归档聊天。读到的内容只存在本机（随"导出全部数据"和"清空"），不发给任何地方。「逐个读一遍」只在你点的时候让 Muse 那个标签页依次打开各个聊天。
+        </p>
+        <label class="inline">
+          <input type="checkbox" data-testid="musechats-enabled" checked={settings.museChats.enabled} onChange={(e) => updateSection('museChats', { enabled: e.currentTarget.checked })} />
+          启用 Muse 聊天列表（关掉后页面脚本不再读 muse.ai 上的任何东西，已经记下的列表保留，可在「Muse」页清空）
+        </label>
+      </Section>
+
       <Section title="网络出口" id="egress">
         <p class="muted small">本扩展只会连接以下地址（由内容安全策略强制限制）：</p>
         <ul class="small">
@@ -1014,6 +1025,9 @@ function App() {
         </p>
         <p class="muted small" data-testid="egress-qqmusic-script">
           注入 QQ 音乐网页版（y.qq.com）的脚本只认单曲页：读网址里的歌曲 ID、页面头上的 canonical 链接（认页面是不是按这一首出的），以及单曲页顶上的歌名、歌手名和专辑名，交给侧边栏「QQ」页收藏；歌词、评论、别的歌和页面数据不读。它不发任何网络请求，不往页面写任何东西，不点击 QQ 音乐的任何按钮，不碰播放器，不碰 Cookie、本地存储和你的登录状态。
+        </p>
+        <p class="muted small" data-testid="egress-musechats-script">
+          注入 Muse 网页版（muse.ai）的脚本只读：网址（这一页是主聊天还是哪个旁聊）、左侧栏里各个旁聊的链接、标题和那一行上的日期，以及当前打开的这个聊天里最后一条消息的文字，交给扩展后台记在本机，供侧边栏「Muse」页列出来；别的消息、资源库、设置等页面不读。它不发任何网络请求，不往页面写任何东西，不点击 Muse 的任何按钮，不碰输入框，不碰 Cookie、本地存储和你的登录状态。扩展也不向 muse.ai 发任何请求。
         </p>
         {!IS_FIREFOX && (
           <p class="muted small" data-testid="egress-voice-script">

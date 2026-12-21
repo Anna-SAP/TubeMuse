@@ -15,7 +15,7 @@ import { CLIP_MSG, type ClipTabState } from './core/clips';
 import { recordSavedClip } from './services/clip-service';
 import { MULTICC_MSG } from './core/multi-captions';
 import { multiCcVideoLanguage } from './services/multi-captions-service';
-import { BILI_PAGES, DOUYIN_PAGES, IG_PAGES, IQIYI_PAGES, KUBB_PAGES, QQ_PAGES, XHS_PAGES, XYZ_PAGES, X_PAGES, YOUKU_PAGES } from './config/endpoints';
+import { BILI_PAGES, DOUYIN_PAGES, IG_PAGES, IQIYI_PAGES, KUBB_PAGES, MUSE_PAGES, QQ_PAGES, XHS_PAGES, XYZ_PAGES, X_PAGES, YOUKU_PAGES } from './config/endpoints';
 import { XYZ_MSG, XYZ_PORT, isXyzMediaUrl } from './core/xyz';
 import { ingestXyzListen, readAudioWindow, xyzSession, type XyzWindowReply } from './services/xyz-service';
 import { toAppError } from './services/errors';
@@ -23,6 +23,8 @@ import { XHS_MSG } from './core/xhs';
 import { applyXhsFromPage, type XhsReply } from './services/xhs-service';
 import { BILI_MSG, type BiliPartsReply, type BiliPubdateReply } from './core/bili';
 import { applyBiliFromPage, lookupBiliParts, lookupBiliPubdates, type BiliReply } from './services/bili-service';
+import { MUSE_CHATS_MSG } from './core/muse-chats';
+import { ingestMuseSnapshot } from './services/muse-chats-service';
 import { IS_FIREFOX } from './platform';
 import { resetClosedSidebarTitles, TODAY_TITLE_ALARM } from './services/today-title';
 import { DUB_MSG, DUB_PORT, type DubPortReply, type DubTabState } from './core/dub';
@@ -164,12 +166,17 @@ function fromXyzPage(sender: chrome.runtime.MessageSender): boolean {
   return sender.id === chrome.runtime.id && !!sender.tab && !!sender.url && XYZ_PAGES.some((p) => sender.url!.startsWith(p));
 }
 
-/** 本扩展自己的页面（设置页、侧边栏），不是注入网页的脚本 */
 /** 注入了换声脚本的页面：片段录制支持的那些站（YouTube 与各视频站；爱奇艺除外，换声脚本没有注入它，见 DECISIONS §107） */
 function fromVoiceSwapPage(sender: chrome.runtime.MessageSender): boolean {
   return fromTrackedSite(sender) || fromXhsPage(sender) || fromXPage(sender) || fromKubbPage(sender) || fromIgPage(sender) || fromDouyinPage(sender) || fromBiliPage(sender) || fromYoukuPage(sender) || fromQqPage(sender);
 }
 
+/** 来自 Muse 网页版的页面脚本（「Muse」页的聊天列表，DECISIONS §115） */
+function fromMusePage(sender: chrome.runtime.MessageSender): boolean {
+  return sender.id === chrome.runtime.id && !!sender.tab && !!sender.url && MUSE_PAGES.some((p) => sender.url!.startsWith(p));
+}
+
+/** 本扩展自己的页面（设置页、侧边栏），不是注入网页的脚本 */
 function fromExtensionPage(sender: chrome.runtime.MessageSender): boolean {
   return sender.id === chrome.runtime.id && !!sender.url && sender.url.startsWith(chrome.runtime.getURL(''));
 }
@@ -239,6 +246,12 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: Au
     if (!fromBiliPage(sender)) return false;
     keepAlive(() => lookupBiliParts(ctx, (m as { bvid?: unknown }).bvid)).then(sendResponse, () => sendResponse({ ok: false, error: '查分 P 的上传时间时出了意外错误' }));
     return true;
+  }
+  // 「Muse」页（DECISIONS §115）：Muse 页面上读到的聊天列表、当前聊天的最后一条。页面内容不可信，校验后只记在本机；不向 Muse 发任何请求
+  if (m?.type === MUSE_CHATS_MSG.snapshot) {
+    if (!fromMusePage(sender)) return false;
+    void ingestMuseSnapshot(ctx, (m as { snapshot?: unknown }).snapshot).catch(() => undefined);
+    return false;
   }
   // 小宇宙：收听记录（累计值，可重复上报）
   if (m?.type === XYZ_MSG.listen) {

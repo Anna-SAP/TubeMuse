@@ -19,7 +19,7 @@
   --no-soft: #fbe5e3;
   --ref: #6d6862;
   --ref-soft: #efedea;
-  /* 宝蓝色：小宇宙"关注的节目"里今天发布的单集（DECISIONS §109） */
+  /* 宝蓝色：小宇宙"关注的节目"里今天发布的单集（DECISIONS §109）；「Muse」页里今天更新过的聊天（DECISIONS §115） */
   --royal: #4169e1;
   --radius: 8px;
   --shadow: 0 1px 2px rgb(0 0 0 / 0.06);
@@ -2342,6 +2342,134 @@ a.bili-up:hover {
 }
 .xhs-latest {
   margin-top: 6px;
+}
+
+/* ── 「Muse」页：Muse 的聊天列表（DECISIONS §115）── */
+.muse-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 6px 0;
+}
+.muse-tools p {
+  flex-basis: 100%;
+  margin: 0;
+}
+.muse-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+.muse-row {
+  position: relative;
+  padding: 6px 0;
+  border-top: 1px solid var(--border);
+}
+.muse-row-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.muse-date {
+  flex: none;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.muse-title {
+  min-width: 0;
+  font-weight: 650;
+  color: var(--text);
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.muse-title:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.muse-row-head .badge,
+.muse-row-head .btn {
+  flex: none;
+}
+/* 最后一条消息：只占一行；放不下时鼠标停上去（或键盘移到它上面）在下面展开全文 */
+.muse-last {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 2px;
+  font-size: 12.5px;
+  color: var(--muted);
+  outline: none;
+}
+.muse-last:focus-visible .muse-last-line {
+  text-decoration: underline dotted;
+}
+.muse-last-line {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.muse-last-none {
+  font-style: italic;
+}
+.muse-stale {
+  flex: none;
+  font-size: 11px;
+  color: var(--warn);
+}
+.muse-full {
+  display: none;
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  z-index: 20;
+  margin-top: -2px;
+  max-height: 60vh;
+  overflow: auto;
+  padding: 8px 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.18);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.muse-last:hover .muse-full,
+.muse-last:focus-within .muse-full {
+  display: block;
+}
+/* 今天更新过的聊天：整条（日期、标题、最后一条）宝蓝色；鼠标停在标题上仍是宝蓝色，只加下划线 */
+.muse-today .muse-date,
+.muse-today .muse-title,
+.muse-today .muse-title:hover,
+.muse-today .muse-last,
+.muse-today .muse-last-line {
+  color: var(--royal);
+}
+.muse-gone,
+.muse-help {
+  margin-top: 12px;
+}
+.muse-gone summary,
+.muse-help summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+textarea.muse-diag {
+  width: 100%;
+  margin: 6px 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
 }
 .xhs-latest-empty {
   margin: 6px 0 0;

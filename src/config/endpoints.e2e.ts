@@ -79,26 +79,40 @@ export const SUNO_IMAGE_ORIGINS: readonly string[] = ['https://cdn2.suno.ai', MO
 export const QQ_MUSIC_PAGES: readonly string[] = ['https://y.qq.com/', `${MOCK}/qqmusic/`];
 export const QQ_MUSIC_SONG_BASE = `${MOCK}/qqmusic/n/ryqq_v2/songDetail/`;
 
+/** e2e：本机 mock 的 /mchat/ 下是仿 Muse 网页版的页面（主聊天是 /mchat/，旁聊是 /mchat/thread/<会话 ID>；结构是推测的，见 tests/e2e/muse-pages.mjs） */
+// 写成一次标了"无副作用"的调用：带 ${MOCK} 的模板字符串打包器不敢当成没用的东西摇掉，别的站的页面脚本里就会留下 Muse 的网址（构建时检查不许）
+export const MUSE_PAGES: readonly string[] = /* @__PURE__ */ musePages();
+function musePages(): string[] {
+  return ['https://muse.ai/', `${MOCK}/mchat/`];
+}
+export const MUSE_APP_BASE = `${MOCK}/mchat/`;
+
 /** e2e：故事不读的站，加上本机 mock 里仿这些站的路径（仿 YouTube 播放页是 /watch 与 /shorts/；仿新闻页在 /news/，不在这里） */
-export const STORY_SKIP_PAGES: readonly string[] = [
-  'https://www.youtube.com/',
-  'https://m.youtube.com/',
-  'https://music.youtube.com/',
-  `${MOCK}/watch`,
-  `${MOCK}/shorts/`,
-  ...XHS_PAGES,
-  ...EMAIL_PAGES,
-  ...KUBB_PAGES,
-  ...IG_PAGES,
-  ...DOUYIN_PAGES,
-  ...BILI_PAGES,
-  ...YOUKU_PAGES,
-  ...QQ_PAGES,
-  ...IQIYI_PAGES,
-  ...XYZ_PAGES,
-  ...SUNO_PAGES,
-  ...QQ_MUSIC_PAGES,
-];
+// 写成一次标了"无副作用"的调用：只有侧边栏用得到这份名单，打包注入网页的脚本时整份丢掉——
+// 别的站的页面脚本里不该出现 muse.ai 的地址（构建时检查，见 scripts/build.mjs 里「问 muse」那一段）
+export const STORY_SKIP_PAGES: readonly string[] = /* @__PURE__ */ storySkipPages();
+function storySkipPages(): string[] {
+  return [
+    'https://www.youtube.com/',
+    'https://m.youtube.com/',
+    'https://music.youtube.com/',
+    `${MOCK}/watch`,
+    `${MOCK}/shorts/`,
+    ...XHS_PAGES,
+    ...EMAIL_PAGES,
+    ...KUBB_PAGES,
+    ...IG_PAGES,
+    ...DOUYIN_PAGES,
+    ...BILI_PAGES,
+    ...YOUKU_PAGES,
+    ...QQ_PAGES,
+    ...IQIYI_PAGES,
+    ...XYZ_PAGES,
+    ...SUNO_PAGES,
+    ...QQ_MUSIC_PAGES,
+    ...MUSE_PAGES,
+  ];
+}
 
 /** e2e："打开 muse.ai"打开的是本机 mock 的一个空页面，测试不出网 */
 export const MUSE_CHAT_URL = `${MOCK}/muse/`;
