@@ -1,5 +1,6 @@
 // 「Muse」页（DECISIONS §115）：会话 ID 与链接、页面上的日期怎么认、页面脚本交来的快照的校验与合并、
-// 列表的顺序 / 日期格式 / "今天更新"、"亲眼看到新消息"的判断、设置与导出清空；日期后面的时刻 HH:MM（DECISIONS §117）。
+// 列表的顺序 / 日期格式 / "今天更新"、"亲眼看到新消息"的判断、设置与导出清空；日期后面的时刻 HH:MM（DECISIONS §117）；
+// 播放器上的时间（"0:00"）不当成最后一条（DECISIONS §119）。
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS, MUSE_CHATS } from '../../src/config/defaults';
 import {
@@ -18,6 +19,8 @@ import {
   museClockText,
   museChatsToRead,
   museDateText,
+  museIsPlayerClock,
+  museMessageBody,
   museMessageLabel,
   museOneLine,
   museUnlinkedId,
@@ -810,6 +813,98 @@ describe('Muse 聊天：日期后面的时刻 HH:MM（2026-12-21，DECISIONS §1
       [A, undefined],
       [B, '15:30'],
     ]);
+  });
+});
+
+describe('Muse 聊天：播放器上的时间不是最后一条（2026-12-21 手测：最后一条读成了"Muse：0:00"，DECISIONS §119）', () => {
+  it('认得出播放器上的时间：一个、一对、带负号的、带小时的；别的不算', () => {
+    for (const t of ['0:00', '00:00', ' 0:00 ', '3:21', '1:02:03', '0:00 / 3:21', '0:00／3:21', '0:00 | 3:21', '0:003:21', '0:00 1:12', '-1:05', '−1:05', '０：００']) expect(museIsPlayerClock(t), t).toBe(true);
+    for (const t of ['', ' ', '0', '0:0', '12', '今天 14:05', '下午 2:05', '0:00 开场', '比分 2:1', '歌词文件在这里。', '0:00 / 3:21 / 5:00 / 7:00', '1x', 'a0:00', null, undefined, 0]) {
+      expect(museIsPlayerClock(t), String(t)).toBe(false);
+    }
+  });
+
+  it('消息元素里只有播放器上的时间（和读屏标注）：不是消息的内容，给空串', () => {
+    expect(museMessageBody('0:00')).toBe('');
+    expect(museMessageBody('助手消息：\n0:00')).toBe('');
+    expect(museMessageBody('助手消息：0:00', { clocks: ['0:00'] })).toBe('');
+    expect(museMessageBody('0:00\n3:21')).toBe('');
+    expect(museMessageBody('0:00 / 3:21', { clocks: ['0:00', '3:21'] })).toBe('');
+    expect(museMessageBody('  \n ')).toBe('');
+    expect(museMessageBody(undefined)).toBe('');
+  });
+
+  it('整条消息里带着播放器：页面上独占一个小元素的那几个时间各去掉一行，文字和分段原样留着', () => {
+    expect(museMessageBody('歌词文件在这里。\n歌词双语版.txt\n0:00', { clocks: ['0:00'] })).toBe('歌词文件在这里。\n歌词双语版.txt');
+    expect(museMessageBody('助手消息：\n0:00\n歌词文件在这里。', { clocks: ['0:00'] })).toBe('歌词文件在这里。');
+    expect(museMessageBody('第一段\n\n第二段\n0:001:12', { clocks: ['0:00', '1:12'] })).toBe('第一段\n\n第二段');
+    expect(museMessageBody('第一段\n0:00 / 3:21\n第二段', { clocks: ['0:00', '3:21'] })).toBe('第一段\n第二段');
+  });
+
+  it('正文里自己占一行的时间是消息的内容：页面没说它是播放器上的，就留着；一个元素最多抵一行（从后往前）', () => {
+    expect(museMessageBody('会议时间：\n9:30')).toBe('会议时间：\n9:30');
+    expect(museMessageBody('0:00\n开场白\n0:00', { clocks: ['0:00'] })).toBe('0:00\n开场白');
+    expect(museMessageBody('0:00 开场\n1:30 副歌')).toBe('0:00 开场\n1:30 副歌');
+    // 没有冒号时间的文字原样返回（只去掉标注和首尾空白）
+    expect(museMessageBody(' 用户消息：好的，就这么办 ')).toBe('好的，就这么办');
+  });
+
+  it('消息上 <time> 写的时间照旧在开头或末尾时去掉；再去播放器上的时间', () => {
+    expect(museMessageBody('写完了前两节。\n0:001:12\n12月18日', { times: ['12月18日'], clocks: ['0:00', '1:12'] })).toBe('写完了前两节。');
+    expect(museMessageBody('14:05\n好的', { times: ['14:05'] })).toBe('好的');
+  });
+
+  it('后台再挡一次：整段只是播放器上的时间的"最后一条"不收（旧版页面脚本交来的"0:00"）', () => {
+    expect(parseMuseSnapshot({ conversation: { id: A, text: '0:00', how: 'label', role: 'assistant' } })).toBeUndefined();
+    expect(parseMuseSnapshot({ conversation: { id: A, text: ' 0:00 / 3:21 ', how: 'attr' } })).toBeUndefined();
+    expect(parseMuseSnapshot({ conversation: { id: A, text: '0:00 开场', how: 'label' } })?.conversation?.text).toBe('0:00 开场');
+  });
+
+  it('认出了最后一条、但它没有读得到的文字（语音、图片、文件）：照实记成"没有文字"，带着是谁说的；按布局猜的不算', () => {
+    const snap = parseMuseSnapshot({ conversation: { id: A, text: '', blank: true, how: 'label', role: 'assistant', cut: true } });
+    expect(snap?.conversation).toEqual({ id: A, text: '', blank: true, how: 'label', role: 'assistant' });
+    // 没明说 blank 的空文字、按布局猜的、整段只是播放器时间又没说 blank 的：都不收
+    expect(parseMuseSnapshot({ conversation: { id: A, text: '', how: 'label' } })).toBeUndefined();
+    expect(parseMuseSnapshot({ conversation: { id: A, text: '', blank: true, how: 'layout' } })).toBeUndefined();
+    // 说了 blank、文字却是播放器上的时间：按没有文字记
+    expect(parseMuseSnapshot({ conversation: { id: A, text: '0:00', blank: true, how: 'attr' } })?.conversation).toEqual({ id: A, text: '', blank: true, how: 'attr' });
+    // 说了 blank 却带着文字：以文字为准
+    expect(parseMuseSnapshot({ conversation: { id: A, text: '好的', blank: true, how: 'label' } })?.conversation).toEqual({ id: A, text: '好的', how: 'label' });
+
+    let s = merge(emptyMuseChatsState(), { rows: [row(A, '歌词')], conversation: { id: A, text: '好的', how: 'label', role: 'user' } });
+    s = merge(s, { conversation: { id: A, text: '', blank: true, how: 'label', role: 'assistant' } }, NOW + MIN);
+    expect(s.chats[A]?.last).toEqual({ text: '', blank: true, readAt: NOW + MIN, how: 'label', role: 'assistant' });
+    // 算读过了：不再排进"逐个读一遍"
+    expect(museChatsToRead(list(s))).not.toContain(A);
+    // 同样的再来一遍不白写；之后读到了文字就换成文字
+    expect(merge(s, { conversation: { id: A, text: '', blank: true, how: 'label', role: 'assistant' } }, NOW + 2 * MIN)).toBe(s);
+    s = merge(s, { conversation: { id: A, text: '歌词文件在这里。', how: 'label', role: 'assistant' } }, NOW + 3 * MIN);
+    expect(s.chats[A]?.last).toEqual({ text: '歌词文件在这里。', readAt: NOW + 3 * MIN, how: 'label', role: 'assistant' });
+  });
+
+  it('以前记在本机的"0:00"：读出来时不要了（等下一次重新读），别的原样；"没有文字"的记法存得住', () => {
+    const raw = {
+      chats: {
+        [A]: { id: A, title: '歌词', firstSeenAt: NOW, order: 0, sideDay: TODAY, last: { text: '0:00', readAt: NOW, how: 'label', role: 'assistant' } },
+        [B]: { id: B, title: '旅行', firstSeenAt: NOW, order: 1, last: { text: '0:00 开场', readAt: NOW, how: 'label' } },
+        [C]: { id: C, title: '语音', firstSeenAt: NOW, order: 2, last: { text: '', blank: true, readAt: NOW, how: 'attr', role: 'user' } },
+        [D]: { id: D, title: '空的', firstSeenAt: NOW, order: 3, last: { text: '', readAt: NOW, how: 'attr' } },
+      },
+      sidebarAt: NOW,
+    };
+    const s = sanitizeMuseChatsState(raw);
+    expect(s.chats[A]).toMatchObject({ title: '歌词', sideDay: TODAY });
+    expect(s.chats[A]?.last).toBeUndefined();
+    expect(s.chats[B]?.last?.text).toBe('0:00 开场');
+    expect(s.chats[C]?.last).toEqual({ text: '', blank: true, readAt: NOW, how: 'attr', role: 'user' });
+    expect(s.chats[D]?.last).toBeUndefined();
+    // 没读到最后一条的那个重新排进"逐个读一遍"
+    expect(museChatsToRead(list(s))).toContain(A);
+  });
+
+  it('页面脚本告诉侧边栏：最后一条认出来了但没读到文字', () => {
+    expect(sanitizeMuseTabState({ enabled: true, rows: 3, more: false, conversation: { how: 'label', settled: true, blank: true } })?.conversation).toEqual({ how: 'label', settled: true, blank: true });
+    expect(sanitizeMuseTabState({ enabled: true, rows: 3, more: false, conversation: { how: 'label', settled: true, blank: 'yes' } })?.conversation).toEqual({ how: 'label', settled: true });
   });
 });
 

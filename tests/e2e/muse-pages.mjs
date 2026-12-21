@@ -21,9 +21,13 @@ export const museThreadPath = (/** @type {string} */ id) => `/mchat/thread/${id}
 export const MUSE_MAIN_LAST = ['早上好！今天有三件事值得留意：第一，上午十点的评审会需要你带上上周整理的数据；', '第二，下午记得把旅行计划里的机票订掉，价格这两天在涨；', '第三，晚上留半小时复盘本周的读书笔记，这样周末可以轻松一点。'];
 
 /**
- * @typedef {{ r: 'user' | 'assistant'; p: string[]; extra?: string; days?: number } | { divider: number }} MuseItem
+ * @typedef {{ r: 'user' | 'assistant'; p: string[]; extra?: string; days?: number; shape?: 'head' | 'beside' | 'voice' } | { divider: number }} MuseItem
  * @typedef {{ id: string; title: string; days: number; hover: 'out' | 'in' | 'float' | 'time' | 'none'; style: 'label' | 'mark' | 'attr' | 'layout'; items: MuseItem[] }} MuseThread
  */
+
+/** 消息里的朗读 / 音频播放器：一个没有字的按钮和播放位置（2026-12-21 真实页面上最后一条被读成了"Muse：0:00"，DECISIONS §119） */
+const PLAYER = '<div class="player"><button type="button" aria-label="朗读"></button><span class="clock">0:00</span></div>';
+const PLAYER_PAIR = '<div class="player"><button type="button" aria-label="播放"></button><span class="clock">0:00</span><span class="clock">1:12</span></div>';
 
 /** 旁聊，按 Muse 左侧栏的顺序（最近聊过的在上）。days：几天前更新的。前 6 个默认显示，后 2 个在"显示更多"后面 @type {Record<'today' | 'yest' | 'two' | 'timed' | 'quiet' | 'week' | 'ten' | 'old', MuseThread>} */
 export const MUSE_THREADS = {
@@ -36,7 +40,8 @@ export const MUSE_THREADS = {
     style: 'mark',
     items: [
       { r: 'assistant', p: ['方案 A 是把标签加在「QQ」后面。'] },
-      { r: 'user', p: ['好的，就这么办'] },
+      // 语音输入的那种：标注和播放器（"0:00"）在消息的小标题栏里，文字在它旁边（2026-12-21 手测后补，DECISIONS §119）
+      { r: 'user', p: ['好的，就这么办'], shape: 'head' },
     ],
   },
   yest: {
@@ -74,7 +79,8 @@ export const MUSE_THREADS = {
     style: 'attr',
     items: [
       { r: 'user', p: ['周报写到哪了？'] },
-      { r: 'assistant', p: ['写完了前两节。'] },
+      // 消息里带着一个音频播放器（当前位置和总时长挨着写）
+      { r: 'assistant', p: ['写完了前两节。'], extra: PLAYER_PAIR },
     ],
   },
   quiet: {
@@ -108,7 +114,8 @@ export const MUSE_THREADS = {
     style: 'label',
     items: [
       { r: 'user', p: ['红烧肉要炖多久？'] },
-      { r: 'assistant', p: ['小火四十分钟左右。'] },
+      // 带标注的那个元素只是消息里的朗读播放器（看得见的字只有"0:00"），正文在它旁边；同一块里还有一个时长"0:07"（不是日期分隔行）
+      { r: 'assistant', p: ['小火四十分钟左右。'], shape: 'beside' },
     ],
   },
   old: {
@@ -125,7 +132,7 @@ export const MUSE_THREADS = {
 };
 
 /** 主聊天：左侧栏里没有它的日期；消息之间有日期分隔行，最后一个是"今天" @type {MuseItem[]} */
-const MAIN_ITEMS = [{ divider: 3 }, { r: 'user', p: ['帮我想想这周的安排'] }, { r: 'assistant', p: ['好的，先列三件事。'] }, { divider: 0 }, { r: 'user', p: ['早上好，今天有什么要注意的？'] }, { r: 'assistant', p: MUSE_MAIN_LAST }];
+const MAIN_ITEMS = [{ divider: 3 }, { r: 'user', p: ['帮我想想这周的安排'] }, { r: 'assistant', p: ['好的，先列三件事。'] }, { divider: 0 }, { r: 'user', p: ['早上好，今天有什么要注意的？'] }, { r: 'assistant', p: MUSE_MAIN_LAST, extra: PLAYER }];
 
 /** 默认显示几个旁聊（其余在"显示更多"后面） */
 export const MUSE_VISIBLE = 6;
@@ -208,8 +215,21 @@ const CLIENT = String.raw`
 
   // ── 消息（几种写法）──
   var WHO = { user: '用户消息：', assistant: '助手消息：' };
+  var PLAYER = '<div class="player"><button type="button" aria-label="朗读"></button><span class="clock">0:00</span></div>';
   function message(style, m, i) {
     var body = m.p.map(function (x) { return '<p>' + esc(x) + '</p>'; }).join('') + (m.extra || '');
+    // 带播放器的几种写法（m.shape；2026-12-21 手测后补，DECISIONS §119）
+    // voice：整条只有一个播放器，没有文字（语音消息）
+    if (m.shape === 'voice') {
+      var only = '<div class="player"><button type="button" aria-label="播放"></button><span class="clock">0:00</span><span class="clock">0:07</span></div>';
+      if (style === 'label') return '<div class="msg ' + m.r + '" role="group" aria-label="' + WHO[m.r] + '">' + only + '</div>';
+      if (style === 'attr') return '<div class="msg ' + m.r + '" data-message-id="m' + i + '" data-message-author-role="' + m.r + '">' + only + '</div>';
+      return '<div class="msg ' + m.r + '"><span class="sr-only">' + WHO[m.r] + '</span>' + only + '</div>';
+    }
+    // head：只给读屏软件看的标注和播放器在消息的小标题栏里，正文在标题栏旁边
+    if (m.shape === 'head') return '<div class="msg ' + m.r + '"><div class="head"><span class="sr-only">' + WHO[m.r] + '</span>' + PLAYER + '</div><div class="bubble">' + body + '</div></div>';
+    // beside：带 aria-label 的元素只是播放器，正文在它旁边；同一块里另有一个时长
+    if (m.shape === 'beside') return '<div class="turn"><div class="player" role="group" aria-label="' + esc(WHO[m.r] + m.p.join(' ')) + '"><button type="button" aria-label="朗读"></button><span class="clock">0:00</span></div><div class="bubble">' + body + '</div><div class="meta"><span>0:07</span></div></div>';
     if (style === 'label') return '<div class="msg ' + m.r + '" role="group" aria-label="' + esc(WHO[m.r] + m.p.join(' ')) + '"><div class="bubble">' + body + '</div></div>';
     if (style === 'mark') return '<div class="msg ' + m.r + '"><span class="sr-only">' + WHO[m.r] + '</span><div class="bubble">' + body + '</div></div>';
     if (style === 'attr') return '<div class="msg ' + m.r + '" data-message-id="m' + i + '" data-message-author-role="' + m.r + '"><div class="bubble">' + body + '</div>' + (m.days !== undefined ? '<time datetime="' + iso(m.days) + '">' + label(m.days) + '</time>' : '') + '</div>';
@@ -281,6 +301,13 @@ const CLIENT = String.raw`
     };
     setTimeout(tick, 400);
   };
+  // 当前聊天里多出一条现成的消息（不是一个字一个字出来的）；m.shape 见 message()
+  window.__put = function (m) {
+    var cur = current();
+    var key = cur.main ? 'main' : cur.thread.id;
+    (extra[key] = extra[key] || []).push(m);
+    renderMain();
+  };
   renderSide();
   renderMain();
 })`;
@@ -293,7 +320,7 @@ const STYLE =
   ` #threads { list-style: none; margin: 0; padding: 0; } #threads li { display: flex; align-items: center; gap: 6px; } #threads a { flex: 1; min-width: 0; display: flex; gap: 6px; }` +
   ` .item { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 6px; cursor: pointer; } .item.on { background: #dcdce0; } .item:hover { background: #e9e9ec; } .more { padding: 4px 6px; color: #555; cursor: pointer; }` +
   ` .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .d { flex: none; font-size: 12px; color: #777; } .opt { flex: none; }` +
-  ` main { padding: 8px 12px; } .msg, .turn { margin: 6px 0; } .user .bubble { background: #e8f0ff; } .bubble, .plain { padding: 6px 8px; border-radius: 8px; } .bubble p, .plain p { margin: 0 0 4px; }` +
+  ` main { padding: 8px 12px; } .msg, .turn { margin: 6px 0; } .user .bubble { background: #e8f0ff; } .bubble, .plain { padding: 6px 8px; border-radius: 8px; } .player { display: flex; gap: 6px; font-size: 12px; color: #666; } .player button { width: 16px; height: 16px; } .bubble p, .plain p { margin: 0 0 4px; }` +
   ` .day { text-align: center; font-size: 12px; color: #888; } .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }` +
   ` .tip { position: fixed; left: 40px; bottom: 8px; padding: 6px 8px; background: #222; color: #fff; border-radius: 6px; pointer-events: none; } textarea { width: 100%; box-sizing: border-box; }`;
 

@@ -75,6 +75,26 @@ function Last({ r, timeZone }: { r: MuseChatRow; timeZone: string }) {
     );
   }
   const who = last.role ? `${MUSE_ROLE_TEXT[last.role]}：` : '';
+  if (last.blank) {
+    return (
+      <div
+        class="muse-last muse-last-none"
+        data-testid="muse-last"
+        data-read="true"
+        data-blank="true"
+        title="认出了最后一条消息，但它里面没有读得到的文字：多半是语音、图片或文件。播放器上的时间（0:00 这种）不算消息的内容；TubeMuse 也不把它上一条当成最后一条。"
+      >
+        <span class="muse-last-line" data-testid="muse-last-line">
+          {who}（这一条没有读到文字：可能是语音、图片或文件）
+        </span>
+        {r.stale && (
+          <span class="muse-stale" data-testid="muse-stale" title="这一条是在最近一次更新之前读到的，可能已经不是最后一条了：在 muse.ai 打开它，或点上面的“逐个读一遍”">
+            读于 {museDateText(dayKey(last.readAt, timeZone)).slice(5)}，之后有更新
+          </span>
+        )}
+      </div>
+    );
+  }
   return (
     <div class="muse-last" data-testid="muse-last" data-read="true" tabIndex={0} onMouseEnter={measure} onFocus={measure}>
       <span class="muse-last-line" ref={line} data-testid="muse-last-line">
@@ -178,7 +198,7 @@ function TabStatus({ tab }: { tab: MuseTabState | null | undefined }) {
       {tab.rows > 0 ? `这一页：左侧栏里读到 ${tab.rows} 个旁聊` : tab.error ? '这一页：旁聊列表没读到' : '这一页：没找到旁聊列表（让 Muse 的左侧栏显示出来；要先登录）'}
       {tab.unlinked ? `（其中 ${tab.unlinked} 个只读到标题：Muse 的左侧栏里没有它们的网址，在 Muse 里点开哪个，哪个就对上）` : ''}
       {tab.more ? '，列表下面还有"显示更多"没展开——在 Muse 里点开它，这里的总数才完整' : ''}
-      {tab.current === undefined ? '；这一页不是聊天页。' : conv ? (conv.settled ? '；当前聊天的最后一条已读到' : '；当前聊天的最后一条正在读…') : tab.error ? '；当前聊天的最后一条没读到。' : '；当前聊天的最后一条没认出来。'}
+      {tab.current === undefined ? '；这一页不是聊天页。' : conv ? (conv.blank ? (conv.settled ? '；当前聊天的最后一条认出来了，但没读到文字（多半是语音、图片或文件）' : '；当前聊天的最后一条正在读…') : conv.settled ? '；当前聊天的最后一条已读到' : '；当前聊天的最后一条正在读…') : tab.error ? '；当前聊天的最后一条没读到。' : '；当前聊天的最后一条没认出来。'}
       {conv?.how === 'layout' ? '（没认出消息的标记，取的是输入框上面的最后一块，可能不准）。' : conv ? '。' : ''}
       {tab.error ? ` 读页面时有一部分出错了（${tab.error}）：出错的那部分没记。${hint}` : ''}
     </p>

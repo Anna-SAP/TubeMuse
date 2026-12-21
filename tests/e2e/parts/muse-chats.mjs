@@ -66,6 +66,7 @@ export async function museChats(t) {
           title: title?.textContent ?? '',
           href: title?.getAttribute('href') ?? '',
           read: last?.getAttribute('data-read') === 'true',
+          blank: last?.getAttribute('data-blank') === 'true',
           line: line?.textContent ?? '',
           current: !!q('muse-current'),
           stale: !!q('muse-stale'),
@@ -199,6 +200,13 @@ export async function museChats(t) {
   check(byId[T.today.id]?.line === '你：好的，就这么办', `消息里只有给读屏软件的小标注的写法：读对了，认出是你说的（${byId[T.today.id]?.line}）`);
   check(byId[T.yest.id]?.line.startsWith('Muse：第三章讲的是锚定效应') === true && byId[T.yest.id]?.date === ymd(1), '消息正文的表格里碰巧写着"今天"：不当成日期，这个旁聊还是昨天的');
   check(byId[T.timed.id]?.line === 'Muse：写完了前两节。', `消息带 data-message-* 属性的写法：读对了（${byId[T.timed.id]?.line}）`);
+  // 2026-12-21 手测：真实页面上最后一条读成了"Muse：0:00"（DECISIONS §119）。仿页面里这几个聊天的最后一条都带着播放器
+  check(
+    after.every((r) => !/\d:\d\d/.test(r.line)) && byId.main?.line === `Muse：${MUSE_MAIN_LAST.join(' ')}`,
+    '消息里的播放器（主聊天末尾的"0:00"、带 data-message-* 的那个旁聊末尾的"0:00 1:12"）：播放器上的时间不算进最后一条',
+  );
+  check(byId[T.today.id]?.line === '你：好的，就这么办', '标注和播放器在消息的小标题栏里、文字在旁边的写法：读到的是文字，不是"0:00"');
+  check(byId[T.ten.id]?.line === 'Muse：小火四十分钟左右。' && byId[T.ten.id]?.date === ymd(T.ten.days), `带标注的元素只是消息里的朗读播放器的写法：用标注里写的那句话；旁边的时长"0:07"不当成日期（${byId[T.ten.id]?.line}，${byId[T.ten.id]?.date}）`);
   check(byId[T.week.id]?.date === ymd(7) && byId[T.week.id]?.hint.includes('最后一条消息上的时间') === true, `最后一条消息上带着时间：更新时间用它（${byId[T.week.id]?.hint}）`);
   check(clockNear(byId[T.week.id]?.time ?? '', Date.now() - 7 * 86_400_000, 8) && !byId[T.week.id]?.approx, `消息上的时间是确切的：日期后面跟着它的 HH:MM（${byId[T.week.id]?.stamp}）`);
   check(byId[T.quiet.id]?.line === '这个旁聊的最后一句。' && byId[T.quiet.id]?.date === '日期未知', '什么标记都没有的写法：退到按页面布局找，读到了最后一块；日期仍然未知，不编');
@@ -406,6 +414,37 @@ export async function museChats(t) {
   await panel.waitForFunction(() => document.querySelectorAll('[data-testid="muse-chat"][data-unlinked="true"]').length === 0, undefined, { timeout: 10_000 });
   const p5 = await sideRows();
   check(p5.length === ALL.length && p5.every((r) => !r.unlinked && r.href !== '') && (await row(T.ten.id))?.date === ymd(T.ten.days), '每个旁聊一条、都有网址；之前只按标题记下的日期带过来了');
+
+  console.log('\n[Muse：消息里有播放器（朗读 / 语音 / 音频附件）→ 播放器上的"0:00"不当成最后一条（2026-12-21 手测后修复，DECISIONS §119）]');
+  await page.bringToFront();
+  await page.evaluate((path) => /** @type {any} */ (window).__go(path, { delay: 300 }), museThreadPath(T.ten.id));
+  await rowLoc(T.ten.id).getByTestId('muse-current').waitFor({ timeout: 10_000 });
+  await waitLine(T.ten.id, 'Muse：小火四十分钟左右。');
+  const ten = await row(T.ten.id);
+  check(ten?.line === 'Muse：小火四十分钟左右。' && ten.date === ymd(T.ten.days) && !ten.today, `带标注的元素只是消息里的播放器：读到标注里写的那句话；旁边的"0:07"（时长）不当成日期分隔行，这个旁聊没有被算成今天更新（${ten?.line}，${ten?.date}）`);
+  await panel.getByTestId('muse-diag').click();
+  await panel.waitForFunction(() => /** @type {HTMLTextAreaElement | null} */ (document.querySelector('[data-testid="muse-diag-text"]'))?.value.includes('取自：读屏标注里'), undefined, { timeout: 8000 });
+  const diag3 = await panel.getByTestId('muse-diag-text').inputValue();
+  check(
+    diag3.includes('其中有播放器上的时间 1 处') && diag3.includes('"0:00"') && diag3.includes('★ <div') && !diag3.includes('四十分钟') && !diag3.includes(T.ten.title),
+    `页面结构摘要里写明最后一条的文字取自哪里、认出来的元素里有播放器上的时间，并从这条消息最外面那一层画起（仍没有聊天内容）：${diag3.split('\n').find((l) => l.startsWith('最后一条消息')) ?? ''}`,
+  );
+
+  await page.evaluate((path) => /** @type {any} */ (window).__go(path, { delay: 300 }), museThreadPath(T.today.id));
+  await rowLoc(T.today.id).getByTestId('muse-current').waitFor({ timeout: 10_000 });
+  await page.evaluate(() => /** @type {any} */ (window).__put({ r: 'assistant', p: [], shape: 'voice' }));
+  await rowLoc(T.today.id).locator('[data-testid="muse-last"][data-blank="true"]').waitFor({ timeout: 20_000 });
+  const voice = await row(T.today.id);
+  const voiceStored = (await stored()).chats[T.today.id]?.last;
+  check(
+    voice?.line === 'Muse：（这一条没有读到文字：可能是语音、图片或文件）' && voice.read && voiceStored?.text === '' && voiceStored?.blank === true && voiceStored?.role === 'assistant',
+    `最后一条整条只有一个播放器（语音消息）：照实写"没有读到文字"，不写"0:00"、也不拿上一条充数（${voice?.line}）`,
+  );
+  check((await status()).includes('没读到文字'), `这一页的情况照实说：${await status()}`);
+  await page.evaluate(() => /** @type {any} */ (window).__put({ r: 'assistant', p: ['歌词文件在这里。'], shape: 'head', extra: '<div class="file"><span>歌词双语版.txt</span></div>' }));
+  await waitLine(T.today.id, 'Muse：歌词文件在这里。');
+  const card = await row(T.today.id);
+  check(card?.line === 'Muse：歌词文件在这里。 歌词双语版.txt' && !card.blank, `接着来了一条"文字 + 文件卡片"、标题栏里带播放器的消息：读到文字和文件名（${card?.line}）`);
 
   console.log('\n[Muse：红线——不点 Muse 的任何东西、不往页面加东西、不改页面、不向 Muse 发请求]');
   await page.mouse.move(210, 880);
