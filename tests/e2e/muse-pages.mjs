@@ -155,6 +155,7 @@ const CLIENT = String.raw`
     return (d.getMonth() + 1) + '月' + d.getDate() + '日';
   };
   var iso = function (days) { return new Date(Date.now() - days * DAY).toISOString(); };
+  var clock = function () { var d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
   var current = function () {
     var p = location.pathname.replace(/\/+$/, '');
     if (p === '/mchat' || p === '/mchat/thread/main') return { main: true };
@@ -187,7 +188,8 @@ const CLIENT = String.raw`
     var cur = current();
     var shown = expanded ? threads : threads.slice(0, DATA.visible);
     var rows = shown.map(function (t) {
-      var date = t.days === 0 ? '今天 09:30' : label(t.days);
+      // 今天的那一行带着钟点（"今天 14:05"，就是此刻）：TubeMuse 把它读成日期后面的 HH:MM
+      var date = t.days === 0 ? '今天 ' + clock() : label(t.days);
       var on = hovering === t.id;
       var time = t.hover === 'time' ? '<time datetime="' + iso(t.days) + '" hidden></time>' : '';
       return '<li class="row' + (cur.thread === t ? ' on' : '') + '" data-id="' + t.id + '">' +
