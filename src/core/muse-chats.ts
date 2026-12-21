@@ -38,6 +38,24 @@ export function isMuseChatId(x: unknown): x is string {
   return typeof x === 'string' && (x === MUSE_MAIN_ID || (CHAT_ID.test(x) && !NOT_CHAT.has(x)));
 }
 
+/**
+ * 左侧栏里读到了、但还不知道会话 ID 的旁聊在本机的键（2026-12-21 实测后新增：真实的 muse.ai 左侧栏里旁聊那几行不带会话网址）：
+ * "~" 加标题的散列（同名的第二个起再加序号）。"~" 不会出现在会话 ID 里，两种键不会撞。
+ * 你在 Muse 里打开这个旁聊时，页面脚本把左侧栏里选中的那一行和网址里的会话 ID 对上，这一条就并进以会话 ID 为键的那一条。
+ */
+const UNLINKED_ID = /^~[0-9a-z]{1,13}(?:-\d{1,3})?$/;
+export const isMuseUnlinkedId = (x: unknown): x is string => typeof x === 'string' && UNLINKED_ID.test(x);
+
+/** 标题 → 还没对上会话 ID 时用的键（FNV-1a；nth 是同名的第几个，0 起） */
+export function museUnlinkedId(title: string, nth = 0): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < title.length; i++) {
+    h ^= title.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return `~${h.toString(36)}${nth > 0 ? `-${Math.min(nth, 999)}` : ''}`;
+}
+
 /** 网址在 Muse 网页版站内时，去掉站点那一段剩下的路径（不在站内时 undefined） */
 function sitePath(url: string): string | undefined {
   if (typeof url !== 'string' || url.length > 2000) return undefined;
@@ -229,8 +247,9 @@ export const museOneLine = (text: string): string => text.replace(/\s*\n\s*/g, '
 
 /** 左侧栏里一个聊天那一行的原料 */
 export interface MuseRowRaw {
-  id: string;
-  /** 链接里的几段文字（第一段是标题） */
+  /** 会话 ID：链接上的；那一行不是链接时，是页面脚本从这一行的属性里、或从"选中的这一行 = 网址里的会话"对上的；对不上时没有 */
+  id?: string;
+  /** 链接里的几段文字（第一段是标题）；那一行不是链接时是整行的几段文字 */
   link: string[];
   /** 这一行里、链接外面的几段文字（日期可能在这里） */
   extra: string[];
@@ -273,12 +292,16 @@ const strList = (x: unknown, maxItems: number, maxChars: number): string[] =>
 
 function parseRow(x: unknown): MuseRowRaw | undefined {
   const r = x as Partial<MuseRowRaw> | undefined;
-  if (!r || typeof r !== 'object' || !isMuseChatId(r.id) || r.id === MUSE_MAIN_ID) return undefined;
+  if (!r || typeof r !== 'object') return undefined;
+  if (r.id !== undefined && (!isMuseChatId(r.id) || r.id === MUSE_MAIN_ID)) return undefined;
   const label = cleanText(r.label, MUSE_CHATS.titleMaxChars);
   const time = typeof r.time === 'string' && r.time.length <= 40 ? r.time : undefined;
+  const link = strList(r.link, MUSE_CHATS.maxRowTexts, MUSE_CHATS.rowTextMaxChars);
+  // 没有会话 ID 的行只能靠标题认：连标题都没有的不要
+  if (r.id === undefined && !link.length && !label) return undefined;
   return {
-    id: r.id,
-    link: strList(r.link, MUSE_CHATS.maxRowTexts, MUSE_CHATS.rowTextMaxChars),
+    ...(r.id !== undefined ? { id: r.id } : {}),
+    link,
     extra: strList(r.extra, MUSE_CHATS.maxRowTexts, MUSE_CHATS.rowTextMaxChars),
     ...(time ? { time } : {}),
     ...(label ? { label } : {}),
@@ -313,8 +336,8 @@ export function parseMuseSnapshot(raw: unknown): MuseSnapshot | undefined {
     const rows: MuseRowRaw[] = [];
     for (const x of s.rows.slice(0, MUSE_CHATS.maxRows)) {
       const row = parseRow(x);
-      if (!row || seen.has(row.id)) continue;
-      seen.add(row.id);
+      if (!row || (row.id !== undefined && seen.has(row.id))) continue;
+      if (row.id !== undefined) seen.add(row.id);
       rows.push(row);
     }
     if (rows.length) {
@@ -337,6 +360,8 @@ export function readMuseRow(row: MuseRowRaw, now: number, timeZone: string): { t
     date = parseMuseDate(texts[i], now, timeZone);
     if (date) dateIndex = i;
   }
+  // 日期写在标题前面的排法：后面几段都不是日期、而第一段是，并且除了它还有别的字可以当标题，才把第一段当日期
+  if (!date && row.link.length >= 2 && (date = parseMuseDate(texts[0], now, timeZone))) dateIndex = 0;
   const at = parseMuseTime(row.time, now);
   if (at !== undefined) date = { day: dayKey(at, timeZone), at };
   const title = cleanText(row.link.filter((_, i) => i !== dateIndex).join(' '), MUSE_CHATS.titleMaxChars) || (row.label && !parseMuseDate(row.label, now, timeZone) ? row.label : '');
@@ -356,6 +381,7 @@ export interface MuseLast {
 }
 
 export interface MuseChat {
+  /** 会话 ID；还没对上会话 ID 的旁聊是 "~" 开头的键（isMuseUnlinkedId） */
   id: string;
   title: string;
   /** 上一次读左侧栏时它排第几（0 起；Muse 把最近聊过的排在上面）。主聊天、左侧栏里已经不见的没有 */
@@ -380,6 +406,11 @@ export interface MuseChatsState {
   sidebarAt?: number;
   /** 那一次左侧栏的列表下面还有"显示更多"（总数可能不全） */
   more?: boolean;
+  /**
+   * 那一次左侧栏里有几个旁聊——只在那一次有的行没对上会话 ID 时记：这时本机可能同时记着同一个旁聊的两条
+   * （左侧栏里只有标题的一条、以前打开时按会话 ID 记下的一条），总数以左侧栏为准
+   */
+  sideCount?: number;
 }
 
 export const emptyMuseChatsState = (): MuseChatsState => ({ chats: {} });
@@ -393,8 +424,10 @@ const dayStr = (x: unknown): string | undefined => {
 
 function sanitizeChat(x: unknown): MuseChat | undefined {
   const c = x as Partial<MuseChat> | undefined;
-  if (!c || typeof c !== 'object' || !isMuseChatId(c.id)) return undefined;
+  if (!c || typeof c !== 'object' || !(isMuseChatId(c.id) || isMuseUnlinkedId(c.id))) return undefined;
   const out: MuseChat = { id: c.id, title: cleanText(c.title, MUSE_CHATS.titleMaxChars), firstSeenAt: stamp(c.firstSeenAt) ?? 0 };
+  // 只有标题的那种，没有标题就什么都不是
+  if (isMuseUnlinkedId(c.id) && !out.title) return undefined;
   if (typeof c.order === 'number' && Number.isInteger(c.order) && c.order >= 0) out.order = c.order;
   const gone = stamp(c.goneSince);
   if (gone !== undefined) out.goneSince = gone;
@@ -432,6 +465,7 @@ export function sanitizeMuseChatsState(stored: unknown): MuseChatsState {
   if (at !== undefined) {
     state.sidebarAt = at;
     if (s.more === true) state.more = true;
+    if (typeof s.sideCount === 'number' && Number.isInteger(s.sideCount) && s.sideCount >= 0 && s.sideCount <= MUSE_CHATS.maxRows) state.sideCount = s.sideCount;
   }
   return state;
 }
@@ -464,12 +498,33 @@ export function mergeMuseSnapshot(state: MuseChatsState, snap: MuseSnapshot, now
 
   if (snap.rows) {
     const present = new Set<string>();
-    snap.rows.forEach((row, i) => {
-      present.add(row.id);
-      const chat = edit(row.id);
+    const withId = new Set(snap.rows.map((r) => r.id).filter((x): x is string => x !== undefined));
+    const nth = new Map<string, number>();
+    /** 这一次按会话 ID 读到的行各自的标题：同名、只有标题的旧条目并进来 */
+    const linkedTitles: [string, string][] = [];
+    let unlinkedRows = 0;
+    let order = 0;
+    for (const row of snap.rows) {
       const { title, date } = readMuseRow(row, now, timeZone);
+      let key = row.id;
+      if (key === undefined) {
+        if (!title) continue;
+        // 这一行没带会话 ID：以前对上过会话 ID 的同名旁聊（这一次还没被别的行认领）就是它；否则先按标题记
+        const known = Object.values(chats)
+          .filter((c) => c.id !== MUSE_MAIN_ID && !isMuseUnlinkedId(c.id) && c.title === title && !present.has(c.id) && !withId.has(c.id))
+          .sort((a, b) => Number(a.goneSince !== undefined) - Number(b.goneSince !== undefined) || (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER) || (a.id < b.id ? -1 : 1))[0];
+        if (known) key = known.id;
+        else {
+          const n = nth.get(title) ?? 0;
+          nth.set(title, n + 1);
+          key = museUnlinkedId(title, n);
+          unlinkedRows++;
+        }
+      } else if (title) linkedTitles.push([key, title]);
+      present.add(key);
+      const chat = edit(key);
       if (title) chat.title = title;
-      chat.order = i;
+      chat.order = order++;
       delete chat.goneSince;
       if (date) {
         // "5 分钟前"每次读都会算出略有不同的时刻：同一天里只在更晚时才更新，免得为这个反复写存储
@@ -479,16 +534,37 @@ export function mergeMuseSnapshot(state: MuseChatsState, snap: MuseSnapshot, now
         }
         if (date.at !== undefined && (chat.sideAt === undefined || date.at > chat.sideAt + MINUTE)) chat.sideAt = date.at;
       }
-    });
-    // 列表下面还有"显示更多"没展开时，没显示出来的不等于不在了（刷新页面后列表会收起来）：这时不动它们，排在显示出来的后面
-    let tail = snap.rows.length;
+    }
+    // 刚对上会话 ID 的：之前只按标题记着的那一条（这一次没有别的同名行认领它）并进来，免得同一个旁聊出现两次
+    for (const [id, title] of linkedTitles) {
+      const old = Object.values(chats).find((c) => isMuseUnlinkedId(c.id) && c.title === title && !present.has(c.id));
+      if (!old) continue;
+      const chat = edit(id);
+      if (old.firstSeenAt && (!chat.firstSeenAt || old.firstSeenAt < chat.firstSeenAt)) chat.firstSeenAt = old.firstSeenAt;
+      if (old.sideDay && (!chat.sideDay || old.sideDay > chat.sideDay)) {
+        chat.sideDay = old.sideDay;
+        if (old.sideAt !== undefined) chat.sideAt = old.sideAt;
+        else delete chat.sideAt;
+      }
+      delete chats[old.id];
+    }
+    // 列表下面还有"显示更多"没展开时，没显示出来的不等于不在了（刷新页面后列表会收起来）：这时不动它们，排在显示出来的后面。
+    // 有的行没对上会话 ID 时也一样：以前按会话 ID 记下的旁聊可能就是其中哪一行，只是还没对上，不能当成不在了
+    const keep = snap.more === true || unlinkedRows > 0;
+    let tail = order;
     const absent = Object.values(chats)
       .filter((c) => c.id !== MUSE_MAIN_ID && !present.has(c.id))
       .sort((a, b) => (a.order ?? Number.MAX_SAFE_INTEGER) - (b.order ?? Number.MAX_SAFE_INTEGER) || (a.id < b.id ? -1 : 1));
     for (const chat of absent) {
-      if (chat.goneSince !== undefined) {
+      if (isMuseUnlinkedId(chat.id)) {
+        // 只按标题记着的：列表读全了而它不在（改了名、删了、对上了会话 ID），就不留了
+        if (snap.more) {
+          if (chat.order !== tail) edit(chat.id).order = tail;
+          tail++;
+        } else delete chats[chat.id];
+      } else if (chat.goneSince !== undefined) {
         if (chat.order !== undefined) delete edit(chat.id).order;
-      } else if (snap.more) {
+      } else if (keep) {
         if (chat.order !== tail) edit(chat.id).order = tail;
         tail++;
       } else {
@@ -500,6 +576,8 @@ export function mergeMuseSnapshot(state: MuseChatsState, snap: MuseSnapshot, now
     next.sidebarAt = now;
     if (snap.more) next.more = true;
     else delete next.more;
+    if (unlinkedRows > 0) next.sideCount = order;
+    else delete next.sideCount;
   }
 
   const seen = (id: string, at: number, from: 'message' | 'live'): void => {
@@ -561,6 +639,8 @@ export interface MuseChatRow {
   updated?: MuseUpdated;
   /** 更新日期就是今天 */
   today: boolean;
+  /** 左侧栏里读到了标题、但还不知道它的会话 ID（没法从这里打开，最后一条也读不到；在 Muse 里打开它一次就对上） */
+  unlinked: boolean;
   /** 最后一条消息是在最近一次更新之前读的（可能已经不是最后一条了） */
   stale: boolean;
 }
@@ -572,6 +652,8 @@ export interface MuseChatList {
   gone: MuseChatRow[];
   /** 旁聊总数（不含主聊天、不含已经不在左侧栏里的） */
   sideCount: number;
+  /** 其中还没对上会话 ID 的有几个 */
+  unlinked: number;
 }
 
 /** YYYY-MM-DD → YYYY/MM/DD */
@@ -579,44 +661,68 @@ export const museDateText = (day: string): string => day.replaceAll('-', '/');
 
 export const museChatTitle = (chat: MuseChat): string => chat.title || (chat.id === MUSE_MAIN_ID ? MUSE_MAIN_TITLE : `旁聊 ${chat.id.slice(0, MUSE_CHATS.shortIdChars)}…`);
 
-function compareRows(a: MuseChatRow, b: MuseChatRow): number {
-  const da = a.updated?.day ?? '';
-  const db = b.updated?.day ?? '';
-  // 日期新的在前；不知道日期的排在最后
-  if (da !== db) return da < db ? 1 : -1;
-  // 同一天：两边都知道时刻就按时刻；否则按左侧栏里的顺序（Muse 自己把最近聊过的排在上面）；主聊天不在左侧栏的顺序里，排在同一天的最前
-  if (a.updated?.at !== undefined && b.updated?.at !== undefined && a.updated.at !== b.updated.at) return b.updated.at - a.updated.at;
+/** 排序用的日子：知道更新日期的就是那一天；不知道的借左侧栏里排在它上面、离它最近的那个知道日期的（见 museChatList） */
+type Sortable = MuseChatRow & { sortDay: string };
+
+function compareRows(a: Sortable, b: Sortable): number {
+  // 日期新的在前；连借都借不到的排在最后
+  if (a.sortDay !== b.sortDay) return a.sortDay < b.sortDay ? 1 : -1;
+  // 同一天：主聊天不在左侧栏的顺序里，排在最前；然后按左侧栏里的顺序（Muse 自己把最近聊过的排在上面，比这边记下的时刻可靠）；
+  // 不在左侧栏顺序里的按时刻；再不行，知道日期的在前
   if (a.main !== b.main) return a.main ? -1 : 1;
   const oa = a.chat.order ?? Number.MAX_SAFE_INTEGER;
   const ob = b.chat.order ?? Number.MAX_SAFE_INTEGER;
   if (oa !== ob) return oa - ob;
+  const ta = a.updated?.at ?? 0;
+  const tb = b.updated?.at ?? 0;
+  if (ta !== tb) return tb - ta;
+  if (!!a.updated !== !!b.updated) return a.updated ? -1 : 1;
   return a.chat.id < b.chat.id ? -1 : a.chat.id > b.chat.id ? 1 : 0;
 }
 
-/** 「Muse」页的列表：全部聊天（含主聊天）按更新时间从新到旧，带上日期、是不是今天更新的 */
+/**
+ * 「Muse」页的列表：全部聊天（含主聊天）按更新时间从新到旧，带上日期、是不是今天更新的。
+ * Muse 只在鼠标停在某一行上时显示日期，所以不少旁聊的日期是不知道的：它们不显示日期，排序时跟着左侧栏里的顺序走——
+ * 排在"左侧栏里在它上面、离它最近、知道日期的那一个"后面（Muse 把最近聊过的排在上面，它不会比那一个更新）；
+ * 上面一个知道日期的都没有时，排在下面离它最近的那一个前面。
+ */
 export function museChatList(state: MuseChatsState, timeZone: string, todayKey: string): MuseChatList {
-  const rows: MuseChatRow[] = [];
-  const gone: MuseChatRow[] = [];
+  const all: Sortable[] = [];
   for (const chat of Object.values(state.chats)) {
     const updated = museUpdated(chat, timeZone);
-    const row: MuseChatRow = {
+    const main = chat.id === MUSE_MAIN_ID;
+    all.push({
       chat,
-      main: chat.id === MUSE_MAIN_ID,
+      main,
       title: museChatTitle(chat),
       today: updated?.day === todayKey,
+      unlinked: isMuseUnlinkedId(chat.id),
       stale: !!chat.last && !!updated && dayKey(chat.last.readAt, timeZone) < updated.day,
       ...(updated ? { updated, date: museDateText(updated.day) } : {}),
-    };
-    (chat.goneSince !== undefined && !row.main ? gone : rows).push(row);
+      sortDay: updated?.day ?? '',
+    });
   }
-  rows.sort(compareRows);
-  gone.sort(compareRows);
-  return { rows, gone, sideCount: rows.filter((r) => !r.main).length };
+  const side = all.filter((r) => !r.main && r.chat.goneSince === undefined && r.chat.order !== undefined).sort((a, b) => (a.chat.order ?? 0) - (b.chat.order ?? 0));
+  let above = '';
+  for (const r of side) {
+    if (r.updated) above = r.updated.day;
+    else r.sortDay = above;
+  }
+  let below = '';
+  for (const r of [...side].reverse()) {
+    if (r.updated) below = r.updated.day;
+    else if (!r.sortDay) r.sortDay = below;
+  }
+  const strip = ({ sortDay: _sortDay, ...row }: Sortable): MuseChatRow => row;
+  const rows = all.filter((r) => r.main || r.chat.goneSince === undefined).sort(compareRows);
+  const gone = all.filter((r) => !r.main && r.chat.goneSince !== undefined).sort(compareRows);
+  const sideRows = rows.filter((r) => !r.main);
+  return { rows: rows.map(strip), gone: gone.map(strip), sideCount: state.sideCount ?? sideRows.length, unlinked: sideRows.filter((r) => r.unlinked).length };
 }
 
-/** 「逐个读一遍」要读哪些：最后一条还没读到的，和读过之后又有更新的（按列表的顺序） */
+/** 「逐个读一遍」要读哪些：最后一条还没读到的，和读过之后又有更新的（按列表的顺序）。还没对上会话 ID 的没有网址可开，不在内 */
 export function museChatsToRead(list: MuseChatList): string[] {
-  return list.rows.filter((r) => !r.chat.last || r.stale).map((r) => r.chat.id);
+  return list.rows.filter((r) => !r.unlinked && (!r.chat.last || r.stale)).map((r) => r.chat.id);
 }
 
 // ── "亲眼看到有新消息" ──
@@ -678,7 +784,11 @@ export interface MuseTabState {
   current?: string;
   /** 左侧栏里读到几个旁聊 */
   rows: number;
+  /** 其中几个没读到会话 ID（那几行不是链接、也没对上当前打开的这个聊天） */
+  unlinked?: number;
   more: boolean;
+  /** 页面脚本读这一页时出了错（照实说，不装作没事） */
+  error?: string;
   /** 当前聊天的最后一条消息：认出来了没有、怎么认的、读稳了没有 */
   conversation?: { how: MuseHow; settled: boolean };
 }
@@ -691,6 +801,8 @@ export function sanitizeMuseTabState(raw: unknown): MuseTabState | undefined {
     enabled: s.enabled,
     rows: typeof s.rows === 'number' && Number.isInteger(s.rows) && s.rows >= 0 ? Math.min(s.rows, MUSE_CHATS.maxRows) : 0,
     more: s.more === true,
+    ...(typeof s.unlinked === 'number' && Number.isInteger(s.unlinked) && s.unlinked > 0 ? { unlinked: Math.min(s.unlinked, MUSE_CHATS.maxRows) } : {}),
+    ...(typeof s.error === 'string' && s.error ? { error: cleanText(s.error, 200) } : {}),
     ...(isMuseChatId(s.current) ? { current: s.current } : {}),
     ...(c && typeof c === 'object' && HOWS.includes(c.how) ? { conversation: { how: c.how, settled: c.settled === true } } : {}),
   };

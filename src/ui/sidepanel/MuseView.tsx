@@ -54,6 +54,13 @@ function Last({ r, timeZone }: { r: MuseChatRow; timeZone: string }) {
   };
   // 文字换了、侧边栏变宽变窄后，下一次停上去重新量
   useEffect(() => setOverflow(false), [last?.text]);
+  if (!last && r.unlinked) {
+    return (
+      <div class="muse-last muse-last-none" data-testid="muse-last" data-read="false" title="Muse 的左侧栏里只有标题，没有这个旁聊的网址：在 muse.ai 里点开它一次，TubeMuse 就能把它和网址对上，并读到最后一条">
+        （在 Muse 里点开一次，才读得到最后一条）
+      </div>
+    );
+  }
   if (!last) {
     return (
       <div class="muse-last muse-last-none" data-testid="muse-last" data-read="false" title="最后一条消息只有打开过这个聊天才读得到：在 muse.ai 打开它一次，或点上面的“逐个读一遍”">
@@ -86,23 +93,36 @@ function Last({ r, timeZone }: { r: MuseChatRow; timeZone: string }) {
 
 function Row({ r, timeZone, current, onOpen, onForget }: { r: MuseChatRow; timeZone: string; current: boolean; onOpen: () => void; onForget?: () => void }) {
   return (
-    <li class={`muse-row${r.today ? ' muse-today' : ''}`} data-testid="muse-chat" data-id={r.chat.id} data-today={r.today ? 'true' : undefined} data-main={r.main ? 'true' : undefined}>
+    <li
+      class={`muse-row${r.today ? ' muse-today' : ''}`}
+      data-testid="muse-chat"
+      data-id={r.chat.id}
+      data-today={r.today ? 'true' : undefined}
+      data-main={r.main ? 'true' : undefined}
+      data-unlinked={r.unlinked ? 'true' : undefined}
+    >
       <div class="muse-row-head">
         <time class="muse-date" data-testid="muse-date" {...(r.updated?.at !== undefined ? { dateTime: new Date(r.updated.at).toISOString() } : {})} title={sourceText(r, timeZone)}>
           {r.date ?? '日期未知'}
         </time>
-        <a
-          class="muse-title"
-          data-testid="muse-title"
-          href={museChatUrl(r.chat.id)}
-          title="在 Muse 里打开这个聊天"
-          onClick={(e) => {
-            e.preventDefault();
-            onOpen();
-          }}
-        >
-          {r.title}
-        </a>
+        {r.unlinked ? (
+          <span class="muse-title muse-title-plain" data-testid="muse-title" title="还不知道这个旁聊的网址（Muse 的左侧栏里只有标题）：在 muse.ai 里点开它一次就对上了，之后可以从这里打开">
+            {r.title}
+          </span>
+        ) : (
+          <a
+            class="muse-title"
+            data-testid="muse-title"
+            href={museChatUrl(r.chat.id)}
+            title="在 Muse 里打开这个聊天"
+            onClick={(e) => {
+              e.preventDefault();
+              onOpen();
+            }}
+          >
+            {r.title}
+          </a>
+        )}
         {current && (
           <span class="badge ok" data-testid="muse-current">
             当前页
@@ -131,12 +151,22 @@ function TabStatus({ tab }: { tab: MuseTabState | null | undefined }) {
   }
   if (!tab.enabled) return null;
   const conv = tab.conversation;
+  const hint = '点下面"读不到，或读得不对？"里的按钮生成一份页面结构摘要，发给开发者排查。';
+  if (tab.error && tab.rows === 0 && !conv) {
+    return (
+      <p class="muted small" data-testid="muse-tab-status" data-error="true">
+        这一页：读页面时出错了（{tab.error}）。什么都没记；{hint}
+      </p>
+    );
+  }
   return (
-    <p class="muted small" data-testid="muse-tab-status">
-      {tab.rows > 0 ? `这一页：左侧栏里读到 ${tab.rows} 个旁聊` : '这一页：没找到旁聊列表（让 Muse 的左侧栏显示出来；要先登录）'}
+    <p class="muted small" data-testid="muse-tab-status" data-error={tab.error ? 'true' : 'false'}>
+      {tab.rows > 0 ? `这一页：左侧栏里读到 ${tab.rows} 个旁聊` : tab.error ? '这一页：旁聊列表没读到' : '这一页：没找到旁聊列表（让 Muse 的左侧栏显示出来；要先登录）'}
+      {tab.unlinked ? `（其中 ${tab.unlinked} 个只读到标题：Muse 的左侧栏里没有它们的网址，在 Muse 里点开哪个，哪个就对上）` : ''}
       {tab.more ? '，列表下面还有"显示更多"没展开——在 Muse 里点开它，这里的总数才完整' : ''}
-      {tab.current === undefined ? '；这一页不是聊天页。' : conv ? (conv.settled ? '；当前聊天的最后一条已读到' : '；当前聊天的最后一条正在读…') : '；当前聊天的最后一条没认出来。'}
+      {tab.current === undefined ? '；这一页不是聊天页。' : conv ? (conv.settled ? '；当前聊天的最后一条已读到' : '；当前聊天的最后一条正在读…') : tab.error ? '；当前聊天的最后一条没读到。' : '；当前聊天的最后一条没认出来。'}
       {conv?.how === 'layout' ? '（没认出消息的标记，取的是输入框上面的最后一块，可能不准）。' : conv ? '。' : ''}
+      {tab.error ? ` 读页面时有一部分出错了（${tab.error}）：出错的那部分没记。${hint}` : ''}
     </p>
   );
 }
@@ -238,7 +268,7 @@ export function MuseView() {
       </h3>
       <p class="muted small" data-testid="muse-summary">
         {known
-          ? `连主聊天共 ${list.rows.length} 个聊天，今天更新的 ${todayCount} 个。${state.sidebarAt !== undefined ? `左侧栏的列表读于 ${formatRelative(state.sidebarAt, ctx.now())}` : '还没读到过左侧栏的列表（下面只有你打开过的聊天）'}${state.more ? '；当时列表下面还有"显示更多"没展开，总数可能不全' : ''}。`
+          ? `连主聊天共 ${list.sideCount + 1} 个聊天，今天更新的 ${todayCount} 个${list.unlinked ? `；${list.unlinked} 个旁聊只读到了标题（在 Muse 里点开一次，才读得到最后一条）` : ''}。${state.sidebarAt !== undefined ? `左侧栏的列表读于 ${formatRelative(state.sidebarAt, ctx.now())}` : '还没读到过左侧栏的列表（下面只有你打开过的聊天）'}${state.more ? '；当时列表下面还有"显示更多"没展开，总数可能不全' : ''}。`
           : '还没有读到任何聊天：在浏览器里打开 muse.ai（已登录），让左侧栏的聊天列表显示出来，这里就会出现。'}
       </p>
 
@@ -299,7 +329,8 @@ export function MuseView() {
       <details class="muse-help" data-testid="muse-help">
         <summary>读不到，或读得不对？</summary>
         <p class="muted small">
-          更新日期来自 Muse 左侧栏那一行上的日期（Muse 只在鼠标停上去时显示它：页面里读得到就直接读，读不到时在左侧栏里划过那一行就会记下），以及 TubeMuse 在页面上亲眼看到新消息的那一刻。最后一条消息只有打开过那个聊天才读得到。Muse
+          更新日期来自 Muse 左侧栏那一行上的日期（Muse 只在鼠标停上去时显示它：页面里读得到就直接读，读不到时在左侧栏里划过那一行就会记下），以及 TubeMuse 在页面上亲眼看到新消息的那一刻；不知道日期的旁聊按 Muse
+          左侧栏里的顺序排。最后一条消息只有打开过那个聊天才读得到。Muse 的左侧栏里旁聊那几行不带网址，TubeMuse 是在你打开某个旁聊时，把左侧栏里选中的那一行和网址对上的：没对上的只有标题，没法从这里打开，「逐个读一遍」也读不到它。Muse
           登录后的页面结构没法在开发时实测，如果列表一直是空的、标题或日期不对，点下面的按钮生成一份页面结构摘要发给开发者：里面只有标签和属性的名字，聊天的标题和内容一律只写字数。
         </p>
         <button class="btn small" data-testid="muse-diag" onClick={() => void makeDiag()}>
