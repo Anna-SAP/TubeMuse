@@ -64,6 +64,7 @@ try {
         { js: 'content-suno.js', matches: 'https://suno.com/*', world: 'ISOLATED' },
         { js: 'content-qqmusic.js', matches: 'https://y.qq.com/*', world: 'ISOLATED' },
         { js: 'content-muse.js', matches: 'https://muse.ai/*', world: 'ISOLATED' },
+        { js: 'content-xcontext.js', matches: 'https://x.com/*', world: 'ISOLATED' },
         { js: 'content-voice-swap.js', matches: 'https://www.youtube.com/*,https://www.xiaohongshu.com/*,https://www.rednote.com/*,https://x.com/*,https://www.kubb.tv/*,https://www.instagram.com/*,https://www.douyin.com/*,https://www.bilibili.com/*,https://v.youku.com/*,https://v.qq.com/*', world: 'ISOLATED' },
       ]),
     `观看追踪、自动字幕、多语字幕脚本只注入 www.youtube.com，小红书脚本只注入小红书网页版，邮件脚本只注入 mail.google.com，小宇宙脚本只注入小宇宙网页版，中文配音脚本和配音字幕脚本只注入 www.youtube.com，B 站的发布时间与收藏脚本只注入 www.bilibili.com，Suno 的播放条脚本只注入 suno.com，QQ 音乐的单曲页脚本只注入 y.qq.com（DECISIONS §111），Muse 的聊天列表脚本只注入 muse.ai（DECISIONS §115），片段录制脚本注入 YouTube、小红书、X、酷播、Instagram、抖音、B 站、优酷、腾讯视频、爱奇艺（同一条、只注入一次），换声脚本注入除爱奇艺以外的这些视频站（DECISIONS §103、§107），只有两个页面内助手在页面环境（${scripts.map((/** @type {{ js: string; matches: string; world: string }} */ s) => `${s.js} → ${s.matches} ${s.world}`).join('；')}）`,

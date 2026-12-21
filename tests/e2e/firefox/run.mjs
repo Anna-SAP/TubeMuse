@@ -16,6 +16,7 @@ import { FIREFOX_E2E_ADDON_ID, firefoxRedirectUrl } from '../../../scripts/firef
 import { E2E_CLIENT_SECRET, PORT, dubTranscribes, startMockServer } from '../mock-server.mjs';
 import { SUNO_SONGS } from '../suno-pages.mjs';
 import { QQ_MUSIC_SONGS, qqMusicSongPath } from '../qqmusic-pages.mjs';
+import { X_TL, X_TL_PATH } from '../x-timeline-pages.mjs';
 import { MUSE_APP_PATH, MUSE_MAIN_LAST, MUSE_THREADS, MUSE_VISIBLE, museThreadPath } from '../muse-pages.mjs';
 import { findFirefox } from './find-firefox.mjs';
 import { Browser, Marionette, launchFirefox } from './marionette.mjs';
@@ -770,6 +771,45 @@ try {
   const storyMut = await b.exec(`return { m: window.__mutations, c: window.__clicks }`);
   check(storyMut.m === 0 && storyMut.c === 0, 'X 页面：读的时候没有改动页面、没有点任何东西');
   await closeTab(storyX);
+
+  console.log('\n[X 上下文解读（DECISIONS §118）：首页时间线上每张卡片一个类型徽章 → 点一条的「解读」→ 三行结果显示在那条帖子下面]');
+  const xTl = await openActiveTab(`${MOCK}${X_TL_PATH}`);
+  await b.switchTo(xTl);
+  const xBadges = /** @type {Record<string, string>} */ (
+    await b.waitFor(
+      `const out = {}; for (const a of document.querySelectorAll('article')) out[a.id] = a.querySelector('[data-tubemuse="x-context"]')?.shadowRoot?.querySelector('.badge')?.textContent ?? ''; return Object.values(out).filter(Boolean).length >= arguments[0] ? out : false;`,
+      { args: [Object.keys(X_TL).length - 1], timeout: 15_000, what: '时间线卡片上的类型徽章' },
+    )
+  );
+  check(
+    xBadges[X_TL.standalone.el] === '独立帖' && xBadges[X_TL.quote.el] === '引用' && xBadges[X_TL.reply.el] === '回复' && xBadges[X_TL.repost.el] === '转发' && xBadges[X_TL.t2.el] === '串帖中段',
+    `Firefox 里五种类型都认得出（连接线按位置和底色认）：${[X_TL.standalone.el, X_TL.quote.el, X_TL.reply.el, X_TL.repost.el, X_TL.t2.el].map((k) => xBadges[k]).join(' / ')}`,
+  );
+  check(xBadges[X_TL.ad.el] === '未知' && xBadges[X_TL.noAvatar.el] === '未知' && xBadges[X_TL.broken.el] === '', '抓到了但判定不了的标「未知」；抓取失败的那张没有徽章');
+  check(
+    (await b.exec(`const r = document.getElementById(arguments[0]).querySelector('[data-tubemuse="x-context"]').shadowRoot; const h = r.querySelector('.hint'); return !h.hidden && h.textContent === '这是串帖中间一条';`, [X_TL.t2.el])) === true,
+    '串帖中段的徽章旁写着"这是串帖中间一条"',
+  );
+  const xLlmBefore = requests.filter((r) => r.path === '/anthropic/v1/messages' && r.body.includes('X 帖子解读员')).length;
+  check(xLlmBefore === 0, '只是显示徽章：没有发给大模型任何东西');
+  await b.exec(`document.getElementById(arguments[0]).querySelector('[data-tubemuse="x-context"]').shadowRoot.querySelector('.row button').click(); return true;`, [X_TL.t2.el]);
+  const xLines = /** @type {string[]} */ (
+    await b.waitFor(
+      `const r = document.getElementById(arguments[0]).querySelector('[data-tubemuse="x-context"]').shadowRoot; const ps = [...r.querySelectorAll('.panel p[data-line]')].map((p) => p.textContent); return ps.length === 3 ? ps : false;`,
+      { args: [X_TL.t2.el], timeout: 20_000, what: '三行解读结果' },
+    )
+  );
+  check(
+    xLines[0]?.startsWith('在回应什么：') === true && xLines[1]?.startsWith('梗或背景是什么：') === true && xLines[2]?.startsWith('作者立场是什么：') === true && xLines[1].includes('串帖上文 1 条、下文 1 条'),
+    `固定三行，串帖里同一作者相邻的两条一并带上了：${xLines[1]}`,
+  );
+  const xLlm = requests.filter((r) => r.path === '/anthropic/v1/messages' && r.body.includes('X 帖子解读员'));
+  check(xLlm.length === 1 && !xLlm[0]?.body.includes('/status/') && !xLlm[0]?.body.includes(X_TL.quote.text.slice(0, 20)), '点一次只发一个请求；不带帖子链接，时间线上别的帖子不发');
+  check(
+    (await b.exec(`return window.__nativeClicks === 0 && window.__opened === 0 && window.__logs === 0 && document.querySelectorAll('[data-tubemuse]:not([data-tubemuse="x-context"])').length === 0;`)) === true,
+    'X 页面上没点任何原生的东西、没有打开帖子、没往控制台写',
+  );
+  await closeTab(xTl);
 
   console.log('\n[自动字幕：设置页按 Firefox 写——浏览器识别只在本机、没有云端；本地翻译 Firefox 没有]');
   const OPENAI_KEY = 'e2e-openai-test-key-not-real';

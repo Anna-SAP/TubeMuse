@@ -124,6 +124,7 @@ try {
         { js: 'content-suno.js', matches: 'https://suno.com/*', world: 'ISOLATED' },
         { js: 'content-qqmusic.js', matches: 'https://y.qq.com/*', world: 'ISOLATED' },
         { js: 'content-muse.js', matches: 'https://muse.ai/*', world: 'ISOLATED' },
+        { js: 'content-xcontext.js', matches: 'https://x.com/*', world: 'ISOLATED' },
       ]),
     '内容脚本与 Chrome 版相同（只少换声那一个，DECISIONS §103）：注入的站点、两个页面内助手在页面环境（MAIN）',
   );
