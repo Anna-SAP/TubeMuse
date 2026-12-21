@@ -566,6 +566,7 @@ if (imgOrigins.some((o) => /(^|\.)(muse|meta)\.ai$/i.test(new URL(o).hostname)))
 // 不得读页面数据或 React 的内部状态、不得碰播放器或采集声音、不得直接写扩展存储、不得触发下载或跳转、不得动态执行代码；
 // 往 X 的页面里放东西只有一处（insertBefore：把自己那一块放到操作栏上方），不得往控制台写东西（抓不到结构时静默，用户定的）
 // 2026-12-22（DECISIONS §120）：认不出操作栏时那一块放在卡片内容那一栏的末尾，仍是同一处 insertBefore；设置页点「检查 X 页面」时回一份只有个数和结构的检查结果（经扩展消息，不写控制台、不存）
+// 2026-12-22（DECISIONS §121）：真实页面上卡片不带任何 data-testid：认法改成只看结构（链接的网址类别、带 lang 的块、块的位置大小颜色），下面这些检查一条不变
 const xContextScript = readFileSync(join(outdir, 'content-xcontext.js'), 'utf8');
 for (const bad of [
   /\bfetch\(/,

@@ -16,7 +16,7 @@ import { FIREFOX_E2E_ADDON_ID, firefoxRedirectUrl } from '../../../scripts/firef
 import { E2E_CLIENT_SECRET, PORT, dubTranscribes, startMockServer } from '../mock-server.mjs';
 import { SUNO_SONGS } from '../suno-pages.mjs';
 import { QQ_MUSIC_SONGS, qqMusicSongPath } from '../qqmusic-pages.mjs';
-import { X_TL, X_TL_ALT, X_TL_ALT_PATH, X_TL_PATH } from '../x-timeline-pages.mjs';
+import { X_TL, X_TL_ALT, X_TL_ALT_PATH, X_TL_BARE, X_TL_BARE_PATH, X_TL_PATH } from '../x-timeline-pages.mjs';
 import { MUSE_APP_PATH, MUSE_MAIN_LAST, MUSE_THREADS, MUSE_VISIBLE, museThreadPath } from '../muse-pages.mjs';
 import { findFirefox } from './find-firefox.mjs';
 import { Browser, Marionette, launchFirefox } from './marionette.mjs';
@@ -837,10 +837,28 @@ try {
   );
   check(xDiag.verdict.includes('这一页有 6 个徽章') && xDiag.verdict.includes('备用办法'), `Firefox 里「检查 X 页面」给得出结论：${xDiag.verdict}`);
   check(
-    xDiag.text.includes('X 的作者栏标记 4 张，退到帖子链接 2 张') && xDiag.text.includes('操作栏上方 2 张，靠按钮认出的操作栏上方 2 张，卡片内容末尾 2 张') && !xDiag.text.includes(X_TL_ALT.ghost.user) && !xDiag.text.includes('/status/'),
+    xDiag.text.includes('X 的作者栏标记 4 张，帖子链接 2 张') && xDiag.text.includes('操作栏上方 2 张，靠按钮认出的操作栏上方 2 张，卡片内容末尾 2 张') && !xDiag.text.includes(X_TL_ALT.ghost.user) && !xDiag.text.includes('/status/'),
     '明细写出每一步各靠哪种办法认出几张；结果里没有用户名和链接',
   );
   await closeTab(xAlt);
+
+  console.log('\n[X 上下文解读（DECISIONS §121）：真实页面的结构（没有任何 data-testid、没有 <time>）——只凭结构认出卡片]');
+  const xBare = await openActiveTab(`${MOCK}${X_TL_BARE_PATH}`);
+  await b.switchTo(xBare);
+  const bareBadges = /** @type {Record<string, string>} */ (
+    await b.waitFor(
+      `const out = {}; for (const a of document.querySelectorAll('article')) out[a.id] = a.querySelector('[data-tubemuse="x-context"]')?.shadowRoot?.querySelector('.badge')?.textContent ?? ''; return Object.values(out).filter(Boolean).length === arguments[0] ? out : false;`,
+      { args: [Object.keys(X_TL_BARE).length - 1], timeout: 15_000, what: '真实结构的时间线上的徽章' },
+    )
+  );
+  const BK = X_TL_BARE;
+  check(
+    bareBadges[BK.plain.el] === '独立帖' && bareBadges[BK.photo.el] === '独立帖' && bareBadges[BK.repost.el] === '转发' && bareBadges[BK.selfRepost.el] === '转发' && bareBadges[BK.reply.el] === '回复' && bareBadges[BK.t2.el] === '串帖中段' && bareBadges[BK.t3.el] === '回复' && bareBadges[BK.emojiName.el] === '独立帖',
+    `Firefox 里不靠 X 的标记也认得出：${[BK.plain.el, BK.repost.el, BK.reply.el, BK.t2.el].map((k) => bareBadges[k]).join(' / ')}`,
+  );
+  check([BK.quoteAnchor.el, BK.quoteRole.el, BK.quotePlain.el, BK.quoteNoText.el].every((k) => bareBadges[k] === '引用'), '引用卡片的四种写法都认得出');
+  check(bareBadges[BK.stray.el] === '未知' && bareBadges[BK.promoted.el] === '', '作者栏上面有认不出的提示行的标「未知」；没有帖子链接的没有徽章');
+  await closeTab(xBare);
 
   console.log('\n[自动字幕：设置页按 Firefox 写——浏览器识别只在本机、没有云端；本地翻译 Firefox 没有]');
   const OPENAI_KEY = 'e2e-openai-test-key-not-real';

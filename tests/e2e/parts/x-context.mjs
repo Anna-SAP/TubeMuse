@@ -3,7 +3,7 @@
 // 以及这一页的红线（只读：不点 X 的任何东西、不滚动、不往控制台写；不点「解读」就一个字都不发；抓不到结构时什么都不显示）。
 import { join } from 'node:path';
 import { check, FAKE_KEY, MOCK, shots } from '../harness.mjs';
-import { X_TL, X_TL_ALT, X_TL_ALT_PATH, X_TL_APPENDED, X_TL_PATH } from '../x-timeline-pages.mjs';
+import { X_TL, X_TL_ALT, X_TL_ALT_PATH, X_TL_APPENDED, X_TL_BARE, X_TL_BARE_PATH, X_TL_PATH } from '../x-timeline-pages.mjs';
 
 /** @param {import('../harness.mjs').Harness} t */
 export async function xContext(t) {
@@ -335,8 +335,11 @@ export async function xContext(t) {
     d1.text.includes(`页面上的帖子卡片（<article>）：${shown} 张，其中带 X 的卡片标记的 ${shown} 张`) && d1.text.includes(`读出骨架的：${shown - 1} 张`) && d1.text.includes('认不出作者 1、找不到放徽章的位置 0、读的时候出错 0'),
     '明细：卡片数、读出骨架的张数、读不出的原因',
   );
-  check(d1.text.includes(`X 的作者栏标记 ${shown - 1} 张，退到帖子链接 0 张`) && d1.text.includes(`操作栏上方 ${shown - 1} 张，靠按钮认出的操作栏上方 0 张，卡片内容末尾 0 张`) && d1.text.includes('没找到头像的 1 张'), '明细：作者和操作栏都是按 X 的标记认出来的');
-  check(d1.text.includes('（读不出骨架的第一张）') && d1.text.includes('data-testid="UserName-v2"') && d1.text.includes('<article data-testid="tweet"'), '结构摘要给的是读不出来的那一张，看得出它的作者栏换了标记');
+  check(d1.text.includes(`X 的作者栏标记 ${shown - 1} 张，帖子链接 0 张`) && d1.text.includes(`操作栏上方 ${shown - 1} 张，靠按钮认出的操作栏上方 0 张，卡片内容末尾 0 张`) && d1.text.includes('没找到头像的 1 张'), '明细：作者和操作栏都是按 X 的标记认出来的');
+  const firstSample = d1.text.slice(d1.text.indexOf('卡片的结构摘要：'));
+  check(/^卡片的结构摘要：\n── 第 \d+ 张：读不出骨架（认不出作者）/.test(firstSample) && firstSample.includes('data-testid="UserName-v2"') && d1.text.includes('<article data-testid="tweet"'), '结构摘要先给读不出来的那一张，看得出它的作者栏换了标记');
+  const sampleCount = (/** @type {string} */ t) => (t.match(/^── 第 \d+ 张：/gm) ?? []).length;
+  check(sampleCount(d1.text) > 1 && sampleCount(d1.text) <= 5 && d1.text.includes('读出来了，判为「') && d1.text.includes('结构信号：转发提示行 1 张、回复对象行 1 张'), `另外挑几张结构不一样的（一共 ${sampleCount(d1.text)} 张，最多 5 张），每张写着判成了什么、依据是什么`);
   const leaks = [X_TL.broken.text.slice(0, 8), X_TL.broken.name, X_TL.broken.user, X_TL.standalone.user, '/status/', '/xpage/', X_TL.broken.id];
   check(
     leaks.every((x) => !d1.text.includes(x)) && /«\d+字»/.test(d1.text) && d1.text.includes('href=«主页»'),
@@ -395,12 +398,120 @@ export async function xContext(t) {
   check(
     d2.text.includes('页面上的帖子卡片（<article>）：8 张，其中带 X 的卡片标记的 6 张') &&
       d2.text.includes('认不出作者 1、找不到放徽章的位置 1、读的时候出错 0') &&
-      d2.text.includes('X 的作者栏标记 4 张，退到帖子链接 2 张') &&
+      d2.text.includes('X 的作者栏标记 4 张，帖子链接 2 张') &&
       d2.text.includes('操作栏上方 2 张，靠按钮认出的操作栏上方 2 张，卡片内容末尾 2 张'),
     '明细写出了每一步各靠哪种办法认出几张',
   );
-  check(d2.text.includes('<TubeMuse 的徽章块>') === false && d2.text.includes('（空 2×') && !d2.text.includes(A.ghost.user), '结构摘要里空块（连接线那种）写着大小；没有用户名');
+  check(d2.text.includes('<TubeMuse 的徽章块>') && d2.text.includes('（空 2×') && !d2.text.includes(A.ghost.user) && !d2.text.includes(A.everything.user), '结构摘要里空块（连接线那种）写着大小，TubeMuse 自己那一块只写一行；没有用户名');
   await alt.close();
+
+
+  // ───────────────────────── 真实页面的结构 ─────────────────────────
+  console.log('\n[X 上下文解读：真实页面的结构（2026-12-22 用户发回的：没有任何 data-testid、没有 <time>）——只凭结构认出卡片，贴上徽章]');
+  const B = X_TL_BARE;
+  const bare = await open(`${MOCK}${X_TL_BARE_PATH}`);
+  await bare.setViewportSize({ width: 900, height: 1000 });
+  const bareTotal = Object.keys(B).length;
+  await bare.waitForFunction((n) => document.querySelectorAll('[data-tubemuse="x-context"]').length === n, bareTotal - 1, { timeout: 8000 });
+  check((await bare.locator('[data-testid]').count()) === 0 && (await bare.locator('time').count()) === 0 && (await bare.locator('article[role="none"]').count()) === bareTotal, '这一页上没有任何 data-testid，也没有 <time>（和真实页面一样）');
+  const bareRead = await bare.evaluate(() =>
+    Object.fromEntries(
+      [...document.querySelectorAll('article')].map((a) => {
+        const host = /** @type {HTMLElement | null} */ (a.querySelector('[data-tubemuse="x-context"]'));
+        const badge = /** @type {HTMLElement | null} */ (host?.shadowRoot?.querySelector('.badge') ?? null);
+        const go = /** @type {HTMLButtonElement | null} */ (host?.shadowRoot?.querySelector('.row button') ?? null);
+        return [a.id, host ? { badge: badge?.textContent ?? '', title: badge?.title ?? '', aboveBar: host.nextElementSibling === a.querySelector('[role="group"]'), button: go && !go.hidden ? (go.textContent ?? '') : '' } : null];
+      }),
+    ),
+  );
+  const bareKinds = {
+    [B.plain.el]: '独立帖',
+    [B.photo.el]: '独立帖',
+    [B.repost.el]: '转发',
+    [B.selfRepost.el]: '转发',
+    [B.reply.el]: '回复',
+    [B.quoteAnchor.el]: '引用',
+    [B.quoteRole.el]: '引用',
+    [B.quotePlain.el]: '引用',
+    [B.quoteNoText.el]: '引用',
+    [B.t1.el]: '独立帖',
+    [B.t2.el]: '串帖中段',
+    [B.t3.el]: '回复',
+    [B.emojiName.el]: '独立帖',
+    [B.stray.el]: '未知',
+  };
+  for (const [el, want] of Object.entries(bareKinds)) check(bareRead[el]?.badge === want, `${el}：${want}${bareRead[el]?.badge === want ? '' : `，实际是"${bareRead[el]?.badge ?? '（没有徽章）'}"`}`);
+  check(bareRead[B.plain.el]?.aboveBar === true && Object.values(bareRead).filter((v) => v).every((v) => v?.aboveBar && v.button === '解读'), '用户发回的那种卡片：徽章在操作栏（没有标记的按钮所在的 role=group）正上方，各有一个「解读」按钮');
+  check(bareRead[B.plain.el]?.title.includes('没有转发提示行、回复对象行、引用卡片') === true, '作者靠帖子链接认（发布时间是直接写着文字的链接），正文里的 @用户名 不算回复对象行');
+  check(bareRead[B.repost.el]?.title.includes('转发提示行') === true && bareRead[B.selfRepost.el]?.title.includes('转发提示行') === true, '转发提示行 = 作者栏前面带文字的主页链接（转发自己的帖子、那一行在卡片最上面也认得出）');
+  check(bareRead[B.t2.el]?.title.includes('头像上下都有串帖连接线') === true, '头像 = 作者栏前面那个空方块；它上下有底色的细线是连接线');
+  check(bareRead[B.stray.el]?.title.includes('作者栏上方有一行认不出的提示') === true, '作者栏上面有一行认不出的文字（不带主页链接）：不敢说是独立帖，标「未知」');
+  check(bareRead[B.promoted.el] === null, '没有帖子链接的（广告）：认不出作者，不加徽章，不报错');
+  const bareLayout = await bare.evaluate(() => {
+    const overlaps = (/** @type {DOMRect} */ a, /** @type {DOMRect} */ b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    let over = 0;
+    for (const a of document.querySelectorAll('article')) {
+      const host = a.querySelector('[data-tubemuse="x-context"]');
+      if (!host) continue;
+      const box = host.getBoundingClientRect();
+      for (const n of a.querySelectorAll('div[lang], button, [role="group"], .b-quote, img')) if (overlaps(box, n.getBoundingClientRect())) over++;
+    }
+    return over;
+  });
+  check(bareLayout === 0, '不盖住正文、按钮、操作栏、引用卡片、图片');
+  check((await bare.evaluate(() => /** @type {any} */ (window).__scrolls)) === 0, '贴徽章时不滚动页面');
+  await bare.screenshot({ path: join(shots, 'x-context-05-bare.png'), fullPage: true });
+
+  console.log('\n[X 上下文解读：真实页面的结构上照样能解读——引用的原帖、转发者、回复对象、串帖里相邻的帖子都读得到]');
+  const bareGo = async (/** @type {string} */ el) => {
+    const before = xReqs().length;
+    await bare.locator(`#${el} ${HOST} .row button`).click();
+    await bare.locator(`#${el} ${HOST}[data-state="done"]`).waitFor({ timeout: 10000 });
+    check(xReqs().length === before + 1, `${el}：点一次只发一个请求`);
+    return lastUser();
+  };
+  const bp = await bareGo(B.plain.el);
+  check(bp.type === '独立帖' && bp.post.author === `${B.plain.name}（@${B.plain.user}）` && bp.post.text.startsWith(B.plain.text) && bp.post.text.includes('@mentioned_user'), `独立帖：作者（名字和用户名）、正文：${bp.post.author}`);
+  const be = await bareGo(B.emojiName.el);
+  check(be.type === '独立帖' && be.post.author === `${B.emojiName.name}（@${B.emojiName.user}）`, `名字全是表情（图片）：作者栏照样认得出，没有把"@用户名"那个链接当成转发提示行；名字取表情的替代文字：${be.post.author}`);
+  for (const key of /** @type {const} */ (['quoteAnchor', 'quoteRole', 'quotePlain'])) {
+    const c = B[key];
+    const u = await bareGo(c.el);
+    check(u.type === '引用' && u.post.text.startsWith(c.text) && typeof u.quote === 'object' && u.quote.author === `${c.quote.name}（@${c.quote.user}）` && u.quote.text === c.quote.text, `${c.el}：这一条的正文和它引用的原帖（作者、正文）分得开：${u.quote?.author}`);
+  }
+  const bn = await bareGo(B.quoteNoText.el);
+  check(bn.type === '引用' && bn.post.text === '（没有文字）' && bn.quote.author === `${B.quoteNoText.quote.name}（@${B.quoteNoText.quote.user}）` && bn.quote.text === B.quoteNoText.quote.text, `这一条只有图、引用卡片里有指向原帖的链接：原帖的正文没有被当成这一条的正文（${bn.post.text}）`);
+  check(Array.isArray(bn.missing) && bn.missing.some((/** @type {string} */ m) => m.includes('只有图片 / 视频')), `只有图的那一条注明没有文字：${JSON.stringify(bn.missing)}`);
+  const br = await bareGo(B.repost.el);
+  check(br.type === '转发' && br.repostedBy === `${B.repost.reposter.name}（@${B.repost.reposter.user}）` && br.post.author === `${B.repost.name}（@${B.repost.user}）`, `转发者和原作者分开：${br.repostedBy} / ${br.post.author}`);
+  const bs = await bareGo(B.selfRepost.el);
+  check(bs.type === '转发' && bs.repostedBy === `${B.selfRepost.name}（@${B.selfRepost.user}）` && bs.post.author === `${B.selfRepost.name}（@${B.selfRepost.user}）`, '转发自己的帖子：作者的名字取作者栏里的，不取提示行里的');
+  const by = await bareGo(B.reply.el);
+  check(by.type === '回复' && JSON.stringify(by.replyTo.handles) === JSON.stringify(B.reply.replyTo.map((u) => `@${u}`)), `回复对象行里的用户名：${JSON.stringify(by.replyTo.handles)}`);
+  const bt = await bareGo(B.t2.el);
+  check(bt.type === '串帖中段' && typeof bt.thread === 'object' && bt.thread.before[0]?.startsWith(B.t1.text) && bt.thread.after[0]?.startsWith(B.t3.text), '串帖中段：上面、下面紧挨着的同一作者的帖子带上了');
+  const bareSent = xReqs()
+    .slice(-10)
+    .map((r) => String(JSON.parse(r.body).messages?.[0]?.content ?? ''))
+    .join('\n');
+  check(!bareSent.includes('/status/') && !bareSent.includes(B.plain.id) && !bareSent.includes('81') && !bareSent.includes('55分钟'), '发出去的内容里没有帖子链接和 ID、互动数据、发布时间');
+  const bareSide = await bare.evaluate(() => ({ logs: /** @type {any} */ (window).__logs, clicks: /** @type {any} */ (window).__nativeClicks, opened: /** @type {any} */ (window).__opened }));
+  check(bareSide.logs === 0 && bareSide.clicks === 0 && bareSide.opened === 0, `不往控制台写东西、不点页面上的东西、点「解读」不会打开帖子：${JSON.stringify(bareSide)}`);
+
+  const d4 = await diag();
+  check(d4.verdict.startsWith(`正常：这一页有 ${bareTotal - 1} 个徽章`) && d4.verdict.includes('另有 1 张读不出骨架') && !d4.verdict.includes('备用办法'), `真实结构的时间线：${d4.verdict}`);
+  check(
+    d4.text.includes(`页面上的帖子卡片（<article>）：${bareTotal} 张，其中带 X 的卡片标记的 0 张`) &&
+      d4.text.includes(`作者怎么认的：X 的作者栏标记 0 张，帖子链接 ${bareTotal - 1} 张`) &&
+      d4.text.includes(`操作栏上方 ${bareTotal - 1} 张`) &&
+      d4.text.includes('没找到头像的 0 张，没找到正文的 2 张') &&
+      d4.text.includes('结构信号：转发提示行 2 张、回复对象行 1 张、引用卡片 4 张、头像上方连接线 2 张、下方连接线 2 张、认不出的提示行 1 张'),
+    '明细：作者全靠帖子链接认，各样结构信号各出现在几张上',
+  );
+  check(sampleCount(d4.text) === 5 && d4.text.includes('读不出骨架（认不出作者）') && d4.text.includes('（空 40×40）') && /（空 2×\d+ 有底色）/.test(d4.text) && d4.text.includes('帖子链接指向 2 条'), `结构摘要给了 5 张长得不一样的卡片（读不出来的那张在最前面），头像方块和连接线写着大小、有没有底色：${(d4.text.match(/^── 第 \d+ 张/gm) ?? []).join(' ')}`);
+  const bareLeaks = Object.values(B).flatMap((c) => [c.user, c.name, ...(c.id ? [c.id] : []), ...('text' in c && c.text ? [c.text.slice(0, 6)] : [])]);
+  check(bareLeaks.concat(['/status/', '/xpage/', '已转帖', '55分钟']).every((x) => !d4.text.includes(x)), '检查结果里没有帖子的文字、名字、用户名、链接和帖子 ID');
+  await bare.close();
 
   const d3 = await diag();
   check(d3.verdict.includes('没有哪个标签页里的 TubeMuse 页面脚本应答') && d3.verdict.includes('刷新一次') && d3.verdict.includes('网站访问权限') && d3.text === '', '没有开着 X 的标签页（或页面是扩展更新前打开的）：照实说，并写明怎么办');

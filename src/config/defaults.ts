@@ -1247,9 +1247,14 @@ export const X_CONTEXT = {
   connector: { maxWidthPx: 4, minHeightPx: 2, slackPx: 3 },
   /** 解读过的结果在那个标签页的内存里最多留多少条（时间线往回滚、卡片重新出现时不用再花钱；刷新页面就没了） */
   maxCachedResults: 200,
-  /** 「检查 X 页面」里那份卡片结构摘要：最多写多少个元素、多少字 */
-  diagSampleNodes: 400,
-  diagSampleChars: 24_000,
+  /** 「检查 X 页面」里的卡片结构摘要：最多给几张（读不出来的、结构不一样的优先）、每张最多写多少个元素、一共多少字 */
+  diagSamples: 5,
+  diagSampleNodes: 180,
+  diagSampleChars: 40_000,
+  /** 头像栏里的方块算不算头像：至少这么大（像素），长宽最多差这么多 */
+  avatarBox: { minPx: 24, maxSkewPx: 2 },
+  /** 图片至少这么大（像素）才算帖子带的图（头像、表情、认证标记都比它小） */
+  mediaMinPx: 64,
 } as const;
 
 /** 故事（2026-11-18 新增，见 DECISIONS §88）的内部参数 */

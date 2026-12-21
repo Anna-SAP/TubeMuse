@@ -49,6 +49,8 @@ export interface XCardSignals {
   connectorBelow: boolean | null;
   /** 有带发布时间的帖子链接（广告没有） */
   permalink: boolean;
+  /** 作者栏上方有一行认不出的提示（有文字，但不是带转发者主页链接的转发提示行）：可能是没认出来的转发提示，不敢说是独立帖 */
+  strayContext: boolean;
 }
 
 export interface XCardVerdict {
@@ -63,7 +65,7 @@ export interface XCardVerdict {
  * 2. 头像上下都有连接线 → 串帖中段；
  * 3. 有回复对象行，或头像上方有连接线（接在上一条下面）→ 回复；
  * 4. 有内嵌引用卡片 → 引用；
- * 5. 一个信号都没有：每一项都确实查过（找到了头像、有帖子链接）→ 独立帖；有哪一项没法查 → 未知。
+ * 5. 一个信号都没有：每一项都确实查过（找到了头像、有帖子链接、作者栏上方没有认不出的提示行）→ 独立帖；有哪一项没法查 → 未知。
  * 有信号就算数（看到了就是看到了）；"没有"只有在查得了的时候才算数。
  */
 export function classifyXCard(s: XCardSignals): XCardVerdict {
@@ -83,6 +85,7 @@ export function classifyXCard(s: XCardSignals): XCardVerdict {
   const unsure: string[] = [];
   if (s.connectorAbove === null || s.connectorBelow === null) unsure.push('没找到头像，看不出有没有串帖连接线');
   if (!s.permalink) unsure.push('没有带发布时间的帖子链接（多半是广告）');
+  if (s.strayContext) unsure.push('作者栏上方有一行认不出的提示（可能是转发提示）');
   if (unsure.length) return { kind: 'unknown', basis: [...basis, ...unsure] };
   return { kind: 'standalone', basis: [...basis, '没有转发提示行、回复对象行、引用卡片，头像上方也没有连接线'] };
 }
@@ -157,6 +160,12 @@ export function xStatusHandleFromHref(href: string, prefixes: readonly string[])
   const path = xPath(href, prefixes);
   const handle = path === undefined ? undefined : /^([A-Za-z0-9_]{1,15})\/status\/\d{5,25}$/.exec(path)?.[1];
   return handle !== undefined && !NOT_A_HANDLE.has(handle.toLowerCase()) ? handle : undefined;
+}
+
+/** 帖子链接或它的子页（<用户>/status/<ID>/photo/1 之类）→ 帖子 ID：用来看卡片里的链接是不是指向另一条帖子（引用的原帖） */
+export function xStatusIdFromAnyHref(href: string, prefixes: readonly string[]): string | undefined {
+  const path = xPath(href, prefixes);
+  return path === undefined ? undefined : /^[A-Za-z0-9_]{1,15}\/status\/(\d{5,25})(?:\/|$)/.exec(path)?.[1];
 }
 
 /** 检查结果里写链接用：只说是哪一类，不带用户名和帖子 ID */
@@ -405,7 +414,9 @@ export function xCostNote(r: { model: string; usd: number; estimatedPrice: boole
 
 // ── 检查 X 页面（2026-12-22 新增，见 DECISIONS §120）──
 // 徽章不出现时按用户定的规则是静默的，登录后的 X 页面开发时又打不开：设置页的「检查 X 页面」让页面脚本数一遍
-// "找到几张卡片、每一步认出了几张、卡在哪一步"，外加一张卡片的结构摘要（只有标签、属性名和几样结构标记，文字只写字数）。
+// "找到几张卡片、每一步认出了几张、卡在哪一步"，外加几张卡片的结构摘要（只有标签、属性名和几样结构标记，文字只写字数）。
+// 2026-12-22 用户发回的检查结果（DECISIONS §121）：真实页面上卡片不带任何 data-testid、也没有 <time>——认法改成只看结构之后，
+// 转发 / 回复 / 引用 / 串帖在这一版页面上长什么样还没见过，所以检查结果里多数几样结构信号，并给出几张"长得不一样"的卡片的摘要。
 
 /** 页面脚本数出来的东西：全是个数，没有帖子内容 */
 export interface XDiagReport {
@@ -431,10 +442,14 @@ export interface XDiagReport {
   kinds: Record<XCardKind, number>;
   /** 头像没找到（看不出串帖连接线）的张数 */
   noAvatar: number;
+  /** 没找到正文块的张数（只发图的帖子本来就没有；多数卡片都没有就是正文认不出来了） */
+  noText: number;
+  /** 读出骨架的卡片里，各样结构信号各出现在几张上 */
+  signals: { repost: number; reply: number; quote: number; above: number; below: number; stray: number };
   /** 这个标签页里往页面上放徽章时出过几次错，最近一次的错误（浏览器给的错误名和说明，不含页面内容） */
   placeErrors: number;
   lastError: string;
-  /** 一张卡片的结构摘要（优先给读不出来的那张）；不含帖子的文字、用户名、链接 */
+  /** 几张卡片的结构摘要（读不出来的、结构不一样的优先）；不含帖子的文字、用户名、链接 */
   sample: string;
 }
 
@@ -450,6 +465,7 @@ export function sanitizeXDiagReport(raw: unknown): XDiagReport | undefined {
   const author = group(r.author);
   const anchor = group(r.anchor);
   const kinds = group(r.kinds);
+  const signals = group(r.signals);
   return {
     enabled: r.enabled,
     timeline: r.timeline,
@@ -462,6 +478,8 @@ export function sanitizeXDiagReport(raw: unknown): XDiagReport | undefined {
     anchor: { group: count(anchor.group), buttons: count(anchor.buttons), column: count(anchor.column) },
     kinds: Object.fromEntries(KINDS.map((k) => [k, count(kinds[k])])) as Record<XCardKind, number>,
     noAvatar: count(r.noAvatar),
+    noText: count(r.noText),
+    signals: { repost: count(signals.repost), reply: count(signals.reply), quote: count(signals.quote), above: count(signals.above), below: count(signals.below), stray: count(signals.stray) },
     placeErrors: count(r.placeErrors),
     lastError: typeof r.lastError === 'string' ? wellFormed(clip(r.lastError.replace(/\s+/g, ' '), 200)) : '',
     sample: typeof r.sample === 'string' ? wellFormed(clip(r.sample, X_CONTEXT.diagSampleChars)) : '',
@@ -476,9 +494,12 @@ export function xDiagSummary(d: XDiagReport): { ok: boolean; verdict: string; li
   const failed = d.missing.author + d.missing.anchor + d.missing.error;
   lines.push(`页面上的帖子卡片（<article>）：${d.articles} 张，其中带 X 的卡片标记的 ${d.marked} 张`);
   lines.push(`读出骨架的：${d.read} 张；读不出的：${failed} 张（认不出作者 ${d.missing.author}、找不到放徽章的位置 ${d.missing.anchor}、读的时候出错 ${d.missing.error}）`);
-  lines.push(`作者怎么认的：X 的作者栏标记 ${d.author.mark} 张，退到帖子链接 ${d.author.link} 张`);
+  lines.push(`作者怎么认的：X 的作者栏标记 ${d.author.mark} 张，帖子链接 ${d.author.link} 张`);
   lines.push(`徽章放在哪儿：操作栏上方 ${d.anchor.group} 张，靠按钮认出的操作栏上方 ${d.anchor.buttons} 张，卡片内容末尾 ${d.anchor.column} 张`);
-  lines.push(`类型：${KINDS.map((k) => `${X_KIND_LABEL[k]} ${d.kinds[k]}`).join('、')}；没找到头像的 ${d.noAvatar} 张`);
+  lines.push(`类型：${KINDS.map((k) => `${X_KIND_LABEL[k]} ${d.kinds[k]}`).join('、')}；没找到头像的 ${d.noAvatar} 张，没找到正文的 ${d.noText} 张`);
+  lines.push(
+    `结构信号：转发提示行 ${d.signals.repost} 张、回复对象行 ${d.signals.reply} 张、引用卡片 ${d.signals.quote} 张、头像上方连接线 ${d.signals.above} 张、下方连接线 ${d.signals.below} 张、认不出的提示行 ${d.signals.stray} 张`,
+  );
   lines.push(`页面上现有的徽章：${d.badges} 个；放徽章时出错 ${d.placeErrors} 次${d.lastError ? `（最近一次：${d.lastError}）` : ''}`);
   if (d.articles === 0) return { ok: false, verdict: '页面上一张帖子卡片都没找到：时间线还没加载出来（等它出来再点一次），或者 X 不再用 <article> 包帖子了。', lines };
   if (d.read === 0) {
@@ -489,14 +510,16 @@ export function xDiagSummary(d: XDiagReport): { ok: boolean; verdict: string; li
     const why = d.placeErrors ? '往页面上放的时候出错了' : '多半是放上去之后被 X 的页面拿掉了';
     return { ok: false, verdict: `读出了 ${d.read} 张卡片，但页面上一个徽章都没留住：${why}。把下面这份结果发给开发者。`, lines };
   }
-  const fallback = d.author.link + d.anchor.buttons + d.anchor.column;
   const tail = failed ? `；另有 ${failed} 张读不出骨架（广告之外还有的话，把下面这份结果发给开发者）` : '';
-  if (fallback) return { ok: true, verdict: `这一页有 ${d.badges} 个徽章，其中一部分是靠备用办法认出来的（X 的标记和原先认的不一样了）${tail}。能用，但最好把下面这份结果发给开发者对一下。`, lines };
-  return { ok: true, verdict: `正常：这一页有 ${d.badges} 个徽章${tail}。`, lines };
+  // 多数卡片判定不了：结构信号认不全，徽章有了但没用
+  if (d.kinds.unknown * 2 > d.read) return { ok: false, verdict: `这一页有 ${d.badges} 个徽章，但 ${d.read} 张里有 ${d.kinds.unknown} 张判定不了（未知）${tail}：X 的页面结构和 TubeMuse 认的对不全，把下面这份结果发给开发者。`, lines };
+  const fallback = d.anchor.buttons + d.anchor.column;
+  if (fallback) return { ok: true, verdict: `这一页有 ${d.badges} 个徽章，其中 ${fallback} 张的操作栏是靠备用办法认出来的（X 的标记和原先认的不一样了）${tail}。能用，但最好把下面这份结果发给开发者对一下。`, lines };
+  return { ok: true, verdict: `正常：这一页有 ${d.badges} 个徽章${tail}。徽章的类型和你看到的对不上时（比如转发的标成了独立帖），把下面这份结果发给开发者。`, lines };
 }
 
 /** 整份检查结果的文字（给你复制） */
 export function xDiagText(d: XDiagReport, version: string): string {
   const s = xDiagSummary(d);
-  return [`TubeMuse ${version}「X 上下文解读」检查结果（不含帖子的文字、用户名和链接）`, s.verdict, ...s.lines, ...(d.sample ? ['', '一张卡片的结构摘要：', d.sample] : [])].join('\n');
+  return [`TubeMuse ${version}「X 上下文解读」检查结果（不含帖子的文字、用户名和链接）`, s.verdict, ...s.lines, ...(d.sample ? ['', '卡片的结构摘要：', d.sample] : [])].join('\n');
 }
