@@ -19,6 +19,7 @@ import { qqMediaSeconds, qqPage } from './qq-pages.mjs';
 import { iqiyiMediaSeconds, iqiyiPage } from './iqiyi-pages.mjs';
 import { isSunoCover, sunoMediaSeconds, sunoPage } from './suno-pages.mjs';
 import { qqMusicPage } from './qqmusic-pages.mjs';
+import { musePage } from './muse-pages.mjs';
 import { VOICE_SWAP_VIDEO, VOICE_TURNS_VIDEO, voiceCompanionMock, voiceCompanionState, voiceMedia, voiceSwapWatchPage } from './voice-companion-mock.mjs';
 
 export const PORT = 47321;
@@ -727,6 +728,13 @@ export function startMockServer() {
       if (p === '/muse/') {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         return res.end('<!doctype html><html><head><meta charset="utf-8"><title>mock muse</title></head><body>mock muse</body></html>');
+      }
+      // 仿 Muse 网页版（主聊天 /mchat/，旁聊 /mchat/thread/<会话 ID>；「Muse」页读聊天列表，DECISIONS §115）。和上面 /muse/ 那个空壳是两回事
+      if (p === '/mchat' || p.startsWith('/mchat/')) {
+        const html = musePage(p);
+        if (!html) return send(404, {});
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        return res.end(html);
       }
       // 仿 Gmail（邮件脚本只注入 /gmail/ 下的页面）
       if (p.startsWith('/gmail/')) {

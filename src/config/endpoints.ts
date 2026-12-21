@@ -172,6 +172,17 @@ export const QQ_MUSIC_PAGES: readonly string[] = ['https://y.qq.com/'];
 export const QQ_MUSIC_SONG_BASE = 'https://y.qq.com/n/ryqq_v2/songDetail/';
 
 /**
+ * Muse 网页版（2026-12-21 新增，见 DECISIONS §115）：「Muse」页的页面脚本注入的站点。脚本只读左侧栏里的聊天列表
+ * （主聊天和各个旁聊的链接、标题、鼠标停上去时显示的日期）和当前打开的这个聊天里最后一条消息的文字，交给扩展后台记在本机，
+ * 供侧边栏「Muse」页按更新时间列出来。聊天页是 /thread/<会话 ID>，主聊天是站点首页（或 /thread/main）。
+ * 只用于内容脚本的 matches 与拼聊天页的链接：扩展不向这个站点发任何请求（不调 Muse 的接口、不带 Cookie 去取任何东西），
+ * 所以不在 ENDPOINTS（connect-src / host_permissions）里。
+ */
+export const MUSE_PAGES: readonly string[] = ['https://muse.ai/'];
+/** Muse 的站点首页（主聊天）；旁聊的聊天页是它后面接 thread/<会话 ID> */
+export const MUSE_APP_BASE = 'https://muse.ai/';
+
+/**
  * 小宇宙网页版（2026-11-13 新增，见 DECISIONS §72）：小宇宙脚本注入的页面。脚本只认单集页 /episode/<ID>：
  * 读单集的标题、节目名、封面、音频地址、时长和节目简介，看 <audio> 的播放状态，在页面上叠加一层只读字幕（可关闭）。
  * 小宇宙是单页应用，从节目页点进单集不重新加载，所以注入范围是整个站。注入的脚本不向这个站点发任何请求；
@@ -181,29 +192,35 @@ export const XYZ_PAGES: readonly string[] = ['https://www.xiaoyuzhoufm.com/'];
 
 /**
  * 故事（2026-11-18 新增，见 DECISIONS §88）：这些站各有自己的约定（YouTube 只走官方接口；小红书、Gmail、Instagram、抖音、B 站、
- * 小宇宙、酷播、优酷（2026-11-18 起，DECISIONS §89）、腾讯视频（2026-12-02 起，DECISIONS §95）、Suno（2026-12-05 起，DECISIONS §98）、爱奇艺（2026-12-12 起，DECISIONS §107）、QQ 音乐（2026-12-17 起，DECISIONS §111）的脚本各读什么都写死了），故事的页面读取函数在这些网址上一个字都不读，直接说"这个站不读"。X 帖子页单独处理（只读那一条帖子）。
+ * 小宇宙、酷播、优酷（2026-11-18 起，DECISIONS §89）、腾讯视频（2026-12-02 起，DECISIONS §95）、Suno（2026-12-05 起，DECISIONS §98）、爱奇艺（2026-12-12 起，DECISIONS §107）、QQ 音乐（2026-12-17 起，DECISIONS §111）、Muse（2026-12-21 起，DECISIONS §115）的脚本各读什么都写死了），故事的页面读取函数在这些网址上一个字都不读，直接说"这个站不读"。X 帖子页单独处理（只读那一条帖子）。
  */
-export const STORY_SKIP_PAGES: readonly string[] = [
-  'https://www.youtube.com/',
-  'https://m.youtube.com/',
-  'https://music.youtube.com/',
-  ...XHS_PAGES,
-  ...EMAIL_PAGES,
-  ...KUBB_PAGES,
-  ...IG_PAGES,
-  ...DOUYIN_PAGES,
-  ...BILI_PAGES,
-  ...YOUKU_PAGES,
-  ...QQ_PAGES,
-  ...IQIYI_PAGES,
-  ...XYZ_PAGES,
-  ...SUNO_PAGES,
-  ...QQ_MUSIC_PAGES,
-];
+// 写成一次标了"无副作用"的调用：只有侧边栏用得到这份名单，打包注入网页的脚本时整份丢掉——
+// 别的站的页面脚本里不该出现 muse.ai 的地址（构建时检查，见 scripts/build.mjs 里「问 muse」那一段）
+export const STORY_SKIP_PAGES: readonly string[] = /* @__PURE__ */ storySkipPages();
+function storySkipPages(): string[] {
+  return [
+    'https://www.youtube.com/',
+    'https://m.youtube.com/',
+    'https://music.youtube.com/',
+    ...XHS_PAGES,
+    ...EMAIL_PAGES,
+    ...KUBB_PAGES,
+    ...IG_PAGES,
+    ...DOUYIN_PAGES,
+    ...BILI_PAGES,
+    ...YOUKU_PAGES,
+    ...QQ_PAGES,
+    ...IQIYI_PAGES,
+    ...XYZ_PAGES,
+    ...SUNO_PAGES,
+    ...QQ_MUSIC_PAGES,
+    ...MUSE_PAGES,
+  ];
+}
 
 /**
  * Muse 聊天（2026-11-11 新增，见 DECISIONS §60）：「问 muse」面板里的"打开 muse.ai"只是在新标签页里打开它，
- * 咨询包由你自己粘贴进去。扩展不向它发任何请求、不注入脚本、不读它的页面，所以不在 ENDPOINTS（connect-src / host_permissions）里，
- * 也不在任何内容脚本的 matches 里。
+ * 咨询包由你自己粘贴进去。「问 muse」不向它发任何请求、不读它的页面，所以不在 ENDPOINTS（connect-src / host_permissions）里。
+ * 2026-12-21 起「Muse」页的页面脚本注入这个站（MUSE_PAGES，见上面和 DECISIONS §115），与「问 muse」无关：咨询包照旧由你自己粘贴。
  */
 export const MUSE_CHAT_URL = 'https://muse.ai/';

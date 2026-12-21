@@ -56,7 +56,7 @@ if (!e2e && existsSync(configPath)) {
 // ── 读取网络出口（把 endpoints.ts 临时编译成 JS 再导入）──
 const endpointsFile = join(root, 'src', 'config', e2e ? 'endpoints.e2e.ts' : 'endpoints.ts');
 const compiled = await esbuild.build({ entryPoints: [endpointsFile], bundle: true, write: false, format: 'esm', platform: 'neutral' });
-const { ENDPOINTS, TRACKED_SITES, DOUBAN_IMAGE_ORIGINS, XYZ_IMAGE_ORIGINS, SUNO_IMAGE_ORIGINS, XHS_PAGES, EMAIL_PAGES, X_PAGES, KUBB_PAGES, IG_PAGES, DOUYIN_PAGES, BILI_PAGES, YOUKU_PAGES, QQ_PAGES, IQIYI_PAGES, XYZ_PAGES, SUNO_PAGES, QQ_MUSIC_PAGES } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`);
+const { ENDPOINTS, TRACKED_SITES, DOUBAN_IMAGE_ORIGINS, XYZ_IMAGE_ORIGINS, SUNO_IMAGE_ORIGINS, XHS_PAGES, EMAIL_PAGES, X_PAGES, KUBB_PAGES, IG_PAGES, DOUYIN_PAGES, BILI_PAGES, YOUKU_PAGES, QQ_PAGES, IQIYI_PAGES, XYZ_PAGES, SUNO_PAGES, QQ_MUSIC_PAGES, MUSE_PAGES } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`);
 /** @type {string[]} */
 // 换声的本机伴随服务（127.0.0.1，DECISIONS §103）只在 Chrome 版里：Firefox 版不带这个出口，也不注入换声脚本
 const origins = [...new Set(Object.entries(ENDPOINTS).filter(([name]) => !(firefox && name === 'voiceCompanion')).map(([, u]) => new URL(String(u)).origin))];
@@ -134,6 +134,7 @@ await esbuild.build({
     'content-dub-subs': join(root, 'src', 'content', 'dub-subtitles.ts'),
     'content-suno': join(root, 'src', 'content', 'suno.ts'),
     'content-qqmusic': join(root, 'src', 'content', 'qqmusic.ts'),
+    'content-muse': join(root, 'src', 'content', 'muse-chats.ts'),
     ...(firefox ? {} : { 'content-voice-swap': join(root, 'src', 'content', 'voice-swap.ts') }),
   },
   outdir,
@@ -259,6 +260,8 @@ const manifest = {
     { matches: [...TRACKED_SITES].map((o) => match(`${o}/*`)), js: ['content-dub-subs.js'], run_at: 'document_idle' },
     { matches: SUNO_PAGES.map((/** @type {string} */ p) => match(`${p}*`)), js: ['content-suno.js'], run_at: 'document_idle' },
     { matches: QQ_MUSIC_PAGES.map((/** @type {string} */ p) => match(`${p}*`)), js: ['content-qqmusic.js'], run_at: 'document_idle' },
+    // 「Muse」页（DECISIONS §115）：只读 Muse 左侧栏的聊天列表和当前聊天的最后一条消息，交给后台记在本机；不发网络请求、不写页面、不点击
+    { matches: MUSE_PAGES.map((/** @type {string} */ p) => match(`${p}*`)), js: ['content-muse.js'], run_at: 'document_idle' },
     // 换声（DECISIONS §103，只在 Chrome 版）：和片段录制同一批站。你开启后才接入这个视频的声音、叠一张延后画面的画布；不发网络请求
     ...(firefox
       ? []
@@ -514,6 +517,41 @@ for (const bad of [
 if (origins.some((o) => /(^|\.)y\.qq\.com$|(^|\.)gtimg\.cn$/i.test(new URL(o).hostname))) fail('QQ 音乐的域名不应出现在网络出口里：扩展不向 QQ 音乐发请求（DECISIONS §111）。');
 if (imgOrigins.some((o) => /(^|\.)y\.qq\.com$|(^|\.)gtimg\.cn$/i.test(new URL(o).hostname))) fail('QQ 音乐的域名不应出现在 img-src 里：收藏列表不显示封面（DECISIONS §111）。');
 
+// 「Muse」页（2026-12-21 新增，DECISIONS §115）：注入 muse.ai 的脚本只读网址、左侧栏里各个旁聊的链接 / 标题 / 那一行上的日期，
+// 以及当前打开的这个聊天里最后一条消息的文字，交给扩展后台记在本机。
+// 不得发任何网络请求（不调 Muse 的接口）、不得往页面写任何东西（一个元素都不加、不改文字和属性）、不得点击或模拟事件
+// （不会替你发消息、新建 / 删除 / 归档聊天、点"显示更多"）、不得碰输入框的内容、不得碰播放器或采集声音、
+// 不得碰 Cookie / 页面存储 / 登录状态、不得读页面数据（__NEXT_DATA__ 之类）、不得直接写扩展存储、不得触发下载或跳转、不得动态执行代码
+const museScript = readFileSync(join(outdir, 'content-muse.js'), 'utf8');
+for (const bad of [
+  /\bfetch\(/,
+  /XMLHttpRequest/,
+  /\bWebSocket\b/,
+  /sendBeacon/,
+  /\bEventSource\b/,
+  /\bimport\(/,
+  /innerHTML|outerHTML|insertAdjacent/,
+  /appendChild\(|\.append\(|\.prepend\(|insertBefore\(|replaceChildren\(|replaceWith\(|removeChild\(|\.remove\(\)/,
+  /createElement\(|attachShadow\(/,
+  /setAttribute\(|removeAttribute\(|toggleAttribute\(|classList\.(add|remove|toggle)\(/,
+  /\.(textContent|innerText|nodeValue|value|src|href)\s*=[^=]/,
+  /\.click\(\)|dispatchEvent\(|\.focus\(\)|\.submit\(\)|\.scrollIntoView\(|\.scrollTo\(/,
+  /\.play\(\)|\.pause\(\)|\.load\(\)|\.currentTime\s*=[^=]|\.volume\s*=[^=]|\.muted\s*=[^=]|\.playbackRate\s*=[^=]/,
+  /getUserMedia|getDisplayMedia|captureStream|createMediaElementSource/,
+  /document\.cookie|cookieStore/,
+  /localStorage|sessionStorage|indexedDB/,
+  /__NEXT_DATA__|__next_f|__INITIAL_STATE__|__reactFiber|__reactProps/,
+  /chrome\.storage\.local\.(set|remove|clear)\(/,
+  /\beval\(|new Function\(/,
+  /window\.open\(|location\.(assign|replace|reload)\(|location(\.href)?\s*=[^=]|history\.(pushState|replaceState|back|forward|go)\(/,
+  /\.download\s*=/,
+]) {
+  if (bad.test(museScript)) fail(`Muse 聊天列表脚本里出现了不允许的操作（${bad}）：它只能读 Muse 左侧栏的聊天列表和当前聊天的最后一条消息，交给后台记在本机。`);
+}
+// 扩展不向 Muse 发任何请求，也不加载它的图片：muse.ai / meta.ai 的域名都不进 connect-src / host_permissions / img-src
+if (origins.some((o) => /(^|\.)(muse|meta)\.ai$/i.test(new URL(o).hostname))) fail('Muse 的域名不应出现在网络出口里：扩展不向 Muse 发请求（DECISIONS §115）。');
+if (imgOrigins.some((o) => /(^|\.)(muse|meta)\.ai$/i.test(new URL(o).hostname))) fail('Muse 的域名不应出现在 img-src 里（DECISIONS §115）。');
+
 // eMails（2026-11-04 新增，DECISIONS §44）：注入 Gmail 的脚本只读打开的这封邮件：不得发网络请求、不得写页面（一个元素都不加）、
 // 不得点击或模拟事件（不会替你归档、删除、标记）、不得碰 Cookie / 本地存储 / 扩展存储、不得读收件人与发件人地址、不得自己观察页面
 const email = readFileSync(join(outdir, 'content-email.js'), 'utf8');
@@ -730,7 +768,9 @@ if (!firefox) {
 // 「问 muse」（2026-11-11 新增，DECISIONS §60）：只生成一段文字，由你自己粘贴到 Muse。muse.ai 只由侧边栏在新标签页里打开：
 // 不进网络出口（host_permissions / connect-src），注入网页的脚本里也不出现它的地址（它们不能替你打开或联系它）
 if (origins.some((o) => /muse\.ai/i.test(o))) fail('muse.ai 不应出现在网络出口里：「问 muse」只生成文字，扩展不向 Muse 发请求。');
-for (const file of readdirSync(outdir).filter((f) => /^content-.*\.js$/.test(f))) {
+// 例外只有「Muse」页自己的页面脚本（content-muse.js，2026-12-21 起，DECISIONS §115）：它要认出自己所在的站和聊天页的网址；
+// 它不能发请求、不能跳转、不能点击，由上面那一段单独检查
+for (const file of readdirSync(outdir).filter((f) => /^content-.*\.js$/.test(f) && f !== 'content-muse.js')) {
   if (/muse\.ai/i.test(readFileSync(join(outdir, file), 'utf8'))) fail(`注入网页的脚本 ${file} 里出现了 muse.ai：只有侧边栏能在新标签页里打开它。`);
 }
 

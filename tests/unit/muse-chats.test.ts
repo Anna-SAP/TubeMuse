@@ -1,0 +1,572 @@
+// 「Muse」页（DECISIONS §115）：会话 ID 与链接、页面上的日期怎么认、页面脚本交来的快照的校验与合并、
+// 列表的顺序 / 日期格式 / "今天更新"、"亲眼看到新消息"的判断、设置与导出清空。
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_SETTINGS, MUSE_CHATS } from '../../src/config/defaults';
+import {
+  MUSE_MAIN_ID,
+  MuseTailWatch,
+  cleanMuseText,
+  emptyMuseChatsState,
+  forgetMuseChats,
+  isMuseChatId,
+  isMuseSite,
+  mergeMuseSnapshot,
+  museChatIdFromUrl,
+  museChatList,
+  museChatUrl,
+  museChatsToRead,
+  museDateText,
+  museMessageLabel,
+  museOneLine,
+  museUpdated,
+  parseMuseDate,
+  parseMuseSnapshot,
+  parseMuseTime,
+  readMuseRow,
+  sanitizeMuseChatsState,
+  sanitizeMuseTabState,
+  type MuseChatsState,
+  type MuseSnapshot,
+} from '../../src/core/muse-chats';
+import { dayKey } from '../../src/core/time';
+import type { AppContext } from '../../src/services/context';
+import { clearAll, exportAll } from '../../src/services/data-service';
+import { forgetMuse, ingestMuseSnapshot } from '../../src/services/muse-chats-service';
+import { mergeSettings, stores } from '../../src/services/repo';
+import { memoryKV, memoryLocker } from '../../src/services/storage';
+
+const TZ = 'Asia/Shanghai';
+// 北京时间 2026-12-21（周一）16:00
+const NOW = Date.parse('2026-12-21T08:00:00Z');
+const TODAY = '2026-12-21';
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+// 用户给的例子：https://muse.ai/thread/b66e9038-3669-4ef0-90d6-2caed342fb61
+const A = 'b66e9038-3669-4ef0-90d6-2caed342fb61';
+const B = '0a1b2c3d-1111-4222-8333-444455556666';
+const C = '9f8e7d6c-aaaa-4bbb-8ccc-ddddeeeeffff';
+const D = '12345678-90ab-4cde-8f01-234567890abc';
+
+const day = (text: string, now = NOW): string | undefined => parseMuseDate(text, now, TZ)?.day;
+const row = (id: string, title: string, ...extra: string[]) => ({ id, link: [title], extra });
+function merge(state: MuseChatsState, raw: unknown, now = NOW): MuseChatsState {
+  const snap = parseMuseSnapshot(raw);
+  expect(snap, JSON.stringify(raw)).toBeDefined();
+  return mergeMuseSnapshot(state, snap as MuseSnapshot, now, TZ);
+}
+const list = (state: MuseChatsState, today = TODAY) => museChatList(state, TZ, today);
+
+describe('Muse 聊天：会话 ID 与链接', () => {
+  it('站点首页和 /thread/main 是主聊天，/thread/<ID> 是旁聊（用户给的例子）；参数、结尾的斜杠不管', () => {
+    expect(museChatIdFromUrl('https://muse.ai/')).toBe(MUSE_MAIN_ID);
+    expect(museChatIdFromUrl('https://muse.ai/thread/main')).toBe(MUSE_MAIN_ID);
+    expect(museChatIdFromUrl(`https://muse.ai/thread/${A}`)).toBe(A);
+    expect(museChatIdFromUrl(`https://muse.ai/thread/${A}/?from=x#y`)).toBe(A);
+  });
+
+  it('新旁聊的草稿、别的页面、别的站、仿冒域名、http、带账号密码的都不认', () => {
+    expect(museChatIdFromUrl('https://muse.ai/thread/new')).toBeUndefined();
+    expect(museChatIdFromUrl('https://muse.ai/library')).toBeUndefined();
+    expect(museChatIdFromUrl(`https://muse.ai/thread/${A}/files`)).toBeUndefined();
+    expect(museChatIdFromUrl('https://muse.ai/thread/ab')).toBeUndefined();
+    expect(museChatIdFromUrl(`https://www.muse.ai/thread/${A}`)).toBeUndefined();
+    expect(museChatIdFromUrl(`https://muse.ai.evil.example/thread/${A}`)).toBeUndefined();
+    expect(museChatIdFromUrl(`http://muse.ai/thread/${A}`)).toBeUndefined();
+    expect(museChatIdFromUrl(`https://user:pw@muse.ai/thread/${A}`)).toBeUndefined();
+    expect(museChatIdFromUrl('不是网址')).toBeUndefined();
+    expect(isMuseSite('https://muse.ai/library')).toBe(true);
+    expect(isMuseSite('https://example.com/')).toBe(false);
+  });
+
+  it('打开聊天用的网址：主聊天是站点首页，旁聊是 /thread/<ID>；能原样认回来', () => {
+    expect(museChatUrl(MUSE_MAIN_ID)).toBe('https://muse.ai/');
+    expect(museChatUrl(A)).toBe(`https://muse.ai/thread/${A}`);
+    expect(museChatIdFromUrl(museChatUrl(A))).toBe(A);
+    expect(isMuseChatId(A)).toBe(true);
+    expect(isMuseChatId('new')).toBe(false);
+    expect(isMuseChatId('a/b')).toBe(false);
+    expect(isMuseChatId(42)).toBe(false);
+  });
+});
+
+describe('Muse 聊天：页面上的日期', () => {
+  it('用户说的那种"12月14日"：取不晚于今天的最近那一次', () => {
+    expect(day('12月14日')).toBe('2026-12-14');
+    expect(day('12月21日')).toBe(TODAY);
+    // 12 月 25 日还没到：是去年的
+    expect(day('12月25日')).toBe('2025-12-25');
+    expect(day('1月3日')).toBe('2026-01-03');
+    expect(day(' 12 月 14 日 ')).toBeUndefined();
+    expect(day('12月14日 14:05')).toBe('2026-12-14');
+  });
+
+  it('带年份的、斜杠写法、英文月份都认；将来的日期、不存在的日期不认', () => {
+    expect(day('2025年3月1日')).toBe('2025-03-01');
+    expect(day('2026/12/14')).toBe('2026-12-14');
+    expect(day('2026-12-14')).toBe('2026-12-14');
+    expect(day('12/14')).toBe('2026-12-14');
+    expect(day('12/14/2025')).toBe('2025-12-14');
+    expect(day('Dec 14')).toBe('2026-12-14');
+    expect(day('December 14, 2025')).toBe('2025-12-14');
+    expect(day('14 Dec')).toBe('2026-12-14');
+    expect(day('2027年1月1日')).toBeUndefined();
+    expect(day('2月30日')).toBeUndefined();
+    expect(day('13月1日')).toBeUndefined();
+  });
+
+  it('今天的几种写法：刚刚、几分钟前、只有时刻、"今天 14:05"；昨天、前天、几天前、星期几', () => {
+    expect(parseMuseDate('刚刚', NOW, TZ)).toEqual({ day: TODAY, at: NOW });
+    expect(parseMuseDate('5分钟前', NOW, TZ)).toEqual({ day: TODAY, at: NOW - 5 * MIN });
+    expect(parseMuseDate('3 小时前', NOW, TZ)).toEqual({ day: TODAY, at: NOW - 3 * HOUR });
+    expect(parseMuseDate('2h', NOW, TZ)).toEqual({ day: TODAY, at: NOW - 2 * HOUR });
+    // 17 小时前已经是昨天（北京时间 16:00 往前 17 小时）
+    expect(day('17小时前')).toBe('2026-12-20');
+    expect(day('14:05')).toBe(TODAY);
+    expect(day('下午 2:05')).toBe(TODAY);
+    expect(day('2:05 PM')).toBe(TODAY);
+    expect(day('今天')).toBe(TODAY);
+    expect(day('今天 14:05')).toBe(TODAY);
+    expect(day('Today')).toBe(TODAY);
+    expect(day('昨天')).toBe('2026-12-20');
+    expect(day('昨天 下午 2:05')).toBe('2026-12-20');
+    expect(day('Yesterday')).toBe('2026-12-20');
+    expect(day('前天')).toBe('2026-12-19');
+    expect(day('3天前')).toBe('2026-12-18');
+    expect(day('2 days ago')).toBe('2026-12-19');
+    expect(day('1周前')).toBe('2026-12-14');
+    // 今天是周一：周一指上周一，周日是昨天
+    expect(day('周一')).toBe('2026-12-14');
+    expect(day('星期日')).toBe('2026-12-20');
+    expect(day('Sunday')).toBe('2026-12-20');
+    expect(day('Fri')).toBe('2026-12-18');
+  });
+
+  it('"今天"按本机时区算：同一个时刻在不同地方可能不是同一天', () => {
+    // 2026-12-20T17:00Z：上海已经是 21 日 01:00，洛杉矶还是 20 日
+    const at = Date.parse('2026-12-20T17:00:00Z');
+    expect(parseMuseDate('今天', at, 'Asia/Shanghai')?.day).toBe('2026-12-21');
+    expect(parseMuseDate('今天', at, 'America/Los_Angeles')?.day).toBe('2026-12-20');
+  });
+
+  it('标题、普通文字、太长的、不是字符串的：不认，不猜', () => {
+    expect(day('TubeMuse 的 12月14日 计划')).toBeUndefined();
+    expect(day('side note')).toBeUndefined();
+    expect(day('May')).toBeUndefined();
+    expect(day('2026')).toBeUndefined();
+    expect(day('')).toBeUndefined();
+    expect(day('12月14日'.repeat(10))).toBeUndefined();
+    expect(parseMuseDate(20261214, NOW, TZ)).toBeUndefined();
+  });
+
+  it('<time datetime> 的时间戳：像样的时刻才认（不在将来、不早得离谱）', () => {
+    expect(parseMuseTime('2026-12-14T06:30:00Z', NOW)).toBe(Date.parse('2026-12-14T06:30:00Z'));
+    expect(parseMuseTime('2026-12-14T14:30:00+08:00', NOW)).toBe(Date.parse('2026-12-14T06:30:00Z'));
+    expect(parseMuseTime('2027-01-01T00:00:00Z', NOW)).toBeUndefined();
+    expect(parseMuseTime('2001-01-01T00:00:00Z', NOW)).toBeUndefined();
+    expect(parseMuseTime('2026-12-14', NOW)).toBeUndefined();
+    expect(parseMuseTime('昨天', NOW)).toBeUndefined();
+    expect(parseMuseTime(undefined, NOW)).toBeUndefined();
+  });
+});
+
+describe('Muse 聊天：消息的读屏标注与文字', () => {
+  it('"助手消息：……""用户消息：……"（简体、繁体、英文、日文）认出是谁说的', () => {
+    expect(museMessageLabel('助手消息：你好')).toEqual({ role: 'assistant', text: '你好' });
+    expect(museMessageLabel('用户消息：在吗')).toEqual({ role: 'user', text: '在吗' });
+    expect(museMessageLabel('系统消息：')).toEqual({ role: 'system', text: '' });
+    expect(museMessageLabel('来自 TA Muse 的消息：嗨')).toEqual({ role: 'peer', text: '嗨' });
+    expect(museMessageLabel('User message: hi')).toEqual({ role: 'user', text: 'hi' });
+    expect(museMessageLabel('Assistant message: hello')).toEqual({ role: 'assistant', text: 'hello' });
+    expect(museMessageLabel('用戶訊息：早')).toEqual({ role: 'user', text: '早' });
+    expect(museMessageLabel('ユーザーメッセージ: やあ')).toEqual({ role: 'user', text: 'やあ' });
+  });
+
+  it('别的标注（"新旁聊""更多选项"）不是消息', () => {
+    expect(museMessageLabel('新旁聊')).toBeUndefined();
+    expect(museMessageLabel('我说：助手消息：x')).toBeUndefined();
+    expect(museMessageLabel(null)).toBeUndefined();
+  });
+
+  it('消息文字：保留分段、去掉控制字符和多余空白；太长时截断并标记；一行显示时换行并成空格', () => {
+    expect(cleanMuseText('  第一段\r\n\r\n\r\n\r\n第二段 \t 有空格\u0000\n')).toEqual({ text: '第一段\n\n第二段 有空格', cut: false });
+    const long = cleanMuseText('长'.repeat(MUSE_CHATS.lastMaxChars + 10));
+    expect(long.cut).toBe(true);
+    expect(long.text).toHaveLength(MUSE_CHATS.lastMaxChars);
+    expect(cleanMuseText(42)).toEqual({ text: '', cut: false });
+    expect(museOneLine('第一段\n\n第二段')).toBe('第一段 第二段');
+  });
+});
+
+describe('Muse 聊天：页面脚本交来的快照（不可信）', () => {
+  it('认不出来的整份不要；不像会话 ID 的行、重复的行、主聊天混进旁聊列表的都丢掉', () => {
+    expect(parseMuseSnapshot(undefined)).toBeUndefined();
+    expect(parseMuseSnapshot('x')).toBeUndefined();
+    expect(parseMuseSnapshot({})).toBeUndefined();
+    expect(parseMuseSnapshot({ rows: [] })).toBeUndefined();
+    const snap = parseMuseSnapshot({
+      rows: [row(A, '读书笔记'), row(A, '重复的'), { id: '../x', link: ['坏的'], extra: [] }, row(MUSE_MAIN_ID, '主聊天'), { id: B, link: 'x', extra: [42, '12月14日'] }, null],
+      more: true,
+      junk: 1,
+    });
+    expect(snap?.rows?.map((r) => r.id)).toEqual([A, B]);
+    expect(snap?.rows?.[1]).toEqual({ id: B, link: [], extra: ['12月14日'] });
+    expect(snap?.more).toBe(true);
+    expect(snap).not.toHaveProperty('junk');
+  });
+
+  it('最后一条消息：会话 ID、认法、文字都要像样；说话人和时间不像样就不要', () => {
+    expect(parseMuseSnapshot({ conversation: { id: A, text: '  你好  ', how: 'label', role: 'assistant', time: '2026-12-14T06:30:00Z' } })?.conversation).toEqual({
+      id: A,
+      text: '你好',
+      how: 'label',
+      role: 'assistant',
+      time: '2026-12-14T06:30:00Z',
+    });
+    expect(parseMuseSnapshot({ conversation: { id: A, text: '你好', how: 'attr', role: 'admin', time: 'x'.repeat(50), mark: '今天 14:05' } })?.conversation).toEqual({ id: A, text: '你好', how: 'attr', mark: '今天 14:05' });
+    expect(parseMuseSnapshot({ conversation: { id: A, text: '   ', how: 'label' } })).toBeUndefined();
+    expect(parseMuseSnapshot({ conversation: { id: A, text: '你好', how: 'guess' } })).toBeUndefined();
+    expect(parseMuseSnapshot({ conversation: { id: 'new', text: '你好', how: 'label' } })).toBeUndefined();
+    expect(parseMuseSnapshot({ live: A })).toEqual({ live: A });
+    expect(parseMuseSnapshot({ live: 'x y' })).toBeUndefined();
+  });
+
+  it('一行里的标题和日期：第一段是标题；后面整段就是日期的那段是日期（悬停时才出现的那个）', () => {
+    expect(readMuseRow({ id: A, link: ['读书笔记', '12月14日'], extra: [] }, NOW, TZ)).toEqual({ title: '读书笔记', date: { day: '2026-12-14' } });
+    expect(readMuseRow({ id: A, link: ['读书笔记'], extra: ['更多选项', '昨天'] }, NOW, TZ)).toEqual({ title: '读书笔记', date: { day: '2026-12-20' } });
+    // 标题本身就像日期（"12月14日"）：第一段照样当标题，不当日期
+    expect(readMuseRow({ id: A, link: ['12月14日'], extra: [] }, NOW, TZ)).toEqual({ title: '12月14日' });
+    // 没悬停：只有标题
+    expect(readMuseRow({ id: A, link: ['读书笔记'], extra: [] }, NOW, TZ)).toEqual({ title: '读书笔记' });
+    // <time datetime> 比文字准
+    expect(readMuseRow({ id: A, link: ['读书笔记', '12月14日'], extra: [], time: '2026-12-13T18:30:00Z' }, NOW, TZ)).toEqual({ title: '读书笔记', date: { day: '2026-12-14', at: Date.parse('2026-12-13T18:30:00Z') } });
+    // 链接里没有文字时用它的 aria-label / title
+    expect(readMuseRow({ id: A, link: [], extra: [], label: '读书笔记' }, NOW, TZ).title).toBe('读书笔记');
+  });
+});
+
+describe('Muse 聊天：并进本机的列表', () => {
+  it('读到左侧栏：记下各个旁聊的标题、顺序和日期；主聊天一直都在', () => {
+    const s = merge(emptyMuseChatsState(), { rows: [row(A, '读书笔记', '今天'), row(B, 'side note：旅行计划', '12月14日'), row(C, '没划过的')] });
+    expect(Object.keys(s.chats).sort()).toEqual([B, A, C, MUSE_MAIN_ID].sort());
+    expect(s.chats[A]).toMatchObject({ title: '读书笔记', order: 0, sideDay: TODAY, firstSeenAt: NOW });
+    expect(s.chats[B]).toMatchObject({ title: 'side note：旅行计划', order: 1, sideDay: '2026-12-14' });
+    expect(s.chats[C]?.sideDay).toBeUndefined();
+    expect(s.chats[MUSE_MAIN_ID]?.title).toBe('主聊天');
+    expect(s.sidebarAt).toBe(NOW);
+  });
+
+  it('同样的东西再来一遍：什么都不改（返回原来那个对象，不白写存储）', () => {
+    const raw = { rows: [row(A, '读书笔记', '5分钟前'), row(B, '旅行计划', '12月14日')], conversation: { id: A, text: '好的', how: 'label', role: 'assistant' } };
+    const s1 = merge(emptyMuseChatsState(), raw);
+    // 半分钟后再读到同样的一页："5 分钟前"算出的时刻略有不同、左侧栏的读取时刻也新了，但都不值得写一次
+    const s2 = mergeMuseSnapshot({ ...s1 }, parseMuseSnapshot(raw) as MuseSnapshot, NOW + 30_000, TZ);
+    expect({ ...s2, sidebarAt: 0 }).toEqual({ ...s1, sidebarAt: 0 });
+    const s3 = merge(s1, { conversation: { id: A, text: '好的', how: 'label', role: 'assistant' } });
+    expect(s3).toBe(s1);
+  });
+
+  it('日期只在悬停时出现：这一次没有日期，不把之前记下的日期抹掉；之后日期变了就跟着变', () => {
+    let s = merge(emptyMuseChatsState(), { rows: [row(A, '读书笔记', '12月14日')] });
+    s = merge(s, { rows: [row(A, '读书笔记')] }, NOW + MIN);
+    expect(s.chats[A]?.sideDay).toBe('2026-12-14');
+    s = merge(s, { rows: [row(A, '读书笔记（改了名）', '今天')] }, NOW + 2 * MIN);
+    expect(s.chats[A]).toMatchObject({ title: '读书笔记（改了名）', sideDay: TODAY });
+  });
+
+  it('左侧栏里不见了的旁聊：标记"不在了"，不删；回来了就恢复', () => {
+    let s = merge(emptyMuseChatsState(), { rows: [row(A, '甲', '今天'), row(B, '乙', '昨天')] });
+    s = merge(s, { rows: [row(A, '甲')] }, NOW + MIN);
+    expect(s.chats[B]).toMatchObject({ goneSince: NOW + MIN, sideDay: '2026-12-20' });
+    expect(s.chats[B]?.order).toBeUndefined();
+    expect(list(s).rows.map((r) => r.chat.id)).toEqual([A, MUSE_MAIN_ID]);
+    expect(list(s).gone.map((r) => r.chat.id)).toEqual([B]);
+    expect(list(s).sideCount).toBe(1);
+    s = merge(s, { rows: [row(B, '乙'), row(A, '甲')] }, NOW + 2 * MIN);
+    expect(s.chats[B]?.goneSince).toBeUndefined();
+    expect(list(s).sideCount).toBe(2);
+    // 左侧栏没显示出来（没有 rows）：不能据此说谁不在了
+    const s2 = merge(s, { conversation: { id: A, text: '在', how: 'label' } }, NOW + 3 * MIN);
+    expect(s2.chats[B]?.goneSince).toBeUndefined();
+  });
+
+  it('"显示更多"没展开时，没显示出来的旁聊不算不在了（刷新页面后列表会收起来）；列表完整时确实没有的才算', () => {
+    let s = merge(emptyMuseChatsState(), { rows: [row(A, '甲', '今天'), row(B, '乙'), row(C, '丙')] });
+    // 刷新后只显示前一个，下面有"显示更多"
+    s = merge(s, { rows: [row(A, '甲')], more: true }, NOW + MIN);
+    expect(s.chats[B]?.goneSince).toBeUndefined();
+    expect(s.chats[C]?.goneSince).toBeUndefined();
+    expect(list(s).sideCount).toBe(3);
+    // 没显示出来的排在显示出来的后面，彼此保持原来的先后
+    expect([s.chats[A]?.order, s.chats[B]?.order, s.chats[C]?.order]).toEqual([0, 1, 2]);
+    // 同样的一页再读一遍：不白写
+    expect(merge(s, { rows: [row(A, '甲')], more: true }, NOW + MIN)).toBe(s);
+    // 展开后 C 确实不在了
+    s = merge(s, { rows: [row(A, '甲'), row(B, '乙')] }, NOW + 2 * MIN);
+    expect(s.chats[C]?.goneSince).toBe(NOW + 2 * MIN);
+    expect(list(s).sideCount).toBe(2);
+    // 已经不在了的，列表又收起来时不会被当成"只是没显示"
+    s = merge(s, { rows: [row(A, '甲')], more: true }, NOW + 3 * MIN);
+    expect(s.chats[C]?.goneSince).toBe(NOW + 2 * MIN);
+    expect(list(s).gone.map((r) => r.chat.id)).toEqual([C]);
+  });
+
+  it('"显示更多"没展开：记下来（总数可能不全）；展开后去掉', () => {
+    let s = merge(emptyMuseChatsState(), { rows: [row(A, '甲')], more: true });
+    expect(s.more).toBe(true);
+    s = merge(s, { rows: [row(A, '甲'), row(B, '乙')] }, NOW + MIN);
+    expect(s.more).toBeUndefined();
+  });
+
+  it('打开一个聊天：记下它的最后一条；没在左侧栏里见过的聊天也照样记', () => {
+    const s = merge(emptyMuseChatsState(), { conversation: { id: D, text: '第一段\n第二段', how: 'attr', role: 'user' } });
+    expect(s.chats[D]?.last).toEqual({ text: '第一段\n第二段', readAt: NOW, how: 'attr', role: 'user' });
+    expect(s.sidebarAt).toBeUndefined();
+    const s2 = merge(s, { conversation: { id: D, text: '新的回复', how: 'attr', role: 'assistant' } }, NOW + MIN);
+    expect(s2.chats[D]?.last).toMatchObject({ text: '新的回复', readAt: NOW + MIN, role: 'assistant' });
+  });
+
+  it('最后一条内容没变：第二天再读到时把"读到的时刻"挪到当天（它用来判断是不是在最近一次更新之后读的）', () => {
+    const raw = { conversation: { id: A, text: '好的', how: 'label' } };
+    const s1 = merge(emptyMuseChatsState(), raw);
+    expect(merge(s1, raw, NOW + HOUR)).toBe(s1);
+    expect(merge(s1, raw, NOW + 24 * HOUR).chats[A]?.last?.readAt).toBe(NOW + 24 * HOUR);
+  });
+
+  it('更新时间：确切时刻、左侧栏的日期、聊天里的日期标记，取日子最晚的；同一天时取更准的', () => {
+    let s = merge(emptyMuseChatsState(), { rows: [row(A, '甲', '12月14日')] });
+    expect(museUpdated(s.chats[A]!, TZ)).toEqual({ day: '2026-12-14', from: 'sidebar' });
+    // 最后一条消息上带着时间（比左侧栏的日期新）
+    s = merge(s, { conversation: { id: A, text: '好', how: 'label', time: '2026-12-18T03:00:00Z' } });
+    expect(museUpdated(s.chats[A]!, TZ)).toEqual({ day: '2026-12-18', at: Date.parse('2026-12-18T03:00:00Z'), from: 'message' });
+    // 之后左侧栏写着今天：左侧栏的更新
+    s = merge(s, { rows: [row(A, '甲', '今天')] }, NOW + MIN);
+    expect(museUpdated(s.chats[A]!, TZ)?.from).toBe('sidebar');
+    expect(museUpdated(s.chats[A]!, TZ)?.day).toBe(TODAY);
+    // 亲眼看到新消息：同一天，有确切时刻
+    s = merge(s, { live: A }, NOW + 2 * MIN);
+    expect(museUpdated(s.chats[A]!, TZ)).toEqual({ day: TODAY, at: NOW + 2 * MIN, from: 'live' });
+    // 较早的时间戳不会把较晚的顶掉
+    s = merge(s, { conversation: { id: A, text: '好', how: 'label', time: '2026-12-18T03:00:00Z' } }, NOW + 3 * MIN);
+    expect(s.chats[A]?.seenAt).toBe(NOW + 2 * MIN);
+  });
+
+  it('主聊天在左侧栏里没有日期：靠打开它时聊天里的日期标记（只往后挪），或亲眼看到新消息', () => {
+    let s = merge(emptyMuseChatsState(), { conversation: { id: MUSE_MAIN_ID, text: '早上好', how: 'label', role: 'assistant' } });
+    expect(museUpdated(s.chats[MUSE_MAIN_ID]!, TZ)).toBeUndefined();
+    expect(list(s).rows[0]).toMatchObject({ main: true, today: false });
+    expect(list(s).rows[0]?.date).toBeUndefined();
+    s = merge(s, { conversation: { id: MUSE_MAIN_ID, text: '早上好', how: 'label', role: 'assistant', mark: '12月19日' } }, NOW + MIN);
+    expect(museUpdated(s.chats[MUSE_MAIN_ID]!, TZ)).toEqual({ day: '2026-12-19', from: 'mark' });
+    // 往上翻出了更早的日期标记：不往回挪
+    s = merge(s, { conversation: { id: MUSE_MAIN_ID, text: '早上好', how: 'label', role: 'assistant', mark: '12月1日' } }, NOW + 2 * MIN);
+    expect(s.chats[MUSE_MAIN_ID]?.markDay).toBe('2026-12-19');
+    s = merge(s, { conversation: { id: MUSE_MAIN_ID, text: '晚上好', how: 'label', role: 'assistant', mark: '2026-12-21T07:30:00Z' } }, NOW + 3 * MIN);
+    expect(museUpdated(s.chats[MUSE_MAIN_ID]!, TZ)).toEqual({ day: TODAY, from: 'mark' });
+    expect(list(s).rows[0]).toMatchObject({ main: true, today: true, date: '2026/12/21' });
+  });
+
+  it('太多时丢掉左侧栏里已经不见、最久没更新的；主聊天不丢', () => {
+    const rows = Array.from({ length: MUSE_CHATS.maxChats + 5 }, (_, i) => row(`chat-${String(i).padStart(6, '0')}`, `第 ${i} 个`));
+    let s = mergeMuseSnapshot(emptyMuseChatsState(), { rows: rows.slice(0, MUSE_CHATS.maxRows) }, NOW, TZ);
+    s = mergeMuseSnapshot(s, { rows: rows.slice(MUSE_CHATS.maxRows, MUSE_CHATS.maxRows * 2) }, NOW + MIN, TZ);
+    s = mergeMuseSnapshot(s, { rows: rows.slice(MUSE_CHATS.maxRows * 2) }, NOW + 2 * MIN, TZ);
+    expect(Object.keys(s.chats)).toHaveLength(MUSE_CHATS.maxChats);
+    expect(s.chats[MUSE_MAIN_ID]).toBeDefined();
+    // 最后一次读到的那几个（还在左侧栏里）都留着
+    for (const r of rows.slice(MUSE_CHATS.maxRows * 2)) expect(s.chats[r.id]).toBeDefined();
+  });
+
+  it('从列表里拿掉：指定的几个、不在左侧栏里的、全部', () => {
+    let s = merge(emptyMuseChatsState(), { rows: [row(A, '甲'), row(B, '乙'), row(C, '丙')] });
+    s = merge(s, { rows: [row(A, '甲'), row(B, '乙')] }, NOW + MIN);
+    expect(Object.keys(forgetMuseChats(s, [A]).chats).sort()).toEqual([B, C, MUSE_MAIN_ID].sort());
+    expect(Object.keys(forgetMuseChats(s, 'gone').chats).sort()).toEqual([A, B, MUSE_MAIN_ID].sort());
+    expect(forgetMuseChats(s, 'all')).toEqual(emptyMuseChatsState());
+  });
+});
+
+describe('Muse 聊天：列表（需求 1–4）', () => {
+  function sample(): MuseChatsState {
+    let s = merge(emptyMuseChatsState(), {
+      rows: [row(A, '今天聊过的', '14:05'), row(B, '上周的', '12月14日'), row(C, '没划过的'), row(D, '昨天的', '昨天')],
+      conversation: { id: B, text: '上周说的最后一句', how: 'label', role: 'user' },
+    });
+    s = merge(s, { conversation: { id: MUSE_MAIN_ID, text: '主聊天的最后一句', how: 'label', role: 'assistant', mark: '今天 09:30' } }, NOW + MIN);
+    return s;
+  }
+
+  it('1. 旁聊总数：不含主聊天', () => {
+    const l = list(sample());
+    expect(l.sideCount).toBe(4);
+    expect(l.rows).toHaveLength(5);
+  });
+
+  it('2. 全部聊天（含主聊天）按更新时间从新到旧；日期写成 YYYY/MM/DD；不知道日期的排在最后', () => {
+    const l = list(sample());
+    expect(l.rows.map((r) => [r.chat.id, r.date])).toEqual([
+      [MUSE_MAIN_ID, '2026/12/21'],
+      [A, '2026/12/21'],
+      [D, '2026/12/20'],
+      [B, '2026/12/14'],
+      [C, undefined],
+    ]);
+    expect(museDateText('2026-01-05')).toBe('2026/01/05');
+  });
+
+  it('2. 同一天里：知道确切时刻的按时刻；否则按 Muse 左侧栏自己的顺序（它把最近聊过的排在上面）', () => {
+    let s = merge(emptyMuseChatsState(), { rows: [row(A, '甲', '今天'), row(B, '乙', '今天'), row(C, '丙', '今天')] });
+    expect(list(s).rows.map((r) => r.chat.id)).toEqual([A, B, C, MUSE_MAIN_ID]);
+    s = merge(s, { rows: [row(A, '甲', '3小时前'), row(B, '乙', '5分钟前'), row(C, '丙', '1小时前')] }, NOW + MIN);
+    expect(list(s).rows.map((r) => r.chat.id)).toEqual([B, C, A, MUSE_MAIN_ID]);
+  });
+
+  it('3. 每条带最后一条消息；读过之后又有更新的标出来', () => {
+    let s = sample();
+    const rows = Object.fromEntries(list(s).rows.map((r) => [r.chat.id, r]));
+    expect(rows[B]?.chat.last?.text).toBe('上周说的最后一句');
+    expect(rows[B]?.stale).toBe(false);
+    expect(rows[A]?.chat.last).toBeUndefined();
+    // B 后来（第二天）在左侧栏里显示今天有更新，而它的最后一条是昨天读的
+    s = merge(s, { rows: [row(B, '上周的', '今天'), row(A, '今天聊过的'), row(C, '没划过的'), row(D, '昨天的')] }, NOW + 24 * HOUR);
+    const tomorrow = dayKey(NOW + 24 * HOUR, TZ);
+    const b = list(s, tomorrow).rows.find((r) => r.chat.id === B);
+    expect(b).toMatchObject({ stale: true, today: true, date: '2026/12/22' });
+    expect(museChatsToRead(list(s, tomorrow))).toEqual([B, A, D, C]);
+  });
+
+  it('4. 更新日期是今天的标成"今天"（整条显示为蓝色）；过了午夜就不再是', () => {
+    const s = sample();
+    expect(list(s).rows.filter((r) => r.today).map((r) => r.chat.id)).toEqual([MUSE_MAIN_ID, A]);
+    expect(list(s, '2026-12-22').rows.filter((r) => r.today)).toEqual([]);
+    expect(list(s, '2026-12-20').rows.filter((r) => r.today).map((r) => r.chat.id)).toEqual([D]);
+  });
+
+  it('没读到标题的旁聊用会话 ID 的前几位代替', () => {
+    const s = merge(emptyMuseChatsState(), { conversation: { id: A, text: '在', how: 'layout' } });
+    expect(list(s).rows.find((r) => r.chat.id === A)?.title).toBe('旁聊 b66e9038…');
+  });
+});
+
+describe('Muse 聊天：亲眼看到新消息', () => {
+  const tail = (text: string, count = 3) => ({ text, count });
+  /** 打开一个聊天、等它稳定下来 */
+  function settled(id = A, t = tail('旧的最后一条')): { w: MuseTailWatch; now: number } {
+    const w = new MuseTailWatch();
+    let now = NOW;
+    expect(w.observe(id, t, now)).toBe(false);
+    for (let i = 0; i < 3; i++) expect(w.observe(id, t, (now += 2000))).toBe(false);
+    return { w, now };
+  }
+
+  it('稳定之后多出一条、或最后一条在变长（回复正在出字）：算', () => {
+    const a = settled();
+    expect(a.w.observe(A, tail('我刚发的', 4), a.now + 2000)).toBe(true);
+    expect(a.w.observe(A, tail('回', 5), a.now + 4000)).toBe(true);
+    expect(a.w.observe(A, tail('回复正在', 5), a.now + 6000)).toBe(true);
+    expect(a.w.observe(A, tail('回复正在', 5), a.now + 8000)).toBe(false);
+  });
+
+  it('刚打开页面、消息还在一条条加载出来：不算', () => {
+    const w = new MuseTailWatch();
+    expect(w.observe(A, tail('第一条', 1), NOW)).toBe(false);
+    expect(w.observe(A, tail('第二条', 2), NOW + 500)).toBe(false);
+    expect(w.observe(A, tail('第三条', 3), NOW + 1000)).toBe(false);
+  });
+
+  it('换了一个聊天：不算；往上翻加载出更早的消息（末尾没变）：不算', () => {
+    const a = settled();
+    expect(a.w.observe(B, tail('另一个聊天的最后一条', 9), a.now + 2000)).toBe(false);
+    const b = settled();
+    expect(b.w.observe(A, tail('旧的最后一条', 30), b.now + 2000)).toBe(false);
+  });
+
+  it('最后一条被换成别的、条数没多（重新渲染）：不算', () => {
+    const a = settled();
+    expect(a.w.observe(A, tail('完全不同的文字', 3), a.now + 2000)).toBe(false);
+  });
+
+  it('页面刚回到前台、电脑刚睡醒：接下来一段时间里的变化不算（多半是补收的旧消息）', () => {
+    const a = settled();
+    a.w.hold(a.now + 1000);
+    expect(a.w.observe(A, tail('补收的', 4), a.now + 2000)).toBe(false);
+    const b = settled();
+    // 两次看之间隔了很久（标签页在后台 / 电脑睡了）
+    expect(b.w.observe(A, tail('睡着时来的', 4), b.now + MUSE_CHATS.wakeGapMs + 5000)).toBe(false);
+    // 过了那段时间、又稳定下来之后，再有新的才算
+    let now = b.now + MUSE_CHATS.wakeGapMs + 5000;
+    while (now < b.now + MUSE_CHATS.wakeGapMs + 5000 + MUSE_CHATS.wakeHoldMs + MUSE_CHATS.armMs + 2000) expect(b.w.observe(A, tail('睡着时来的', 4), (now += 2000))).toBe(false);
+    expect(b.w.observe(A, tail('真正新来的', 5), now + 2000)).toBe(true);
+  });
+
+  it('不是聊天页、没认出消息：不算，也不报错', () => {
+    const w = new MuseTailWatch();
+    expect(w.observe(undefined, undefined, NOW)).toBe(false);
+    expect(w.observe(A, undefined, NOW + 2000)).toBe(false);
+  });
+});
+
+describe('Muse 聊天：存储、设置、导出与清空', () => {
+  it('存储里的东西当不可信输入洗一遍：坏的聊天丢掉，坏的字段去掉', () => {
+    const s = sanitizeMuseChatsState({
+      chats: {
+        [A]: { id: A, title: ' 甲 ', order: 2, firstSeenAt: NOW, sideDay: '2026-12-14', sideAt: NOW, markDay: '2026-02-30', seenAt: NOW, seenFrom: 'x', last: { text: '好', readAt: NOW, how: 'label', role: 'assistant', extra: 1 }, junk: 1 },
+        bad: { id: '../x', title: 'x' },
+        [B]: { id: B, title: 42, order: -1, goneSince: 'x', sideDay: '12月14日', last: { text: '', readAt: NOW, how: 'label' } },
+      },
+      sidebarAt: NOW,
+      more: true,
+      other: 1,
+    });
+    expect(s).toEqual({
+      chats: {
+        [A]: { id: A, title: '甲', order: 2, firstSeenAt: NOW, sideDay: '2026-12-14', sideAt: NOW, seenAt: NOW, seenFrom: 'live', last: { text: '好', readAt: NOW, how: 'label', role: 'assistant' } },
+        [B]: { id: B, title: '', firstSeenAt: 0 },
+      },
+      sidebarAt: NOW,
+      more: true,
+    });
+    expect(sanitizeMuseChatsState(undefined)).toEqual(emptyMuseChatsState());
+    expect(sanitizeMuseChatsState({ chats: 'x' })).toEqual(emptyMuseChatsState());
+  });
+
+  it('页面脚本告诉侧边栏的状态也洗一遍', () => {
+    expect(sanitizeMuseTabState({ enabled: true, rows: 12, more: 1, current: A, conversation: { how: 'label', settled: true } })).toEqual({ enabled: true, rows: 12, more: false, current: A, conversation: { how: 'label', settled: true } });
+    expect(sanitizeMuseTabState({ enabled: true, rows: -3, current: '../x', conversation: { how: 'guess' } })).toEqual({ enabled: true, rows: 0, more: false });
+    expect(sanitizeMuseTabState({ rows: 1 })).toBeUndefined();
+    expect(sanitizeMuseTabState(null)).toBeUndefined();
+  });
+
+  it('设置：默认开着；旧的存储里没有这一项时补上默认值', () => {
+    expect(DEFAULT_SETTINGS.museChats.enabled).toBe(true);
+    expect(mergeSettings({}).museChats).toEqual({ enabled: true });
+    expect(mergeSettings({ museChats: { enabled: false } }).museChats).toEqual({ enabled: false });
+  });
+
+  function context(): AppContext {
+    return { kv: memoryKV(), locker: memoryLocker(), now: () => NOW, timeZone: TZ, auth: { disconnect: async () => undefined } } as unknown as AppContext;
+  }
+
+  it('后台收到快照：校验后记在本机；设置里关掉后不记；认不出来的不记', async () => {
+    const ctx = context();
+    await ingestMuseSnapshot(ctx, { rows: [row(A, '甲', '今天')], conversation: { id: A, text: '最后一句', how: 'label' } });
+    const s1 = await stores.museChats.read(ctx.kv);
+    expect(s1.chats[A]).toMatchObject({ title: '甲', sideDay: TODAY, last: { text: '最后一句' } });
+    await ingestMuseSnapshot(ctx, { rows: 'x', conversation: { id: '../x' } });
+    expect(await stores.museChats.read(ctx.kv)).toEqual(s1);
+    await stores.settings.write(ctx.kv, mergeSettings({ museChats: { enabled: false } }));
+    await ingestMuseSnapshot(ctx, { rows: [row(B, '乙')] });
+    expect((await stores.museChats.read(ctx.kv)).chats[B]).toBeUndefined();
+  });
+
+  it('随"导出全部数据"导出、随"清空全部数据"清空；也能单独从这份列表里拿掉', async () => {
+    const ctx = context();
+    await ingestMuseSnapshot(ctx, { rows: [row(A, '甲', '今天'), row(B, '乙')] });
+    const dump = JSON.stringify(await exportAll(ctx));
+    expect(dump).toContain(A);
+    expect(dump).toContain('museChats');
+    await forgetMuse(ctx, [A]);
+    expect(Object.keys((await stores.museChats.read(ctx.kv)).chats).sort()).toEqual([B, MUSE_MAIN_ID].sort());
+    await clearAll(ctx);
+    expect(await stores.museChats.read(ctx.kv)).toEqual(emptyMuseChatsState());
+  });
+});

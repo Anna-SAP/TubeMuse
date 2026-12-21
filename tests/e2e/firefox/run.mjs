@@ -16,6 +16,7 @@ import { FIREFOX_E2E_ADDON_ID, firefoxRedirectUrl } from '../../../scripts/firef
 import { E2E_CLIENT_SECRET, PORT, dubTranscribes, startMockServer } from '../mock-server.mjs';
 import { SUNO_SONGS } from '../suno-pages.mjs';
 import { QQ_MUSIC_SONGS, qqMusicSongPath } from '../qqmusic-pages.mjs';
+import { MUSE_APP_PATH, MUSE_MAIN_LAST, MUSE_THREADS, MUSE_VISIBLE, museThreadPath } from '../muse-pages.mjs';
 import { findFirefox } from './find-firefox.mjs';
 import { Browser, Marionette, launchFirefox } from './marionette.mjs';
 
@@ -712,6 +713,43 @@ try {
     'QQ 音乐页面上没点任何东西、没加任何元素、页面内容原样未动',
   );
   await closeTab(qqPage);
+
+  console.log('\n[Muse 聊天列表（DECISIONS §115）：页面脚本读左侧栏和当前聊天的最后一条 → 侧边栏按更新时间列出、今天的标蓝；站内换聊天后跟着读]');
+  await tapText('Muse', '[role=tab]');
+  const musePage = await openActiveTab(`${MOCK}${MUSE_APP_PATH}`);
+  await b.switchTo(handles.panel);
+  await b.waitFor(
+    `const c = document.querySelector('[data-testid=muse-count]'); const line = document.querySelector('[data-testid=muse-chat][data-main=true] [data-testid=muse-last-line]'); return c?.dataset.count === String(arguments[0]) && (line?.textContent ?? '').includes(arguments[1]);`,
+    { args: [MUSE_VISIBLE, MUSE_MAIN_LAST[0]], timeout: 20_000, what: '侧边栏列出旁聊、读到主聊天的最后一条' },
+  );
+  const museYmd = (/** @type {number} */ days) => {
+    const d = new Date(Date.now() - days * 86_400_000);
+    return `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`;
+  };
+  const museRows = /** @type {{ id: string; today: boolean; date: string; color: string }[]} */ (
+    await b.exec(
+      `return [...document.querySelectorAll('[data-testid=muse-list] > [data-testid=muse-chat]')].map((li) => ({ id: li.dataset.id, today: li.dataset.today === 'true', date: li.querySelector('[data-testid=muse-date]')?.textContent ?? '', color: getComputedStyle(li.querySelector('[data-testid=muse-title]')).color }));`,
+    )
+  );
+  const museTimed = museRows.find((r) => r.id === MUSE_THREADS.timed.id);
+  check(museRows.length === MUSE_VISIBLE + 1 && museRows[0]?.id === 'main' && museRows[0].today && museRows[0].date === museYmd(0), `主聊天和 ${MUSE_VISIBLE} 个旁聊都列出来了；主聊天今天有更新，排在最前（${museRows[0]?.date}）`);
+  check(museTimed?.date === museYmd(MUSE_THREADS.timed.days) && !museTimed.today && museTimed.color !== museRows[0]?.color, `日期是 YYYY/MM/DD（${museTimed?.date}）；今天更新的和别的颜色不同（${museRows[0]?.color} / ${museTimed?.color}）`);
+  await b.switchTo(musePage);
+  await b.exec(`window.__go(arguments[0], { delay: 800 }); return true;`, [museThreadPath(MUSE_THREADS.two.id)]);
+  await b.switchTo(handles.panel);
+  await b.waitFor(
+    `const li = document.querySelector('[data-testid=muse-chat][data-id="' + arguments[0] + '"]'); return (li?.querySelector('[data-testid=muse-last-line]')?.textContent ?? '') === arguments[1] && !!li?.querySelector('[data-testid=muse-current]');`,
+    { args: [MUSE_THREADS.two.id, 'Muse：先做三组，每组十二个。'], timeout: 20_000, what: '站内换到一个旁聊后读到它的最后一条' },
+  );
+  check(true, '站内换到一个旁聊（网址先换、消息后到）：读到它的最后一条，列表里标着"当前页"');
+  await b.switchTo(musePage);
+  check(
+    (await b.exec(
+      `return window.__nativeClicks === 0 && document.querySelectorAll('[data-tubemuse]').length === 0 && document.getElementById('root').innerHTML + '\\u0000' + document.getElementById('layer').innerHTML === window.__rendered;`,
+    )) === true,
+    'Muse 页面上没点任何东西、没加任何元素、页面内容原样未动',
+  );
+  await closeTab(musePage);
 
   console.log('\n[故事（DECISIONS §88）：侧边栏把读取函数放进 X 帖子页跑一次（Firefox 的 scripting）→ 联网调研 → 结果分清已证实 / 说法]');
   await tapText('故事', '[role=tab]');
@@ -1434,8 +1472,8 @@ try {
 } finally {
   // 红线：除本机 mock 以外没有请求能出去（代理是死的）；这里核对 mock 只收到了预期的几类请求
   const paths = [...new Set(requests.map((r) => r.path.split('/').slice(0, 2).join('/')))];
-  // /xpage 是故事读的仿 X 帖子页（页面本身，DECISIONS §88）；/suno、/sunoimg 是仿 Suno 页面和它的封面（页面自己和侧边栏的 <img> 载入，DECISIONS §98）；/qqmusic 是仿 QQ 音乐的页面本身（DECISIONS §111）
-  check(paths.every((p) => ['/youtube', '/oauth', '/anthropic', '/openai', '/thumb', '/watch', '/media', '/api', '/xhs', '/gmail', '/xpage', '/xyz', '/xyzimg', '/xyzmedia', '/suno', '/sunoimg', '/qqmusic', '/favicon.ico'].includes(p)), `mock 只收到预期的请求：${paths.join(' ')}`);
+  // /xpage 是故事读的仿 X 帖子页（页面本身，DECISIONS §88）；/suno、/sunoimg 是仿 Suno 页面和它的封面（页面自己和侧边栏的 <img> 载入，DECISIONS §98）；/qqmusic 是仿 QQ 音乐的页面本身（DECISIONS §111）；/mchat 是仿 Muse 的页面本身（DECISIONS §115）
+  check(paths.every((p) => ['/youtube', '/oauth', '/anthropic', '/openai', '/thumb', '/watch', '/media', '/api', '/xhs', '/gmail', '/xpage', '/xyz', '/xyzimg', '/xyzmedia', '/suno', '/sunoimg', '/qqmusic', '/mchat', '/favicon.ico'].includes(p)), `mock 只收到预期的请求：${paths.join(' ')}`);
   // 扩展自己的报错（后台、页面、内容脚本）：Firefox 打到标准输出的 JavaScript 错误
   const extErrors = log.filter((l) => /JavaScript error|console\.error|Uncaught/.test(l) && (l.includes(UUID) || /content-[\w-]+\.js|TubeMuse/.test(l)));
   check(extErrors.length === 0, `扩展没有报错${extErrors.length ? `：\n    ${extErrors.slice(0, 10).join('\n    ')}` : ''}`);
