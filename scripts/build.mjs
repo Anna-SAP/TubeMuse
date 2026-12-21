@@ -565,6 +565,7 @@ if (imgOrigins.some((o) => /(^|\.)(muse|meta)\.ai$/i.test(new URL(o).hostname)))
 // 不点"显示更多"、不展开串帖）、不得聚焦或提交任何东西、不得滚动页面（不自己滚去抓更多帖子）、不得碰 Cookie / 页面存储 / 登录状态、
 // 不得读页面数据或 React 的内部状态、不得碰播放器或采集声音、不得直接写扩展存储、不得触发下载或跳转、不得动态执行代码；
 // 往 X 的页面里放东西只有一处（insertBefore：把自己那一块放到操作栏上方），不得往控制台写东西（抓不到结构时静默，用户定的）
+// 2026-12-22（DECISIONS §120）：认不出操作栏时那一块放在卡片内容那一栏的末尾，仍是同一处 insertBefore；设置页点「检查 X 页面」时回一份只有个数和结构的检查结果（经扩展消息，不写控制台、不存）
 const xContextScript = readFileSync(join(outdir, 'content-xcontext.js'), 'utf8');
 for (const bad of [
   /\bfetch\(/,
@@ -591,7 +592,7 @@ for (const bad of [
 ]) {
   if (bad.test(xContextScript)) fail(`X 上下文解读脚本里出现了不允许的操作（${bad}）：它只能在时间线的卡片上贴类型徽章、放「解读」按钮，把你点的那一条交给后台。`);
 }
-if ((xContextScript.match(/insertBefore\(/g) ?? []).length !== 1) fail('X 上下文解读脚本只能有一处往 X 的页面里放东西（insertBefore：自己那一块放到操作栏上方）。');
+if ((xContextScript.match(/insertBefore\(/g) ?? []).length !== 1) fail('X 上下文解读脚本只能有一处往 X 的页面里放东西（insertBefore：自己那一块放到操作栏上方，认不出操作栏时放在卡片内容的末尾）。');
 // 扩展不向 X 网站发任何请求（X 的数据只走官方 API：api.x.com）：x.com / twitter.com 本身不进 connect-src / host_permissions / img-src
 if ([...origins, ...imgOrigins].some((o) => /^(x|twitter)\.com$/i.test(new URL(o).hostname))) fail('x.com 不应出现在网络出口里：扩展只向 X 的官方 API（api.x.com）发请求，网站本身只注入脚本（DECISIONS §118）。');
 

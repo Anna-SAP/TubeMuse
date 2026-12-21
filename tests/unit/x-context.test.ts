@@ -14,15 +14,21 @@ import {
   isXTimelineUrl,
   parseXInterpretation,
   pickThreadContext,
+  sanitizeXDiagReport,
   sanitizeXInterpretInput,
   sanitizeXInterpretReply,
   xBadgeTitle,
   xContextGaps,
   xCostNote,
+  xDiagSummary,
+  xDiagText,
   xHandleFromHref,
   xInterpretable,
+  xLinkKind,
+  xStatusHandleFromHref,
   xStatusIdFromHref,
   type XCardSignals,
+  type XDiagReport,
   type XInterpretInput,
   type XThreadCard,
 } from '../../src/core/x-context';
@@ -446,5 +452,135 @@ describe('解读服务：你点一次，只调一次大模型', () => {
     expect(r2.ok).toBe(false);
     expect(JSON.stringify(r2)).not.toContain(ANTHROPIC_KEY);
     expect(JSON.stringify(r2)).not.toContain('test-key-for-x-context-tests');
+  });
+});
+
+// 「检查 X 页面」（DECISIONS §120）：徽章不出现时页面上是静默的，设置页靠页面脚本数出来的个数说卡在哪一步
+describe('X 上下文解读：检查 X 页面', () => {
+  const X = ['https://x.com/'];
+  const report = (over: Partial<XDiagReport> = {}): XDiagReport => ({
+    enabled: true,
+    timeline: true,
+    articles: 8,
+    marked: 8,
+    read: 8,
+    badges: 8,
+    missing: { author: 0, anchor: 0, error: 0 },
+    author: { mark: 8, link: 0 },
+    anchor: { group: 8, buttons: 0, column: 0 },
+    kinds: { standalone: 4, reply: 1, quote: 1, repost: 1, 'thread-middle': 1, unknown: 0 },
+    noAvatar: 0,
+    placeErrors: 0,
+    lastError: '',
+    sample: '<article data-testid="tweet">\n «12字»\n',
+    ...over,
+  });
+
+  it('作者栏认不出来时，从帖子链接里取发帖人的用户名', () => {
+    expect(xStatusHandleFromHref('https://x.com/lydiahallie/status/2130000000000000001', X)).toBe('lydiahallie');
+    expect(xStatusHandleFromHref('https://x.com/lydiahallie/status/2130000000000000001?s=20', X)).toBe('lydiahallie');
+    // 不是帖子自己的链接：子页、功能页、主页、别的站
+    expect(xStatusHandleFromHref('https://x.com/lydiahallie/status/2130000000000000001/analytics', X)).toBeUndefined();
+    expect(xStatusHandleFromHref('https://x.com/i/status/2130000000000000001', X)).toBeUndefined();
+    expect(xStatusHandleFromHref('https://x.com/lydiahallie', X)).toBeUndefined();
+    expect(xStatusHandleFromHref('https://x.com.evil.example/a/status/2130000000000000001', X)).toBeUndefined();
+  });
+
+  it('检查结果里的链接只写类别，不带用户名和帖子 ID', () => {
+    expect(xLinkKind('https://x.com/lydiahallie', X)).toBe('主页');
+    expect(xLinkKind('https://x.com/lydiahallie/status/2130000000000000001', X)).toBe('帖子');
+    expect(xLinkKind('https://x.com/lydiahallie/status/2130000000000000001/photo/1', X)).toBe('帖子的子页');
+    expect(xLinkKind('https://x.com/i/grok', X)).toBe('X 的其他页');
+    expect(xLinkKind('https://x.com/home', X)).toBe('X 的其他页');
+    expect(xLinkKind('https://example.com/a', X)).toBe('站外');
+    expect(xLinkKind('not a url', X)).toBe('站外');
+  });
+
+  it('页面交来的检查结果当不可信输入校验：数字收进范围，结构摘要截断，不像样的不要', () => {
+    expect(sanitizeXDiagReport(undefined)).toBeUndefined();
+    expect(sanitizeXDiagReport('x')).toBeUndefined();
+    expect(sanitizeXDiagReport({ enabled: 'yes', timeline: true })).toBeUndefined();
+    const d = sanitizeXDiagReport({
+      enabled: true,
+      timeline: true,
+      articles: 12.7,
+      marked: -3,
+      read: 'many',
+      badges: 1e9,
+      missing: { author: 2, anchor: null },
+      author: 'x',
+      anchor: { group: 3, buttons: 1, column: Number.NaN },
+      kinds: { standalone: 2, bogus: 9 },
+      noAvatar: 1,
+      placeErrors: 3,
+      lastError: `NotFoundError:\n  ${'x'.repeat(400)}`,
+      sample: 'a'.repeat(X_CONTEXT.diagSampleChars + 500),
+      extra: 'ignored',
+    });
+    expect(d).toEqual({
+      enabled: true,
+      timeline: true,
+      articles: 12,
+      marked: 0,
+      read: 0,
+      badges: 9999,
+      missing: { author: 2, anchor: 0, error: 0 },
+      author: { mark: 0, link: 0 },
+      anchor: { group: 3, buttons: 1, column: 0 },
+      kinds: { standalone: 2, reply: 0, quote: 0, repost: 0, 'thread-middle': 0, unknown: 0 },
+      noAvatar: 1,
+      placeErrors: 3,
+      lastError: `NotFoundError: ${'x'.repeat(200 - 'NotFoundError: '.length)}`,
+      sample: 'a'.repeat(X_CONTEXT.diagSampleChars),
+    });
+    expect(sanitizeXDiagReport({ enabled: false, timeline: false })?.sample).toBe('');
+  });
+
+  it('一句结论说清卡在哪一步', () => {
+    // 设置里关着、不在时间线上：不往下数
+    expect(xDiagSummary(report({ enabled: false }))).toMatchObject({ ok: false, lines: [] });
+    expect(xDiagSummary(report({ enabled: false })).verdict).toContain('设置里关着');
+    expect(xDiagSummary(report({ timeline: false })).verdict).toContain('不在首页时间线');
+    // 一张卡片都没有
+    const none = xDiagSummary(report({ articles: 0, marked: 0, read: 0, badges: 0 }));
+    expect(none.ok).toBe(false);
+    expect(none.verdict).toContain('一张帖子卡片都没找到');
+    // 有卡片但都读不出骨架：说出是哪一样认不出
+    const noAuthor = xDiagSummary(report({ read: 0, badges: 0, missing: { author: 8, anchor: 0, error: 0 } }));
+    expect(noAuthor.ok).toBe(false);
+    expect(noAuthor.verdict).toContain('找到了 8 张卡片，但一张都读不出骨架');
+    expect(noAuthor.verdict).toContain('认不出作者');
+    expect(xDiagSummary(report({ read: 0, badges: 0, missing: { author: 1, anchor: 7, error: 0 } })).verdict).toContain('找不到放徽章的位置');
+    expect(xDiagSummary(report({ read: 0, badges: 0, missing: { author: 0, anchor: 0, error: 8 } })).verdict).toContain('读卡片的时候出错了');
+    // 读出来了但徽章没留住
+    const gone = xDiagSummary(report({ badges: 0 }));
+    expect(gone.ok).toBe(false);
+    expect(gone.verdict).toContain('一个徽章都没留住');
+    expect(gone.verdict).toContain('被 X 的页面拿掉了');
+    const threw = xDiagSummary(report({ badges: 0, placeErrors: 5, lastError: 'HierarchyRequestError: x' }));
+    expect(threw.verdict).toContain('往页面上放的时候出错了');
+    expect(threw.lines).toContain('页面上现有的徽章：0 个；放徽章时出错 5 次（最近一次：HierarchyRequestError: x）');
+    // 正常
+    expect(xDiagSummary(report())).toMatchObject({ ok: true, verdict: '正常：这一页有 8 个徽章。' });
+    expect(xDiagSummary(report({ read: 7, badges: 7, missing: { author: 1, anchor: 0, error: 0 } })).verdict).toBe('正常：这一页有 7 个徽章；另有 1 张读不出骨架（广告之外还有的话，把下面这份结果发给开发者）。');
+    // 靠备用办法认出来的：能用，但提醒一声
+    const fallback = xDiagSummary(report({ author: { mark: 6, link: 2 }, anchor: { group: 5, buttons: 2, column: 1 } }));
+    expect(fallback.ok).toBe(true);
+    expect(fallback.verdict).toContain('备用办法');
+  });
+
+  it('明细和整份文字：每一步各几张，带版本号', () => {
+    const d = report({ articles: 9, read: 8, missing: { author: 0, anchor: 1, error: 0 }, author: { mark: 7, link: 1 }, anchor: { group: 6, buttons: 1, column: 1 }, noAvatar: 2 });
+    const lines = xDiagSummary(d).lines;
+    expect(lines).toContain('页面上的帖子卡片（<article>）：9 张，其中带 X 的卡片标记的 8 张');
+    expect(lines).toContain('读出骨架的：8 张；读不出的：1 张（认不出作者 0、找不到放徽章的位置 1、读的时候出错 0）');
+    expect(lines).toContain('作者怎么认的：X 的作者栏标记 7 张，退到帖子链接 1 张');
+    expect(lines).toContain('徽章放在哪儿：操作栏上方 6 张，靠按钮认出的操作栏上方 1 张，卡片内容末尾 1 张');
+    expect(lines).toContain('类型：独立帖 4、回复 1、引用 1、转发 1、串帖中段 1、未知 0；没找到头像的 2 张');
+    expect(lines).toContain('页面上现有的徽章：8 个；放徽章时出错 0 次');
+    const text = xDiagText(d, '0.1.0.104');
+    expect(text.split('\n')[0]).toBe('TubeMuse 0.1.0.104「X 上下文解读」检查结果（不含帖子的文字、用户名和链接）');
+    expect(text).toContain('一张卡片的结构摘要：\n<article data-testid="tweet">');
+    expect(xDiagText(report({ sample: '' }), '1')).not.toContain('结构摘要');
   });
 });
