@@ -999,20 +999,34 @@ export function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-// ── 快进 / 后退（用户 2026-12-17 要求，见 DECISIONS §110）──
-// 「录制片段」卡片里一组：« 后退 [间隔 ▾] 前进 »。间隔是下拉里的一档（1–10 分钟）或自定义；跳只改这个 <video> 的播放位置，
+// ── 快进 / 后退（用户 2026-12-17 要求，见 DECISIONS §110；秒级间隔是 2026-12-23 用户要求，见 §126）──
+// 「录制片段」卡片里一组：« 后退 [间隔 ▾] 前进 »。间隔是下拉里的一档（5 / 10 / 15 / 30 秒，1–10 分钟）或自定义；跳只改这个 <video> 的播放位置，
 // 和你拖进度条一样，不暂停、不播放。没在录的时候才能跳（录制中跳会把这一段剪开，按时间段截取时还会出了时间段）。
 
-/** 下拉里的档位（秒）：1–10 分钟，每分钟一档 */
-export const CLIP_JUMP_PRESETS: readonly number[] = CLIPS.jump.presetMinutes.map((m) => m * 60);
+/** 下拉里的档位（秒）：5 / 10 / 15 / 30 秒，接着 1–10 分钟每分钟一档 */
+export const CLIP_JUMP_PRESETS: readonly number[] = [...CLIPS.jump.presetSeconds, ...CLIPS.jump.presetMinutes.map((m) => m * 60)];
 
 /** 这个间隔是不是下拉里的一档 */
 export const isJumpPreset = (sec: number): boolean => CLIP_JUMP_PRESETS.includes(sec);
+
+/** 自定义输入框里光写一个数时按什么单位算 */
+export type ClipJumpUnit = typeof DEFAULT_SETTINGS.clips.jumpUnit;
+
+/** 单位在界面上怎么写；顺序就是单位下拉里的顺序 */
+export const CLIP_JUMP_UNITS: readonly { unit: ClipJumpUnit; label: string }[] = [
+  { unit: 'sec', label: '秒' },
+  { unit: 'min', label: '分钟' },
+];
 
 /** 设置里存的间隔（clips.jumpSec，导入的数据也走这里）：取整到秒、夹到自定义允许的范围里；不是数时回到默认 */
 export function sanitizeJumpSec(x: unknown): number {
   if (typeof x !== 'number' || !Number.isFinite(x)) return DEFAULT_SETTINGS.clips.jumpSec;
   return Math.min(CLIPS.jump.customMaxSec, Math.max(CLIPS.jump.customMinSec, Math.round(x)));
+}
+
+/** 设置里存的单位（clips.jumpUnit，导入的数据也走这里）：不是"秒 / 分钟"时回到默认 */
+export function sanitizeJumpUnit(x: unknown): ClipJumpUnit {
+  return x === 'sec' || x === 'min' ? x : DEFAULT_SETTINGS.clips.jumpUnit;
 }
 
 /** 间隔怎么说："1 分钟""2.5 分钟""2 分 20 秒""45 秒"（半分钟写小数，别的写几分几秒） */
@@ -1024,30 +1038,74 @@ export function jumpLabel(sec: number): string {
   return `${Math.floor(s / 60)} 分 ${s % 60} 秒`;
 }
 
-/** 切到"自定义"时输入框里先填什么：整分钟、0.1 分钟写分钟数（"15""2.5"），别的写成 m:ss（"2:20"） */
-export function jumpInputText(sec: number): string {
+/**
+ * 自定义输入框里先填什么（切到"自定义"、换单位时）：按秒填时就是秒数（"45""150"）；
+ * 按分钟填时，整分钟、0.1 分钟写分钟数（"15""2.5"），别的写成 m:ss（"2:20""0:45"）。填回去还是同一个间隔
+ */
+export function jumpInputText(sec: number, unit: ClipJumpUnit = 'min'): string {
   const s = Math.max(0, Math.round(sec));
+  if (unit === 'sec') return String(s);
   if (s % 6 === 0) return (s / 60).toFixed(1).replace(/\.0$/, '');
   return formatTimecode(s);
 }
 
-/** 全角数字、小数点、冒号换成半角：中文输入法下直接打也认 */
-const halfWidth = (s: string) => s.replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/[．。]/g, '.').replace(/：/g, ':');
+/** 全角的数字、字母、小数点、冒号换成半角：中文输入法下直接打也认 */
+const halfWidth = (s: string) => s.replace(/[０-９Ａ-Ｚａ-ｚ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)).replace(/[．。]/g, '.').replace(/：/g, ':');
+
+const JUMP_NUM = String.raw`\d+(?:\.\d+)?`;
+/** 自己带着单位的写法："45s""45秒""2分钟""1分30秒""1m30s""1.5h"；最后一个数可以不带单位（"2分30"= 2 分 30 秒，"1小时30"= 1 小时 30 分） */
+const JUMP_WITH_UNITS = new RegExp(`^(?:(${JUMP_NUM})(?:个?小时|hours?|hrs?|h))?(?:(${JUMP_NUM})(?:分钟|分|minutes?|mins?|m))?(?:(${JUMP_NUM})(秒钟|秒|seconds?|secs?|s)?)?$`);
+
+/** 带单位的写法是多少秒；不是这种写法（或一个单位都没带）时 null */
+function parseJumpWithUnits(s: string): number | null {
+  const m = JUMP_WITH_UNITS.exec(s);
+  if (!m) return null;
+  const [, h, min, last, lastUnit] = m;
+  // 一个单位都没带的（光一个数）不归这里管：那是按输入框旁边选的单位算的
+  if (h === undefined && min === undefined && !lastUnit) return null;
+  // 最后一个数没带单位：跟在"小时"后面的是分钟，跟在"分"后面的是秒
+  const tailIsMinutes = last !== undefined && !lastUnit && h !== undefined && min === undefined;
+  return Number(h ?? 0) * 3600 + Number(min ?? 0) * 60 + Number(last ?? 0) * (tailIsMinutes ? 60 : 1);
+}
+
+/** 现在这个单位下怎么填（提示和报错里用） */
+const JUMP_HOW: Record<ClipJumpUnit, string> = {
+  sec: '现在按秒填，如 45 就是 45 秒；也可以写 2分30秒、2:30',
+  min: '现在按分钟填，如 15、2.5（2 分 30 秒）；也可以写 45s、45秒、0:45',
+};
+
+/** 输入框空着时里面的灰字：当前单位下填什么 */
+export function jumpPlaceholder(unit: ClipJumpUnit): string {
+  return unit === 'sec' ? '秒数，如 45' : '分钟数，如 2.5';
+}
+
+/** 鼠标停在输入框上时的说明：当前单位下怎么填、还认哪些写法 */
+export function jumpInputHint(unit: ClipJumpUnit): string {
+  return `${JUMP_HOW[unit]}。最短 ${jumpLabel(CLIPS.jump.customMinSec)}，最长 ${jumpLabel(CLIPS.jump.customMaxSec)}`;
+}
 
 /**
- * 你在"自定义"里填的间隔：分钟数（可带小数，"15""2.5"），或写成 m:ss / h:mm:ss（"2:30"）。
- * 认得出、又在范围里时给出秒数（取整到秒）；不然给出用人话说的原因
+ * 你在"自定义"里填的间隔。光写一个数（可带小数）按 unit 算：按秒填时 "45" 就是 45 秒，按分钟填时 "2.5" 是 2 分 30 秒。
+ * 自己带着单位的不管 unit："45s""45秒""2分钟""1分30秒"，以及 m:ss / h:mm:ss（"0:45""2:30"）。
+ * 认得出、又在范围里时给出秒数（取整到秒）；不然给出用人话说的原因，写明当前单位下怎么填
  */
-export function checkJumpInput(input: string): { sec: number } | { problem: string } {
-  const s = halfWidth(input.trim());
-  if (!s) return { problem: '填上间隔：分钟数（如 15、2.5），或写成 2:30' };
+export function checkJumpInput(input: string, unit: ClipJumpUnit = 'min'): { sec: number } | { problem: string } {
+  const shown = input.trim();
+  const half = halfWidth(shown).toLowerCase();
+  // 数和单位之间的空格不算（"45 秒""1 分 30 秒"）；两个数之间隔着空格的不拼成一个数（"5 5"不是 55）
+  const s = /\d\s+\d/.test(half) ? null : half.replace(/\s+/g, '');
+  if (s === '') return { problem: `填上间隔：${JUMP_HOW[unit]}` };
   let sec: number | null = null;
-  if (/^\d+(?:\.\d+)?$/.test(s)) sec = Number(s) * 60;
+  if (s === null) sec = null;
+  else if (/^\d+(?:\.\d+)?$/.test(s)) sec = Number(s) * (unit === 'sec' ? 1 : 60);
   else if (s.includes(':')) sec = parseTimecode(s);
-  if (sec === null || !Number.isFinite(sec)) return { problem: `认不出"${input.trim()}"：填分钟数（如 15、2.5），或写成 2:30` };
+  else sec = parseJumpWithUnits(s);
+  if (sec === null || !Number.isFinite(sec)) return { problem: `认不出"${shown}"：${JUMP_HOW[unit]}` };
   sec = Math.round(sec);
-  if (sec < CLIPS.jump.customMinSec) return { problem: `间隔至少 ${jumpLabel(CLIPS.jump.customMinSec)}（${jumpInputText(CLIPS.jump.customMinSec)} 分钟）` };
-  if (sec > CLIPS.jump.customMaxSec) return { problem: `间隔最长 ${jumpLabel(CLIPS.jump.customMaxSec)}` };
+  const min = CLIPS.jump.customMinSec;
+  const max = CLIPS.jump.customMaxSec;
+  if (sec < min) return { problem: unit === 'sec' ? `间隔至少 ${jumpLabel(min)}（填 ${min}）` : `间隔至少 ${jumpLabel(min)}：把后面的单位换成"秒"填 ${min}，或直接写 ${min}s` };
+  if (sec > max) return { problem: unit === 'sec' ? `间隔最长 ${max} 秒（${jumpLabel(max)}）` : `间隔最长 ${jumpLabel(max)}` };
   return { sec };
 }
 

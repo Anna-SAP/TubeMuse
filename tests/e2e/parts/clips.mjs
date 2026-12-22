@@ -369,7 +369,7 @@ export async function clips(t) {
   check(!videoAfterCancel.paused && !videoAfterCancel.muted && videoAfterCancel.volume === 1, '取消没有动视频：照常播放，没有静音、没有改音量');
 
   // 2026-12-17 用户要求（DECISIONS §110）：没在录的时候，把当前视频快进 / 后退 1–10 分钟（每分钟一档）或自定义的间隔
-  console.log('\n[片段录制：快进 / 后退 → « 后退 [间隔 ▾] 前进 » 在 Capture 右边；1–10 分钟每档都对、自定义、记住选的间隔、停在开头 / 结尾、广告和录制中不跳；只改播放位置]');
+  console.log('\n[片段录制：快进 / 后退 → « 后退 [间隔 ▾] 前进 » 在 Capture 右边；5 / 10 / 15 / 30 秒和 1–10 分钟每档都对、自定义（单位可换：秒 / 分钟）、记住选的间隔、停在开头 / 结尾、广告和录制中不跳；只改播放位置]');
   await clipPage.goto(`${MOCK}/watch?v=clipJump0001`);
   await clipPage.waitForFunction(() => (document.querySelector('video')?.readyState ?? 0) >= 2 && Number.isFinite(document.querySelector('video')?.duration), null, { timeout: 30000 });
   await clipStatus.filter({ hasText: '可以开始录制' }).waitFor({ timeout: 10000 });
@@ -416,8 +416,8 @@ export async function clips(t) {
   check(JSON.stringify(idleRow) === JSON.stringify(['● 开始录制', 'Capture', '« 后退', '[1 分钟 ▾]', '前进 »']), `快进 / 后退在 Capture 右边：${idleRow.join(' | ')}`);
   const jumpOptions = (await panel.getByTestId('clip-jump-step').locator('option').allTextContents()).map((s) => s.trim());
   check(
-    JSON.stringify(jumpOptions) === JSON.stringify(['1 分钟', '2 分钟', '3 分钟', '4 分钟', '5 分钟', '6 分钟', '7 分钟', '8 分钟', '9 分钟', '10 分钟', '自定义…']),
-    `间隔：1 到 10 分钟每分钟一档，外加"自定义…"（${jumpOptions.join('、')}）`,
+    JSON.stringify(jumpOptions) === JSON.stringify(['5 秒', '10 秒', '15 秒', '30 秒', '1 分钟', '2 分钟', '3 分钟', '4 分钟', '5 分钟', '6 分钟', '7 分钟', '8 分钟', '9 分钟', '10 分钟', '自定义…']),
+    `间隔：5 / 10 / 15 / 30 秒在前，接着 1 到 10 分钟每分钟一档，外加"自定义…"（${jumpOptions.join('、')}）`,
   );
   const captureClass = await panel.getByTestId('clip-capture').getAttribute('class');
   check(
@@ -442,6 +442,22 @@ export async function clips(t) {
   await panel.getByTestId('clip-position').filter({ hasText: '1:00 / 25:00' }).waitFor({ timeout: 3000 });
   check(true, '跳完"当前位置"马上更新（1:00 / 25:00）');
 
+  // 秒级的四档（用户 2026-12-23 要求，DECISIONS §126）各前进、后退一次：秒数都对；选过的那一档存进设置
+  /** @type {string[]} */
+  const secPresetResults = [];
+  let secPresetsOk = true;
+  for (const sec of [5, 10, 15, 30]) {
+    await panel.getByTestId('clip-jump-step').selectOption(String(sec));
+    await waitJumpSetting(sec);
+    const fwd = await jumpClick('forward');
+    const back = await jumpClick('back');
+    const good = fwd.after.t === 60 + sec && back.after.t === 60 && fwd.after.paused && back.after.paused;
+    secPresetsOk &&= good;
+    secPresetResults.push(`${sec} 秒：1:00 → ${fwd.after.t} → ${back.after.t}${good ? '' : ' ✗'}`);
+  }
+  check(secPresetsOk, `秒级的四档都按选的秒数前进、后退（${secPresetResults.join('；')}），选的那一档记进设置`);
+  check((await panel.getByTestId('clip-jump-forward').getAttribute('title')) === '视频前进 30 秒' && (await panel.getByTestId('clip-jump-back').getAttribute('title')) === '视频后退 30 秒', '秒级的档：按键的提示写着"30 秒"');
+
   // 每一档各前进、后退一次：秒数都对；选过的那一档存进设置
   /** @type {string[]} */
   const presetResults = [];
@@ -465,6 +481,24 @@ export async function clips(t) {
   const customPrefill = await customInput.inputValue();
   const customFocused = await customInput.evaluate((el) => el === document.activeElement);
   check(customPrefill === '10' && customFocused, `选"自定义…"：输入框出现在下拉后面，先填着现在的 10（分钟）（实际"${customPrefill}"），光标在里面（${customFocused}）`);
+  const unitSelect = panel.getByTestId('clip-jump-unit');
+  const unitOptions = (await unitSelect.locator('option').allTextContents()).map((s) => s.trim());
+  const customRow = await panel.getByTestId('clip-jump').evaluate((g) => [...g.querySelectorAll('button, select, input')].map((e) => e.getAttribute('data-testid')));
+  check(
+    (await unitSelect.inputValue()) === 'min' && JSON.stringify(unitOptions) === JSON.stringify(['秒', '分钟']) && JSON.stringify(customRow) === JSON.stringify(['clip-jump-back', 'clip-jump-step', 'clip-jump-custom', 'clip-jump-unit', 'clip-jump-forward']),
+    `输入框后面是单位，可以换（${unitOptions.join(' / ')}），默认"分钟"；顺序：后退、间隔、输入框、单位、前进`,
+  );
+  check(
+    (await customInput.getAttribute('placeholder')) === '分钟数，如 2.5' && ((await customInput.getAttribute('title')) ?? '').startsWith('现在按分钟填，如 15、2.5') && (await customInput.getAttribute('aria-label')) === '自定义间隔（分钟）',
+    `按分钟填时输入框的灰字写着"${await customInput.getAttribute('placeholder')}"，悬停说明写着怎么填`,
+  );
+  // 侧边栏默认那么窄：多了输入框和单位，这一组也不撑出面板
+  const customFits = await panel.evaluate(() => {
+    const g = /** @type {HTMLElement} */ (document.querySelector('[data-testid=clip-jump]')).getBoundingClientRect();
+    const input = /** @type {HTMLElement} */ (document.querySelector('[data-testid=clip-jump-custom]')).getBoundingClientRect();
+    return { right: Math.round(g.right), view: document.documentElement.clientWidth, overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth, input: Math.round(input.width) };
+  });
+  check(customFits.right <= customFits.view && !customFits.overflow && customFits.input >= 48, `自定义时这一组仍在面板里（右边到 ${customFits.right}px，面板 ${customFits.view}px），输入框宽 ${customFits.input}px`);
   await customInput.fill('15');
   await waitJumpSetting(900);
   const custom15 = await jumpClick('forward');
@@ -484,10 +518,85 @@ export async function clips(t) {
     '填了认不出的字：下面写明怎么填，前进 / 后退停用，存下的间隔不变（还是 2:30）',
   );
   await customInput.fill('0');
-  check(((await panel.getByTestId('clip-jump-problem').textContent()) ?? '').includes('间隔至少 6 秒'), '填 0：写明最短 6 秒');
+  check(((await panel.getByTestId('clip-jump-problem').textContent()) ?? '').trim() === '间隔至少 1 秒：把后面的单位换成"秒"填 1，或直接写 1s', '按分钟填 0：写明最短 1 秒、怎么按秒填');
+  await customInput.fill('');
+  check(((await panel.getByTestId('clip-jump-problem').textContent()) ?? '').trim() === '填上间隔：现在按分钟填，如 15、2.5（2 分 30 秒）；也可以写 45s、45秒、0:45', '按分钟填时清空：写明现在按分钟填、怎么填');
   await customInput.fill('2.5');
   await waitJumpSetting(150);
   check((await panel.getByTestId('clip-jump-problem').count()) === 0 && (await panel.getByTestId('clip-jump-forward').isEnabled()), '改成 2.5：提示消失，按键可用');
+
+  // 单位换成"秒"（用户 2026-12-23 要求，DECISIONS §126）：间隔不变、数换成秒数；之后填 45 就是 45 秒；选的单位记进设置
+  const jumpUnitSetting = () => panel.evaluate(() => /** @type {any} */ (globalThis).chrome.storage.local.get('settings').then((/** @type {any} */ r) => r.settings?.clips?.jumpUnit));
+  const waitJumpUnitSetting = (/** @type {string} */ want) =>
+    panel.waitForFunction((want) => /** @type {any} */ (globalThis).chrome.storage.local.get('settings').then((/** @type {any} */ r) => r.settings?.clips?.jumpUnit === want), want, { timeout: 5000 });
+  check((await jumpUnitSetting()) === undefined || (await jumpUnitSetting()) === 'min', '没换过单位时设置里是"分钟"（或还没存）');
+  await unitSelect.selectOption('sec');
+  await waitJumpUnitSetting('sec');
+  const afterUnitSwitch = {
+    text: await customInput.inputValue(),
+    focused: await customInput.evaluate((el) => el === document.activeElement),
+    selected: await customInput.evaluate((el) => /** @type {HTMLInputElement} */ (el).selectionStart === 0 && /** @type {HTMLInputElement} */ (el).selectionEnd === /** @type {HTMLInputElement} */ (el).value.length),
+    sec: await jumpSetting(),
+  };
+  check(
+    afterUnitSwitch.text === '150' && afterUnitSwitch.focused && afterUnitSwitch.selected && afterUnitSwitch.sec === 150,
+    `单位换成"秒"：间隔不变（还是 ${afterUnitSwitch.sec} 秒），输入框里的 2.5 换成"${afterUnitSwitch.text}"，光标在里面、数已选中（${afterUnitSwitch.focused} / ${afterUnitSwitch.selected}），直接打新的`,
+  );
+  check(
+    (await customInput.getAttribute('placeholder')) === '秒数，如 45' && ((await customInput.getAttribute('title')) ?? '').startsWith('现在按秒填，如 45 就是 45 秒') && (await customInput.getAttribute('aria-label')) === '自定义间隔（秒）',
+    `按秒填时输入框的灰字换成"${await customInput.getAttribute('placeholder')}"`,
+  );
+  await panel.keyboard.type('45');
+  await waitJumpSetting(45);
+  const sec45 = await jumpClick('forward');
+  check(
+    (await customInput.inputValue()) === '45' && sec45.after.t === 855 && (await panel.getByTestId('clip-jump-forward').getAttribute('title')) === '视频前进 45 秒',
+    `按秒填 45 就是 45 秒：13:30 → ${sec45.after.t} 秒，按键的提示写着"45 秒"`,
+  );
+  await customInput.fill('1');
+  await waitJumpSetting(1);
+  const sec1 = await jumpClick('back');
+  check(sec1.after.t === 854, `最短 1 秒：后退 1 秒，14:15 → ${sec1.after.t} 秒`);
+  /** @type {string[]} */
+  const writtenResults = [];
+  let writtenOk = true;
+  for (const [text, want] of /** @type {[string, number][]} */ ([['45s', 45], ['45秒', 45], ['0:45', 45], ['1分30秒', 90], ['2m', 120]])) {
+    await customInput.fill('7');
+    await waitJumpSetting(7);
+    await customInput.fill(text);
+    const got = await waitJumpSetting(want).then(() => true, () => false);
+    writtenOk &&= got && (await panel.getByTestId('clip-jump-problem').count()) === 0;
+    writtenResults.push(`${text} = ${want} 秒${got ? '' : ' ✗'}`);
+  }
+  check(writtenOk, `自己带着单位的写法也认（按秒填时）：${writtenResults.join('；')}`);
+  await customInput.fill('0');
+  check(((await panel.getByTestId('clip-jump-problem').textContent()) ?? '').trim() === '间隔至少 1 秒（填 1）' && (await panel.getByTestId('clip-jump-forward').isDisabled()), '按秒填 0：写明最短 1 秒，按键停用');
+  await customInput.fill('abc');
+  check(((await panel.getByTestId('clip-jump-problem').textContent()) ?? '').trim() === '认不出"abc"：现在按秒填，如 45 就是 45 秒；也可以写 2分30秒、2:30' && (await jumpSetting()) === 120, '按秒填了认不出的字：写明现在按秒填、怎么填，存下的间隔不变');
+  await customInput.fill('');
+  check(((await panel.getByTestId('clip-jump-problem').textContent()) ?? '').trim() === '填上间隔：现在按秒填，如 45 就是 45 秒；也可以写 2分30秒、2:30', '按秒填时清空：写明现在按秒填、怎么填');
+  await customInput.fill('45');
+  await waitJumpSetting(45);
+  await panel.screenshot({ path: join(shots, '24d-clip-jump-seconds.png'), fullPage: true });
+
+  // 单位也记住：换到别的页再回来，还是"自定义"的 45 秒
+  await panel.getByRole('tab', { name: '找片', exact: true }).click();
+  await panel.getByRole('tab', { name: '片段', exact: true }).click();
+  await panel.getByTestId('clip-jump-step').waitFor({ timeout: 5000 });
+  check(
+    (await panel.getByTestId('clip-jump-step').inputValue()) === 'custom' && (await customInput.inputValue()) === '45' && (await unitSelect.inputValue()) === 'sec',
+    '重新打开片段页：还是"自定义"的 45、单位"秒"（间隔和单位都记在设置里）',
+  );
+  // 换回"分钟"：45 秒按分钟写成 0:45，间隔不变；带着单位的写法按分钟填时一样认；再填 2.5 就是 2 分 30 秒
+  await unitSelect.selectOption('min');
+  await waitJumpUnitSetting('min');
+  check((await customInput.inputValue()) === '0:45' && (await jumpSetting()) === 45, `单位换回"分钟"：间隔还是 45 秒，输入框里写成"${await customInput.inputValue()}"`);
+  await customInput.fill('30秒');
+  await waitJumpSetting(30);
+  const min30s = await jumpClick('forward');
+  check(min30s.after.t === 884, `按分钟填时写 30秒：前进 30 秒，14:14 → ${min30s.after.t} 秒`);
+  await customInput.fill('2.5');
+  await waitJumpSetting(150);
   await panel.screenshot({ path: join(shots, '24c-clip-jump.png'), fullPage: true });
 
   // 记住选的间隔：换到别的页再回来（片段页重新打开），自定义的 2.5 还在；再换回一档，输入框收起

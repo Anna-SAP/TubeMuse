@@ -561,6 +561,17 @@ try {
   await tap('[data-testid=clip-jump-forward]');
   const ffFirst = await ffJumpLanded(60, '前进 1 分钟');
   check(ffFirst.paused, '默认 1 分钟：前进到 1:00，视频仍停着');
+  const ffJumpOptions = await b.exec(`return [...document.querySelectorAll('[data-testid=clip-jump-step] option')].map((o) => o.textContent.trim());`);
+  check(
+    JSON.stringify(ffJumpOptions) === JSON.stringify(['5 秒', '10 秒', '15 秒', '30 秒', '1 分钟', '2 分钟', '3 分钟', '4 分钟', '5 分钟', '6 分钟', '7 分钟', '8 分钟', '9 分钟', '10 分钟', '自定义…']),
+    `间隔：5 / 10 / 15 / 30 秒在前，接着 1 到 10 分钟，外加"自定义…"（${ffJumpOptions.join('、')}）`,
+  );
+  await ffPickStep('15');
+  await tap('[data-testid=clip-jump-forward]');
+  await ffJumpLanded(75, '前进 15 秒');
+  await tap('[data-testid=clip-jump-back]');
+  await ffJumpLanded(60, '后退 15 秒');
+  check(true, '选 15 秒：前进到 1:15、后退回 1:00');
   await ffPickStep('300');
   await tap('[data-testid=clip-jump-forward]');
   await ffJumpLanded(360, '前进 5 分钟');
@@ -574,11 +585,29 @@ try {
   await ffJumpLanded(210, '自定义前进 2.5 分钟');
   const ffJumpSec = await b.run(`return (await browser.storage.local.get('settings')).settings?.clips?.jumpSec;`);
   check(ffJumpSec === 150, `自定义 2.5 分钟：1:00 → 3:30，间隔记进设置（${ffJumpSec} 秒）`);
+  // 单位换成"秒"（DECISIONS §126）：间隔不变、数换成 150；填 45 就是 45 秒；单位记进设置
+  const ffUnitBefore = await b.exec(`const el = document.querySelector('[data-testid=clip-jump-unit]'); return { value: el.value, options: [...el.options].map((o) => o.textContent.trim()), placeholder: document.querySelector('[data-testid=clip-jump-custom]').placeholder };`);
+  check(ffUnitBefore.value === 'min' && ffUnitBefore.options.join('/') === '秒/分钟' && ffUnitBefore.placeholder === '分钟数，如 2.5', `输入框后面的单位默认"分钟"，可以换成"秒"；灰字"${ffUnitBefore.placeholder}"`);
+  await b.exec(`const el = document.querySelector('[data-testid=clip-jump-unit]'); el.value = 'sec'; el.dispatchEvent(new Event('change', { bubbles: true })); return true;`);
+  await b.waitFor(`document.querySelector('[data-testid=clip-jump-custom]')?.value === '150'`, { what: '换成秒：输入框里是 150' });
+  const ffSecPlaceholder = await b.exec(`return document.querySelector('[data-testid=clip-jump-custom]').placeholder;`);
+  await fill('[data-testid=clip-jump-custom]', '45');
+  await tap('[data-testid=clip-jump-forward]');
+  await ffJumpLanded(255, '按秒填 45：前进 45 秒');
+  const ffJumpSaved = await b.run(`return (await browser.storage.local.get('settings')).settings?.clips;`);
+  check(ffJumpSaved?.jumpSec === 45 && ffJumpSaved?.jumpUnit === 'sec' && ffSecPlaceholder === '秒数，如 45', `单位换成"秒"填 45：3:30 → 4:15，间隔 ${ffJumpSaved?.jumpSec} 秒和单位"${ffJumpSaved?.jumpUnit}"记进设置；灰字"${ffSecPlaceholder}"`);
+  await fill('[data-testid=clip-jump-custom]', '0');
+  await b.waitFor(`document.querySelector('[data-testid=clip-jump-problem]')?.textContent.includes('间隔至少 1 秒（填 1）')`, { what: '按秒填 0：写明最短 1 秒' });
+  await fill('[data-testid=clip-jump-custom]', '10s');
+  await b.waitFor(`!document.querySelector('[data-testid=clip-jump-problem]') && !document.querySelector('[data-testid=clip-jump-forward]').disabled`, { what: '10s 认得出' });
+  await tap('[data-testid=clip-jump-back]');
+  await ffJumpLanded(245, '写成 10s：后退 10 秒');
+  check(true, '按秒填 0 写明最短 1 秒；写成 10s 后退 10 秒（4:15 → 4:05）');
   await ffPickStep('600');
   await tap('[data-testid=clip-jump-back]');
   await ffJumpLanded(0, '后退 10 分钟停在开头');
   await b.waitFor(`document.querySelector('[data-testid=clip-jump-note]')?.textContent.includes('退到了开头')`, { what: '写明退到了开头' });
-  check(true, '3:30 后退 10 分钟：停在开头，写明"离开头不到 10 分钟：退到了开头"');
+  check(true, '4:05 后退 10 分钟：停在开头，写明"离开头不到 10 分钟：退到了开头"');
   await closeTab(jumpTab);
 
   console.log('\n[多语字幕：页面环境（MAIN）助手 ↔ 内容脚本通话；复用播放器的字幕请求（内容脚本的同源 fetch）；叠在播放器里]');

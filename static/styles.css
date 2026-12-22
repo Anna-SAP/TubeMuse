@@ -1621,6 +1621,13 @@ a.db-title:hover {
   align-items: stretch;
   gap: 4px;
   white-space: nowrap;
+  /* 自定义时多一个输入框和单位：侧边栏窄到一行放不下时让输入框变窄，不把这一组撑出面板（§126） */
+  min-width: 0;
+  max-width: 100%;
+}
+.clip-jump .btn,
+.clip-jump select {
+  flex: none;
 }
 .clip-jump .input {
   font-variant-numeric: tabular-nums;
@@ -1629,12 +1636,13 @@ a.db-title:hover {
   display: inline-flex;
   align-items: stretch;
   gap: 3px;
+  min-width: 0;
 }
-.clip-jump-custom .muted {
-  align-self: center;
-}
-.clip-jump-custom .input {
-  width: 4.5em;
+/* 宽度放得下灰字"分钟数，如 2.5"；放不下时可以缩到 3.5em */
+.clip-jump-custom input.input {
+  flex: 0 1 8em;
+  width: 8em;
+  min-width: 3.5em;
   text-align: right;
 }
 .clip-jump-custom .input.invalid {

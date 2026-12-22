@@ -1,5 +1,5 @@
 // 片段录制：当前标签页这个视频的录制控制（自由录制 / 按时间段截取；录制中可暂停、停止或取消）、Capture 截图、
-// 没在录时的快进 / 后退（1–10 分钟或自定义，见 ClipJump.tsx 与 DECISIONS §110）、录好的片段（保存 / 丢弃）、最近录过的片段。
+// 没在录时的快进 / 后退（5–30 秒、1–10 分钟或自定义，见 ClipJump.tsx 与 DECISIONS §110、§126）、录好的片段（保存 / 丢弃）、最近录过的片段。
 // 录制在 YouTube 播放页（含 Shorts）、小红书笔记详情、X 帖子页（或首页信息流）、酷播播放页、Instagram 首页信息流、抖音精选页、搜索结果页、B 站播放页、优酷播放页、腾讯视频播放页或爱奇艺播放页里的录制脚本完成，这里只经消息控制它；录过的片段记录来自本机存储（只有元数据）。
 // Capture 的 PNG 由录制脚本截好传回，在这里交给浏览器保存：下载要算在你刚点过的这个页面上，Chrome 才不会拦（见 DECISIONS §50）。
 // 同一张图同时放进系统剪贴板，切到别的应用可以直接粘贴（见 DECISIONS §62）。
@@ -122,7 +122,7 @@ export function ClipsView() {
   const [shot, setShot] = useState<{ fileName: string; width: number; height: number; bytes: number; clipboardError?: string }>();
   /** 快进 / 后退没跳满（停在了开头 / 结尾）时的那句话 */
   const [jumpNote, setJumpNote] = useState<string>();
-  const jumpChoice = useClipJump(settings?.clips.jumpSec);
+  const jumpChoice = useClipJump(settings?.clips.jumpSec, settings?.clips.jumpUnit);
   const videoId = state?.videoId;
   // 换了视频：时间段清空，免得拿上一个视频的时间去截
   useEffect(() => {

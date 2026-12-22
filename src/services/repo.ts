@@ -9,7 +9,7 @@ import type { XLedger } from '../core/x-budget';
 import { EMPTY_LLM_LEDGER, type LlmLedger } from '../core/spend';
 import type { DiscoveryState, DoubanState, HotspotDraft, HotspotState, Intent, SubtitleIndex, SubtitleTrack } from '../core/types';
 import type { SubtitleLedger } from '../core/subtitles';
-import { sanitizeJumpSec, type ClipRecord } from '../core/clips';
+import { sanitizeJumpSec, sanitizeJumpUnit, type ClipRecord } from '../core/clips';
 import type { MuseVideoInfo } from '../core/muse';
 import { sanitizeCcLangs } from '../core/multi-captions';
 import { emptyXhsState, sanitizeXhsState, type XhsState } from '../core/xhs';
@@ -145,7 +145,7 @@ export function mergeSettings(stored: unknown): Settings {
       ...withoutLegacyMultiCcKeys(s.multiCaptions),
       langs: sanitizeCcLangs(s.multiCaptions?.langs) ?? [...d.multiCaptions.langs],
     },
-    clips: { ...d.clips, ...(s.clips as object), jumpSec: sanitizeJumpSec(s.clips?.jumpSec) },
+    clips: { ...d.clips, ...(s.clips as object), jumpSec: sanitizeJumpSec(s.clips?.jumpSec), jumpUnit: sanitizeJumpUnit(s.clips?.jumpUnit) },
     xhs: { ...d.xhs, ...(s.xhs as object) },
     bili: { ...d.bili, ...(s.bili as object) },
     suno: { ...d.suno, ...(s.suno as object) },
