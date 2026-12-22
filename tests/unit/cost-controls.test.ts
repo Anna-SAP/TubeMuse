@@ -1,7 +1,7 @@
 // 花费边界：先预扣后结算、异常中断不漏账、失败不重复付钱、默认不花钱。全程用假服务，不出网。
 
-import { describe, expect, it } from 'vitest';
-import { DEFAULT_SETTINGS, JOB_RETRY, LLM_TASKS } from '../../src/config/defaults';
+import { describe, expect, it, vi } from 'vitest';
+import { DEFAULT_SETTINGS, JOB_RETRY, LLM_LIMITS, LLM_TASKS, X_CONTEXT } from '../../src/config/defaults';
 import { ENDPOINTS } from '../../src/config/endpoints';
 import { abandonLlmHold, llmHoldFits, llmSnapshot, openLlmHold, releaseLlmHold, settleLlmHold, type LlmLedger } from '../../src/core/spend';
 import { jobRetryDue, nextJobRetry } from '../../src/core/schedule';
@@ -13,7 +13,7 @@ import type { AppContext } from '../../src/services/context';
 import { runDiscovery } from '../../src/services/discovery-service';
 import { refreshHotspots, xRefreshMaxUsd, xSpend } from '../../src/services/hotspot-service';
 import { parseUtterance } from '../../src/services/intent-service';
-import { getLlm, llmSpend, pingLlm, taskModel, taskMonthlyUsd } from '../../src/services/llm-factory';
+import { getLlm, hasDedicatedModel, llmBudgetOutlook, llmSpend, pingLlm, taskHoldUsd, taskModel, taskMonthlyUsd, taskTier, taskTypicalUsd } from '../../src/services/llm-factory';
 import { refusedRetryWait } from '../../src/services/llm';
 import { LocalTranslateError, chromeLocalTranslator, type LocalTranslator } from '../../src/services/local-translator';
 import { mergeSettings, stores } from '../../src/services/repo';
@@ -169,18 +169,126 @@ describe('大模型调用经过账本', () => {
     await (await getLlm(ctx, 'daily')).generateJson(REQ);
     await (await getLlm(ctx, 'hotspots')).generateJson(REQ);
     expect(seen.map((b) => [b.model, b.max_tokens])).toEqual([
-      ['claude-opus-5-5', LLM_TASKS.daily.maxOutputTokens],
+      ['claude-opus-5-6', LLM_TASKS.daily.maxOutputTokens],
       ['claude-haiku-5-5', LLM_TASKS.hotspots.maxOutputTokens],
     ]);
   });
 
+  it('Claude 5.6：输出对不上要求的结构（schema_enforcement_failed）——这份回答不用，钱按用量记，说人话', async () => {
+    const ctx = ctxWith(async () => anthropicOk({ input_tokens: 1000, output_tokens: 300 }, 'schema_enforcement_failed', '{"ok":'));
+    await expect((await getLlm(ctx, 'intent')).generateJson(REQ)).rejects.toMatchObject({ kind: 'llm', message: expect.stringContaining('没有对上要求的格式'), billing: { state: 'billed' } });
+    expect((await llmSpend(ctx)).spentUsd).toBeCloseTo((1000 * 4 + 300 * 20) / 1e6, 6);
+  });
+
+  it('单次请求可以放宽超时（X 帖子的深挖思考久）：默认到 LLM_LIMITS.timeoutMs 就断，写了 timeoutMs 的等到那时候', async () => {
+    vi.useFakeTimers();
+    try {
+      const hang = (_u: unknown, init?: RequestInit): Promise<Response> =>
+        new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
+      const outcome = async (timeoutMs: number | undefined, waitMs: number): Promise<string> => {
+        const llm = await getLlm(ctxWith(hang), 'xContext');
+        let state = 'pending';
+        void llm.generateJson({ ...REQ, ...(timeoutMs ? { timeoutMs } : {}) }).then(
+          () => (state = 'ok'),
+          (e: unknown) => (state = (e as Error).message),
+        );
+        await vi.advanceTimersByTimeAsync(waitMs);
+        return state;
+      };
+      expect(await outcome(undefined, LLM_LIMITS.timeoutMs + 1_000)).toContain('请求超时');
+      expect(await outcome(X_CONTEXT.timeoutMs, LLM_LIMITS.timeoutMs + 1_000)).toBe('pending');
+      expect(await outcome(X_CONTEXT.timeoutMs, X_CONTEXT.timeoutMs + 1_000)).toContain('请求超时');
+      expect(X_CONTEXT.timeoutMs).toBeGreaterThan(LLM_LIMITS.timeoutMs);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('思考强度原样发给服务方：Anthropic 走 output_config.effort，OpenAI 走 reasoning.effort，都认 high', async () => {
+    const seen: Record<string, unknown>[] = [];
+    const anthropic = ctxWith(async (_u, init) => {
+      seen.push(JSON.parse(String(init?.body)));
+      return anthropicOk();
+    });
+    await (await getLlm(anthropic, 'xContext')).generateJson({ ...REQ, effort: 'high' });
+    expect((seen[0]!.output_config as { effort: string }).effort).toBe('high');
+    const openai = ctxWith(
+      async (_u, init) => {
+        seen.push(JSON.parse(String(init?.body)));
+        return json(200, { id: 'r', object: 'response', status: 'completed', output: [{ type: 'message', id: 'm1', status: 'completed', role: 'assistant', content: [{ type: 'output_text', text: '{"ok":true}', annotations: [] }] }], usage: { input_tokens: 10, output_tokens: 5 } });
+      },
+      { settings: { llm: { provider: 'openai' } } },
+    );
+    await (await getLlm(openai, 'xContext')).generateJson({ ...REQ, effort: 'high' });
+    expect(seen[1]!.reasoning).toEqual({ effort: 'high' });
+    expect(seen[1]!.model).toBe(DEFAULT_SETTINGS.llm.models.openai);
+  });
+
   it('省钱模型留空 = 跟随主模型；理解口令和兴趣簇默认用主模型', () => {
     const s = mergeSettings({ llm: { economyModels: { anthropic: '' } } });
-    expect(taskModel(s, 'daily').model).toBe('claude-opus-5-5');
+    expect(taskModel(s, 'daily').model).toBe('claude-opus-5-6');
     const d = mergeSettings(undefined);
-    expect(taskModel(d, 'intent').model).toBe('claude-opus-5-5');
-    expect(taskModel(d, 'clusters').model).toBe('claude-opus-5-5');
+    expect(taskModel(d, 'intent').model).toBe('claude-opus-5-6');
+    expect(taskModel(d, 'clusters').model).toBe('claude-opus-5-6');
     expect(taskModel(d, 'emailScore').model).toBe('claude-haiku-5-5');
+  });
+
+  it('专用模型（DECISIONS §123）：X 帖子解读默认用自己的 claude-opus-5-6，不跟主模型、省钱模型走；别的任务没有这一档', () => {
+    const d = mergeSettings(undefined);
+    expect(taskTier(d, 'xContext')).toBe('dedicated');
+    expect(taskModel(d, 'xContext').model).toBe('claude-opus-5-6');
+    expect(Object.keys(LLM_TASKS).filter((t) => hasDedicatedModel(t as keyof typeof LLM_TASKS))).toEqual(['xContext']);
+    // 主模型、省钱模型怎么改都不影响它；它怎么改也不影响别的任务
+    const other = mergeSettings({ llm: { models: { anthropic: 'claude-sonnet-5-6' }, economyModels: { anthropic: 'x-cheap' } } });
+    expect(taskModel(other, 'xContext').model).toBe('claude-opus-5-6');
+    const sonnet = mergeSettings({ llm: { taskModels: { xContext: { anthropic: 'claude-sonnet-5-6' } } } });
+    expect(taskModel(sonnet, 'xContext').model).toBe('claude-sonnet-5-6');
+    expect(taskModel(sonnet, 'intent').model).toBe('claude-opus-5-6');
+    expect(taskModel(sonnet, 'daily').model).toBe('claude-haiku-5-5');
+    expect(sonnet.llm.taskModels.xContext).toEqual({ anthropic: 'claude-sonnet-5-6', openai: '' });
+    // 专用模型留空 = 跟随主模型；OpenAI 没有另选，跟随主模型
+    expect(taskModel(mergeSettings({ llm: { taskModels: { xContext: { anthropic: ' ' } } } }), 'xContext').model).toBe('claude-opus-5-6');
+    expect(taskModel(mergeSettings({ llm: { provider: 'openai' } }), 'xContext')).toEqual({ provider: 'openai', model: 'gpt-6.1-sol' });
+    // 没有专用模型的任务存了 dedicated（手改过导入文件之类）：按主模型
+    expect(taskModel(mergeSettings({ llm: { taskTiers: { daily: 'dedicated' } } }), 'daily').model).toBe('claude-opus-5-6');
+  });
+
+  it('已有的设置不被新默认值盖掉：存着的主模型、给 X 帖子解读选过的档位都照旧', () => {
+    const old = mergeSettings({ llm: { models: { anthropic: 'claude-opus-5-5' }, taskTiers: { xContext: 'economy' }, dailyBudgetUsd: 0.5 } });
+    expect(old.llm.models.anthropic).toBe('claude-opus-5-5');
+    expect(taskModel(old, 'intent').model).toBe('claude-opus-5-5');
+    expect(taskModel(old, 'xContext').model).toBe('claude-haiku-5-5');
+    expect(taskModel(mergeSettings({ llm: { models: { anthropic: 'claude-opus-5-5' }, taskTiers: { xContext: 'main' } } }), 'xContext').model).toBe('claude-opus-5-5');
+    // 没给它选过档位的旧设置：这一项拿到新的专用模型，主模型不动
+    const untouched = mergeSettings({ llm: { models: { anthropic: 'claude-opus-5-5' }, taskTiers: { daily: 'main' } } });
+    expect(taskModel(untouched, 'xContext').model).toBe('claude-opus-5-6');
+    expect(taskModel(untouched, 'daily').model).toBe('claude-opus-5-5');
+  });
+
+  it('价格表有 Claude 5.6 两个型号；X 帖子解读一次约 $0.03，每月估算跟着模型走', () => {
+    const d = mergeSettings(undefined);
+    expect(taskTypicalUsd(d, 'xContext')).toBeCloseTo((2_000 * 4 + 1_300 * 20) / 1e6, 6);
+    expect(taskTypicalUsd(d, 'xContext')).toBeGreaterThan(0.02);
+    expect(taskTypicalUsd(d, 'xContext')).toBeLessThan(0.04);
+    expect(taskMonthlyUsd(d, 'xContext')).toBeCloseTo(0.034 * 5 * 30, 2);
+    const sonnet = mergeSettings({ llm: { taskModels: { xContext: { anthropic: 'claude-sonnet-5-6' } } } });
+    expect(taskMonthlyUsd(sonnet, 'xContext')).toBeCloseTo(((2_000 * 2 + 1_300 * 10) / 1e6) * 150, 6);
+    expect(taskMonthlyUsd(mergeSettings({ llm: { taskTiers: { xContext: 'economy' } } }), 'xContext')).toBeCloseTo(((2_000 * 0.1 + 1_300 * 0.5) / 1e6) * 150, 6);
+    // 预扣按新模型的最坏情况：输出写满上限
+    expect(taskHoldUsd(d, 'xContext')).toBeCloseTo((2_000 * 4 + LLM_TASKS.xContext.maxOutputTokens * 20) / 1e6, 6);
+  });
+
+  it('每日上限够不够的估算：默认 $0.5 会撞上限，说得出是哪一项、建议调到多少；调高或换便宜的模型就不提示', () => {
+    const d = mergeSettings(undefined);
+    const o = llmBudgetOutlook(d);
+    expect(o.biggest.task).toBe('xContext');
+    expect(o.biggest.holdUsd).toBeCloseTo(taskHoldUsd(d, 'xContext'), 6);
+    expect(o.dailyTypicalUsd).toBeGreaterThan(0.3);
+    expect(o.dailyTypicalUsd).toBeLessThan(0.4);
+    expect(o.tight).toBe(true);
+    expect(o.suggestUsd).toBe(1);
+    expect(llmBudgetOutlook(mergeSettings({ llm: { dailyBudgetUsd: o.suggestUsd } })).tight).toBe(false);
+    expect(llmBudgetOutlook(mergeSettings({ llm: { taskTiers: { xContext: 'economy', intent: 'economy' } } })).tight).toBe(false);
   });
 
   it('每月估算（典型用量）：全用主模型 $7.81 → 默认分档 $3.69 → 全部省钱模型 $0.19', () => {
@@ -352,7 +460,7 @@ describe('旧设置迁移', () => {
 
   it('大模型新增的设置有默认值，旧设置不丢', () => {
     const s = mergeSettings({ llm: { provider: 'openai', models: { openai: 'gpt-x' } } });
-    expect(s.llm).toMatchObject({ provider: 'openai', dailyBudgetUsd: DEFAULT_SETTINGS.llm.dailyBudgetUsd, economyModels: { openai: 'gpt-6-luna' }, taskTiers: {} });
+    expect(s.llm).toMatchObject({ provider: 'openai', dailyBudgetUsd: DEFAULT_SETTINGS.llm.dailyBudgetUsd, economyModels: { openai: 'gpt-6-luna' }, taskTiers: {}, taskModels: { xContext: { anthropic: 'claude-opus-5-6', openai: '' } } });
     expect(s.llm.models.openai).toBe('gpt-x');
   });
 });

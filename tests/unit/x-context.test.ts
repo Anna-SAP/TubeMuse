@@ -407,6 +407,29 @@ describe('提示词：缺的上下文明确写出来，只发该发的', () => {
     for (const key of ['respondingTo', 'background', 'stance']) expect(system).toContain(key);
     const d = parse(user);
     expect(d.type).toBe('独立帖');
+  });
+
+  it('写深（DECISIONS §123）：每项约 120–180 字；背景讲机制，立场分三层，没上下文时说在参与哪场讨论；不复述、不空话对冲', () => {
+    const { system } = buildXContextPrompt(input(), []);
+    expect(system).toContain(`约 ${X_CONTEXT.targetChars.min}–${X_CONTEXT.targetChars.max} 字`);
+    expect(X_CONTEXT.targetChars).toEqual({ min: 120, max: 180 });
+    expect(system).not.toContain('60 字以内');
+    // 背景：解释术语和机制，不许只罗列名词；不知道就明说
+    expect(system).toMatch(/background[^\n]*是什么、怎么运作/);
+    expect(system).toContain('只罗列名词不算解释');
+    expect(system).toContain('我不了解');
+    // 立场：主张、证据、未经核实
+    expect(system).toMatch(/stance[^\n]*主张[^\n]*证据[^\n]*未经核实/);
+    // 在回应什么：没有上下文时说明它在参与哪场讨论
+    expect(system).toMatch(/respondingTo[^\n]*不要只写"看不出在回应什么"[^\n]*哪一场讨论/);
+    expect(system).toContain('不要复述正文');
+    expect(system).toContain('不要空话式的对冲');
+    expect(system).toContain('没有联网');
+  });
+
+  it('提示词变长了，发出去的内容没有多：还是那几项', () => {
+    const d = parse(buildXContextPrompt(input(), []).user);
+    expect(Object.keys(d)).toEqual(['type', 'post', 'quote', 'replyTo', 'thread', 'missing']);
     expect(d.post).toEqual({ author: '作者（@author）', text: '正文' });
     expect(d.quote).toBe('无（页面上没有内嵌的引用卡片）');
     expect(d.replyTo).toBe('无（页面上没有回复对象行，上面也没有连着的帖子）');
@@ -467,12 +490,19 @@ describe('解读的结果：固定三行', () => {
     expect(ok?.respondingTo).toBe('回应 某事');
     expect(ok?.background.length).toBeLessThanOrEqual(X_CONTEXT.lineMaxChars);
     expect(Object.keys(ok ?? {})).toEqual(['respondingTo', 'background', 'stance']);
+    // 写深的内容不被截掉：比提示词要的上限长一倍、夹着英文术语的一项原样留着
+    expect(X_CONTEXT.lineMaxChars).toBeGreaterThanOrEqual(X_CONTEXT.targetChars.max * 3);
+    const long = '分类器是在模型之外检查对话内容的一道自动关卡（safety classifier），'.repeat(9);
+    expect(long.length).toBeGreaterThan(X_CONTEXT.targetChars.max * 2);
+    expect(parseXInterpretation({ respondingTo: 'a', background: long, stance: 'c' })?.background).toBe(long);
     for (const bad of [undefined, 'text', {}, { respondingTo: 'a', background: 'b' }, { respondingTo: 'a', background: ' ', stance: 'c' }, { respondingTo: 1, background: 'b', stance: 'c' }]) expect(parseXInterpretation(bad)).toBeUndefined();
   });
 
   it('后台的回答也校验：成形的照用，别的都变成一句"没解读成"', () => {
     const ok = sanitizeXInterpretReply({ ok: true, lines: { respondingTo: 'a', background: 'b', stance: 'c' }, gaps: ['缺一', 3, '缺二'], model: 'm', usd: 0.0012, estimatedPrice: false });
-    expect(ok).toEqual({ ok: true, lines: { respondingTo: 'a', background: 'b', stance: 'c' }, gaps: ['缺一', '缺二'], model: 'm', usd: 0.0012, estimatedPrice: false });
+    expect(ok).toEqual({ ok: true, lines: { respondingTo: 'a', background: 'b', stance: 'c' }, gaps: ['缺一', '缺二'], model: 'm', deep: false, usd: 0.0012, estimatedPrice: false });
+    expect(sanitizeXInterpretReply({ ok: true, lines: { respondingTo: 'a', background: 'b', stance: 'c' }, deep: true })).toMatchObject({ ok: true, deep: true });
+    expect(sanitizeXInterpretReply({ ok: true, lines: { respondingTo: 'a', background: 'b', stance: 'c' }, deep: 'yes' })).toMatchObject({ ok: true, deep: false });
     expect(sanitizeXInterpretReply({ ok: true, lines: { respondingTo: 'a' } })).toEqual({ ok: false, message: '后台没有应答' });
     expect(sanitizeXInterpretReply(undefined)).toEqual({ ok: false, message: '后台没有应答' });
     expect(sanitizeXInterpretReply({ ok: false, message: '今日大模型预算已用完', hint: '明天再试' })).toEqual({ ok: false, message: '今日大模型预算已用完', hint: '明天再试' });
@@ -482,6 +512,8 @@ describe('解读的结果：固定三行', () => {
   it('结果下面那行小字：模型、花费、没有联网核实', () => {
     expect(xCostNote({ model: 'claude-haiku-5-5', usd: 0.00061, estimatedPrice: false })).toBe('claude-haiku-5-5 · $0.0006 · 只凭上面读到的文字，没有联网核实');
     expect(xCostNote({ model: '', usd: 0.0123, estimatedPrice: true })).toContain('约 $0.012（模型不在价格表里，按最贵一档估）');
+    expect(xCostNote({ model: 'claude-opus-5-6', usd: 0.0312, estimatedPrice: false, deep: true })).toBe('claude-opus-5-6 · 深挖（思考强度 high） · $0.031 · 只凭上面读到的文字，没有联网核实');
+    expect(xCostNote({ model: 'claude-opus-5-6', usd: 0.0312, estimatedPrice: false, deep: false })).toBe('claude-opus-5-6 · $0.031 · 只凭上面读到的文字，没有联网核实');
   });
 });
 
@@ -492,9 +524,16 @@ describe('设置与任务', () => {
     expect(mergeSettings({ llm: { provider: 'openai' } }).xContext.enabled).toBe(true);
     expect(mergeSettings({ xContext: { enabled: false } }).xContext.enabled).toBe(false);
   });
-  it('"X 帖子解读"是一类单独记账的大模型调用，默认用便宜的那一档', () => {
+  it('"X 帖子解读"是一类单独记账的大模型调用；默认不走省钱档，用自己的专用模型 claude-opus-5-6（DECISIONS §123）', () => {
     expect(LLM_TASKS.xContext.label).toBe('X 帖子解读');
-    expect(LLM_TASKS.xContext.tier).toBe('economy');
+    expect(LLM_TASKS.xContext.tier).toBe('dedicated');
+    expect(DEFAULT_SETTINGS.llm.taskModels.xContext).toEqual({ anthropic: 'claude-opus-5-6', openai: '' });
+    expect(X_CONTEXT.effort).toEqual({ first: 'medium', deep: 'high' });
+    expect(X_CONTEXT.timeoutMs).toBeGreaterThanOrEqual(180_000);
+    expect(X_CONTEXT.modelChoices.anthropic).toEqual(['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5']);
+    // 全局的省钱模型没有因此换掉
+    expect(DEFAULT_SETTINGS.llm.economyModels.anthropic).toBe('claude-haiku-5-5');
+    expect(DEFAULT_SETTINGS.subtitles.translationModels.anthropic).toBe('claude-haiku-5-5');
   });
 });
 
@@ -504,7 +543,7 @@ const ANTHROPIC_KEY = fakeSecret('sk-ant-', 'test-key-for-x-context-tests');
 const OPENAI_KEY = fakeSecret('sk-proj-', 'test-key-for-x-context-tests');
 const ANSWER = { respondingTo: '在回应 Example Lab 发布的对齐技术综述', background: '"aligned"一语双关：模型对齐与公司内部一致', stance: '嘲讽，认为公司自己都不一致' };
 
-function makeCtx(opts: { answer?: unknown; status?: number; enabled?: boolean; budget?: number } = {}) {
+function makeCtx(opts: { answer?: unknown; status?: number; enabled?: boolean; budget?: number; llm?: Record<string, unknown> } = {}) {
   const calls: { url: string; body: Record<string, unknown>; headers: Headers }[] = [];
   const http = (async (url: RequestInfo | URL, init?: RequestInit) => {
     calls.push({ url: String(url), body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>, headers: new Headers(init?.headers) });
@@ -520,7 +559,7 @@ function makeCtx(opts: { answer?: unknown; status?: number; enabled?: boolean; b
   const init = async () => {
     await stores.secrets.write(kv, { anthropicApiKey: ANTHROPIC_KEY, openaiApiKey: OPENAI_KEY });
     const s = mergeSettings(undefined);
-    await stores.settings.write(kv, { ...s, llm: { ...s.llm, provider: 'anthropic', dailyBudgetUsd: opts.budget ?? s.llm.dailyBudgetUsd }, xContext: { enabled: opts.enabled ?? true } });
+    await stores.settings.write(kv, { ...s, llm: { ...s.llm, provider: 'anthropic', dailyBudgetUsd: opts.budget ?? s.llm.dailyBudgetUsd, ...opts.llm }, xContext: { enabled: opts.enabled ?? true } });
   };
   return { ctx, calls, init };
 }
@@ -560,6 +599,52 @@ describe('解读服务：你点一次，只调一次大模型', () => {
     // 帖子内容和结果不存本机
     const all = JSON.stringify(await ctx.kv.getAll());
     expect(all).not.toContain('How the heck');
+  });
+
+  it('默认用 claude-opus-5-6、思考强度 medium；「重新解读」是深挖：同一个模型，强度升到 high（DECISIONS §123）', async () => {
+    const { ctx, calls, init } = makeCtx();
+    await init();
+    const first = await interpretXPost(ctx, QUOTE_POST);
+    expect(first).toMatchObject({ ok: true, model: 'claude-opus-5-6', deep: false });
+    expect(calls[0]!.body).toMatchObject({ model: 'claude-opus-5-6', max_tokens: LLM_TASKS.xContext.maxOutputTokens, output_config: { effort: 'medium' } });
+    const again = await interpretXPost(ctx, QUOTE_POST, { deep: true });
+    expect(again).toMatchObject({ ok: true, model: 'claude-opus-5-6', deep: true });
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.body).toMatchObject({ model: 'claude-opus-5-6', max_tokens: LLM_TASKS.xContext.maxOutputTokens, output_config: { effort: 'high' } });
+    // 深挖只改强度：发出去的提示词和帖子内容一模一样
+    expect(calls[1]!.body.system).toBe(calls[0]!.body.system);
+    expect(calls[1]!.body.messages).toEqual(calls[0]!.body.messages);
+    // 花费按 Opus 5.6 的单价（$4 / $20 每百万 token）记
+    expect(first.ok && first.usd).toBeCloseTo((800 * 4 + 200 * 20) / 1e6, 8);
+    expect(first.ok && first.estimatedPrice).toBe(false);
+    const day = Object.values((await stores.llmLedger.read(ctx.kv)).days)[0];
+    expect(day?.byTask.xContext?.calls).toBe(2);
+  });
+
+  it('设置里可以改回 Sonnet 5.6 或 Haiku：只换这一项的模型，强度照旧', async () => {
+    const sonnet = makeCtx({ llm: { taskModels: { xContext: { anthropic: 'claude-sonnet-5-6', openai: '' } } } });
+    await sonnet.init();
+    const r = await interpretXPost(sonnet.ctx, QUOTE_POST, { deep: true });
+    expect(r).toMatchObject({ ok: true, model: 'claude-sonnet-5-6', deep: true, estimatedPrice: false });
+    expect(sonnet.calls[0]!.body).toMatchObject({ model: 'claude-sonnet-5-6', output_config: { effort: 'high' } });
+    expect(r.ok && r.usd).toBeCloseTo((800 * 2 + 200 * 10) / 1e6, 8);
+    const haiku = makeCtx({ llm: { taskTiers: { xContext: 'economy' } } });
+    await haiku.init();
+    expect(await interpretXPost(haiku.ctx, QUOTE_POST)).toMatchObject({ ok: true, model: 'claude-haiku-5-5', deep: false });
+    expect(haiku.calls[0]!.body).toMatchObject({ model: 'claude-haiku-5-5', output_config: { effort: 'medium' } });
+  });
+
+  it('预扣按新模型的最坏情况算：默认上限 $0.5 够点一次；上限低于最坏情况时不发请求，说出要多少、还剩多少、怎么办', async () => {
+    const ok = makeCtx();
+    await ok.init();
+    expect((await interpretXPost(ok.ctx, QUOTE_POST)).ok).toBe(true);
+    const tight = makeCtx({ budget: 0.1 });
+    await tight.init();
+    const r = await interpretXPost(tight.ctx, QUOTE_POST, { deep: true });
+    expect(tight.calls).toHaveLength(0);
+    expect(r).toMatchObject({ ok: false, message: expect.stringMatching(/今天的大模型预算不够这次调用：最多可能花 \$0\.1\d\d，还剩 \$0\.100（上限 \$0\.10），已停止调用/), hint: expect.stringContaining('调高每日上限') });
+    // 没有绕过预算的路：预算不够时不会换一个便宜的模型悄悄发出去
+    expect((await stores.llmLedger.read(tight.ctx.kv)).days).toEqual({});
   });
 
   it('读不到上下文时降级为只解读这一条，结果里带着缺了什么', async () => {

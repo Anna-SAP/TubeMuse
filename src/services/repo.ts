@@ -95,6 +95,20 @@ function xSettings(stored: unknown): Settings['x'] {
   };
 }
 
+/** 各任务的专用模型：默认值打底，存下的逐个任务、逐个提供商盖上去（旧设置里没有这一项时就是默认值） */
+function mergeTaskModels(stored: unknown): Settings['llm']['taskModels'] {
+  const s = (stored && typeof stored === 'object' ? stored : {}) as Record<string, unknown>;
+  const out: Record<string, Record<'anthropic' | 'openai', string>> = {};
+  for (const [task, models] of Object.entries(DEFAULT_SETTINGS.llm.taskModels)) {
+    const mine = (s[task] && typeof s[task] === 'object' ? s[task] : {}) as Record<string, unknown>;
+    out[task] = {
+      anthropic: typeof mine.anthropic === 'string' ? mine.anthropic : models.anthropic,
+      openai: typeof mine.openai === 'string' ? mine.openai : models.openai,
+    };
+  }
+  return out as Settings['llm']['taskModels'];
+}
+
 /** 设置按分区与默认值合并，旧版本存下的数据缺字段也能正常读取。 */
 export function mergeSettings(stored: unknown): Settings {
   const s = (stored && typeof stored === 'object' ? stored : {}) as Partial<Record<keyof Settings, Record<string, unknown>>>;
@@ -105,6 +119,7 @@ export function mergeSettings(stored: unknown): Settings {
       ...(s.llm as object),
       models: { ...d.llm.models, ...((s.llm?.models as object) ?? {}) },
       economyModels: { ...d.llm.economyModels, ...((s.llm?.economyModels as object) ?? {}) },
+      taskModels: mergeTaskModels(s.llm?.taskModels),
       taskTiers: { ...((s.llm?.taskTiers as object) ?? {}) },
     },
     quota: { ...d.quota, ...(s.quota as object) },

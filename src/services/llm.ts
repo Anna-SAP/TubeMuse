@@ -12,15 +12,22 @@ import { AppError, type Billing } from './errors';
 
 export type LlmProvider = 'anthropic' | 'openai';
 
+/**
+ * 思考强度：解析口令用 low，聚类用 medium，X 帖子的「重新解读」（深挖）用 high。
+ * Anthropic 走 output_config.effort，OpenAI 走 reasoning.effort，两边都认这三档。
+ */
+export type LlmEffort = 'low' | 'medium' | 'high';
+
 export interface JsonRequest {
   system: string;
   user: string;
   schema: JsonSchema;
   schemaName: string;
-  /** 解析口令用 low，聚类用 medium */
-  effort: 'low' | 'medium';
+  effort: LlmEffort;
   /** 输出上限：一次调用花费的硬边界 */
   maxOutputTokens: number;
+  /** 这一次请求最长等多久；不写用 LLM_LIMITS.timeoutMs。思考多的调用（X 帖子的深挖）要放宽，否则超时了钱照花、结果拿不到 */
+  timeoutMs?: number;
 }
 
 export interface LlmUsage {
@@ -40,7 +47,7 @@ export interface ResearchRequest {
   /** 最多搜几次 */
   maxSearches: number;
   maxOutputTokens: number;
-  effort: 'low' | 'medium';
+  effort: LlmEffort;
 }
 
 export interface LlmClient {
@@ -260,13 +267,18 @@ export function createAnthropicClient(cfg: LlmConfig): LlmClient {
           // 服务端拒答回退："default" 在不支持的模型上等同于不回退
           betas: [ANTHROPIC_FALLBACK.beta],
           fallbacks: ANTHROPIC_FALLBACK.fallbacks,
-        });
+        }, req.timeoutMs ? { timeout: req.timeoutMs } : undefined);
         usage = { inputTokens: res.usage?.input_tokens ?? 0, outputTokens: res.usage?.output_tokens ?? 0 };
         if (res.stop_reason === 'refusal') {
           throw new AppError('llm', '模型拒绝处理这条口令', '换个说法再试');
         }
         if (res.stop_reason === 'max_tokens') {
           throw new AppError('llm', '模型输出被截断了', '请重试；口令过长时可以拆短一点');
+        }
+        // Claude 5.6 起：输出始终对不上要求的 JSON 结构时，服务方以 200 加这个停止原因结束（这一版 SDK 的类型里还没有它）。
+        // 这份回答不能用（可能是半截 JSON），钱已经花了；重发一次通常就好
+        if ((res.stop_reason as string | null) === 'schema_enforcement_failed') {
+          throw new AppError('llm', '模型这次的输出没有对上要求的格式，这份回答不能用', '再试一次通常就好；反复这样时换一个模型');
         }
         const text = res.content
           .filter((b): b is Extract<typeof b, { type: 'text' }> => b.type === 'text')
@@ -408,7 +420,7 @@ export function createOpenAIClient(cfg: LlmConfig): LlmClient {
           text: { format: { type: 'json_schema', name: req.schemaName, schema: req.schema, strict: true } },
           ...(supportsReasoningEffort(cfg.model) ? { reasoning: { effort: req.effort } } : {}),
           store: false,
-        });
+        }, req.timeoutMs ? { timeout: req.timeoutMs } : undefined);
         usage = { inputTokens: res.usage?.input_tokens ?? 0, outputTokens: res.usage?.output_tokens ?? 0 };
         if (res.status === 'incomplete') {
           throw new AppError('llm', `OpenAI 输出不完整（${res.incomplete_details?.reason ?? '未知原因'}）`, '请重试');

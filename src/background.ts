@@ -259,7 +259,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: Au
   // 只认注入 X 网页版的脚本发来的；不向 X 发任何请求
   if (m?.type === X_CONTEXT_MSG.interpret) {
     if (!fromXPage(sender)) return false;
-    keepAlive(() => interpretXPost(ctx, (m as { input?: unknown }).input)).then(sendResponse, () => sendResponse({ ok: false, message: '解读时出了意外错误', hint: '再点一次试试' }));
+    keepAlive(() => interpretXPost(ctx, (m as { input?: unknown }).input, { deep: (m as { deep?: unknown }).deep === true })).then(sendResponse, () => sendResponse({ ok: false, message: '解读时出了意外错误', hint: '再点一次试试' }));
     return true;
   }
   // 小宇宙：收听记录（累计值，可重复上报）
