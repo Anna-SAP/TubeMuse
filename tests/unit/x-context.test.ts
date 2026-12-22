@@ -519,7 +519,7 @@ describe('解读的结果：固定三行', () => {
 
 describe('设置与任务', () => {
   it('默认开着；旧的设置里没有这一项时补上默认值，关掉的保持关掉', () => {
-    expect(DEFAULT_SETTINGS.xContext).toEqual({ enabled: true });
+    expect(DEFAULT_SETTINGS.xContext).toEqual({ enabled: true, authorBackground: true });
     expect(mergeSettings(undefined).xContext.enabled).toBe(true);
     expect(mergeSettings({ llm: { provider: 'openai' } }).xContext.enabled).toBe(true);
     expect(mergeSettings({ xContext: { enabled: false } }).xContext.enabled).toBe(false);
@@ -559,7 +559,7 @@ function makeCtx(opts: { answer?: unknown; status?: number; enabled?: boolean; b
   const init = async () => {
     await stores.secrets.write(kv, { anthropicApiKey: ANTHROPIC_KEY, openaiApiKey: OPENAI_KEY });
     const s = mergeSettings(undefined);
-    await stores.settings.write(kv, { ...s, llm: { ...s.llm, provider: 'anthropic', dailyBudgetUsd: opts.budget ?? s.llm.dailyBudgetUsd, ...opts.llm }, xContext: { enabled: opts.enabled ?? true } });
+    await stores.settings.write(kv, { ...s, llm: { ...s.llm, provider: 'anthropic', dailyBudgetUsd: opts.budget ?? s.llm.dailyBudgetUsd, ...opts.llm }, xContext: { ...s.xContext, enabled: opts.enabled ?? true } });
   };
   return { ctx, calls, init };
 }

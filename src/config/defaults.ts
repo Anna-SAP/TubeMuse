@@ -49,7 +49,7 @@ export const DEFAULT_SETTINGS = {
      * 留空 = 跟随主模型。只有这里列出的任务在设置页有"专用模型"这一档。
      * X 帖子解读：手动点、低频、要深度，默认直接用 Opus 5.6（OpenAI 没有另选，跟随主模型）。
      */
-    taskModels: { xContext: { anthropic: 'claude-opus-5-6', openai: '' } } as Partial<Record<LlmTask, Record<'anthropic' | 'openai', string>>>,
+    taskModels: { xContext: { anthropic: 'claude-opus-5-6', openai: '' }, xAuthor: { anthropic: 'claude-sonnet-5-6', openai: '' } } as Partial<Record<LlmTask, Record<'anthropic' | 'openai', string>>>,
     /** 你把某个任务改成别的档位时记在这里（没写的按 LLM_TASKS 的默认档） */
     taskTiers: {} as Partial<Record<LlmTask, LlmTier>>,
     /** 每日大模型花费上限（美元，按本地日计；不含自动字幕，字幕有自己的预算） */
@@ -347,9 +347,12 @@ export const DEFAULT_SETTINGS = {
    * （独立帖 / 回复 / 引用 / 转发 / 串帖中段 / 未知，只看页面结构），放一个「解读」按钮。
    * 只有你点某一条的「解读」时，才把那一条的正文、作者和页面上读得到的引用原帖、回复对象、同一串里相邻的帖子发给大模型（要花钱）。
    * 页面脚本不发请求、不点 X 的任何按钮；关掉后徽章和按钮都不再出现，也不再读时间线。
+   * authorBackground（2026-12-22 新增，用户要求，见 DECISIONS §124）：解读时另外联网搜索这条帖子的作者是谁、什么来头、公开的口碑如何，
+   * 作为第四项「作者背景」显示。只把作者的显示名和 @用户名交给大模型自带的联网搜索（另收搜索费）；关掉后回到三项解读、不联网。
    */
   xContext: {
     enabled: true,
+    authorBackground: true,
   },
   /**
    * 故事（2026-11-18 新增，用户要求，见 DECISIONS §88）：读你停留的新闻 / 帖子页面，联网调研它的来龙去脉。
@@ -1268,6 +1271,38 @@ export const X_CONTEXT = {
   /** 设置页"专用模型"那一栏给的现成选项（第一个是默认值）；别的模型名可以手动填 */
   modelChoices: { anthropic: ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5'], openai: [] as string[] },
   /**
+   * 作者背景（第四项，DECISIONS §124）：联网搜索这条帖子的作者是谁、什么来头、公开的口碑如何。
+   * 只把作者的显示名和 @用户名交给大模型自带的联网搜索；查到的按 @用户名 存在本机，cacheDays 天内不再搜索、不再收费
+   */
+  author: {
+    /** 一次最多搜几次（每次另收费，见 WEB_SEARCH_USD_PER_CALL）：先对上身份，再查身份和口碑 */
+    maxSearches: 3,
+    /** 同一个 @用户名 多少天内直接用本机存着的结果 */
+    cacheDays: 7,
+    /** 结果下面最多列几条来源 */
+    maxSources: 3,
+    /** 提示词里要的长度（比前三项略长，但不是人物小传）；summaryMaxChars 是解析时的硬上限 */
+    targetChars: { min: 150, max: 260 },
+    summaryMaxChars: 900,
+    /** 来源的标题最多显示多少字 */
+    titleMaxChars: 80,
+    effort: 'medium',
+    /** 这一次请求最长等多久（要搜几次，比一般调用慢）；服务方说"这一轮还没做完"时最多接着做几次 */
+    timeoutMs: 180_000,
+    maxContinuations: 1,
+    /**
+     * 用户名至少这么长，才把"作为完整的词出现在搜到的网址、标题或引用的原文里"算作对上了（短用户名太容易撞上普通单词，
+     * 只认它在 X 上的主页网址和写着 @用户名 的地方）
+     */
+    bareHandleMinChars: 6,
+    /** 本机最多存多少位作者（超过时去掉最早查的） */
+    maxKept: 300,
+    /** 那个标签页的内存里最多留多少位作者的结果 */
+    maxInTab: 200,
+    /** 设置页"专用模型"那一栏给的现成选项（第一个是默认值） */
+    modelChoices: { anthropic: ['claude-sonnet-5-6', 'claude-opus-5-6', 'claude-haiku-5-5'], openai: [] as string[] },
+  },
+  /**
    * 串帖连接线怎么认：头像正上方 / 正下方的一条竖着的细线（宽不超过 maxWidthPx，高至少 minHeightPx；和头像之间允许差 slackPx）。
    * 同一个位置上有画出来的、又窄又高（宽不超过 suspectMaxWidthPx、高至少是宽的两倍）但认不出是不是线的东西（图标画的线、只有阴影的块）时，
    * 算"看不出来"，不算"没有"（DECISIONS §122）。从头像后面穿过去的线，露在头像上面 / 下面的那一段至少 spanMinPx 才算那一边有
@@ -1353,6 +1388,10 @@ export const LLM_TASKS = {
   // 手动点、低频、要深度：不走省钱档，用专用模型（默认 Opus 5.6）。典型用量按写深后的量级：提示词加帖子约 2,000 输入，
   // 三项各 120–180 字加上 medium 强度的思考约 1,300 输出；输出上限按「重新解读」（high 强度）的思考留余量。
   xContext: { label: 'X 帖子解读', tier: 'dedicated', maxOutputTokens: 8_000, typical: { inputTokens: 2_000, outputTokens: 1_300, perDay: 5 } },
+  // X 作者背景（DECISIONS §124）：解读时另外联网搜索作者是谁、口碑如何，最多搜 3 次；查过的作者 7 天内不再搜，所以按一天 3 位新作者估。
+  // 输入里大半是搜到的网页内容（和故事调研同一个量级：一次搜索带回几千 token）；输出是一段约 200 字的话加上 medium 强度的思考。
+  // 默认专用模型 Sonnet 5.6：照着搜到的网页写、不凭记忆写，贵在输入量；这样一次点击（解读 + 作者背景）典型约 $0.12
+  xAuthor: { label: 'X 作者背景（联网搜索）', tier: 'dedicated', maxOutputTokens: 6_000, typical: { inputTokens: 20_000, outputTokens: 1_500, perDay: 3, searches: 3 } },
   ping: { label: '测试连接', tier: 'main', maxOutputTokens: 500, typical: { inputTokens: 40, outputTokens: 20, perDay: 0 } },
 } as const satisfies Record<string, { label: string; tier: LlmTier; maxOutputTokens: number; typical: { inputTokens: number; outputTokens: number; perDay: number; searches?: number } }>;
 

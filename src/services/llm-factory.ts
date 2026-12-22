@@ -46,7 +46,7 @@ function budgetError(snap: LlmSnapshot, needUsd: number): AppError {
   );
 }
 
-/** 按典型用量估算这个任务一次花多少：token 加上典型的联网搜索次数（只有"故事调研"有） */
+/** 按典型用量估算这个任务一次花多少：token 加上典型的联网搜索次数（"故事调研"和"X 作者背景"有） */
 export function taskTypicalUsd(settings: Settings, task: LlmTask): number {
   const t: { inputTokens: number; outputTokens: number; searches?: number } = LLM_TASKS[task].typical;
   const { provider, model } = taskModel(settings, task);
@@ -106,7 +106,7 @@ export interface TaskLlm {
   /** 不发请求，只确认预算够不够这么大的一次调用：下一步要先花别的钱时用，免得花完才发现这一步走不通 */
   assertAffordable(inputChars: number): Promise<void>;
   /**
-   * 联网调研（故事）：预扣时按"每次搜索带回 STORY.searchInputTokens 个 token 的网页内容、搜满 maxSearches 次、输出写满"估最坏情况，
+   * 联网调研（故事、X 作者背景）：预扣时按"每次搜索带回 STORY.searchInputTokens 个 token 的网页内容、搜满 maxSearches 次、输出写满"估最坏情况，
    * 结算按服务方报告的 token 用量加上实际搜索次数 × 单价
    */
   research(req: TaskResearchRequest): Promise<{ raw: ResearchRaw; usage: LlmUsage }>;

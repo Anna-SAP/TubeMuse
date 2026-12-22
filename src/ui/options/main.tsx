@@ -4,7 +4,7 @@ import { requestedOrigins } from '../shared/host-access';
 import { render } from 'preact';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { BROWSER_SPEECH_LANGS, DEFAULT_SETTINGS, GOOGLE_OAUTH, GOOGLE_OAUTH_SCOPE, LLM_TASKS, MULTI_CC, MULTI_CC_LANGS, SUBTITLE_LANGS, XHS, XYZ_FOLLOW, X_CONTEXT, type BrowserSpeechLang, type LlmTask, type LlmTier, type SubtitleLang } from '../../config/defaults';
+import { BROWSER_SPEECH_LANGS, DEFAULT_SETTINGS, GOOGLE_OAUTH, GOOGLE_OAUTH_SCOPE, LLM_TASKS, MULTI_CC, MULTI_CC_LANGS, SUBTITLE_LANGS, WEB_SEARCH_USD_PER_CALL, XHS, XYZ_FOLLOW, X_CONTEXT, type BrowserSpeechLang, type LlmTask, type LlmTier, type SubtitleLang } from '../../config/defaults';
 import { ORIGINAL } from '../../core/multi-captions';
 import { asrPrice, formatUsd, hourlyEstimateUsd, llmPrice, localPreparePairs } from '../../core/subtitles';
 import { estimateXyzUsd } from '../../core/xyz';
@@ -18,10 +18,11 @@ import { attemptView } from '../../services/auth-service';
 import { clearAll, exportAll } from '../../services/data-service';
 import type { AppError } from '../../services/errors';
 import { isAnthropicWorkspaceId } from '../../services/llm';
-import { hasDedicatedModel, llmBudgetOutlook, pingLlm, taskHoldUsd, taskModel, taskMonthlyUsd, taskTier, taskTypicalUsd } from '../../services/llm-factory';
+import { hasDedicatedModel, llmBudgetOutlook, pingLlm, taskHoldUsd, taskModel, taskMonthlyUsd, taskTier, taskTypicalUsd, worstCaseResearchUsd } from '../../services/llm-factory';
 import { mutedDaysLeft, reminderActions } from '../../services/reminder-service';
 import { reclassifyRecords } from '../../services/watch-service';
 import { stores, type Secrets, type Settings } from '../../services/repo';
+import { clearXAuthors } from '../../services/x-author-service';
 import type { LlmProvider } from '../../services/llm';
 import { appCtx, asAppError, requestYouTubeConnect, useLlmSpend, useQuota, useStore } from '../shared/app';
 import { AuthAttemptNote, ErrorBox, Notice, QuotaMeter } from '../shared/components';
@@ -962,12 +963,33 @@ function App() {
           解读现在用的模型：<code>{taskModel(settings, 'xContext').model}</code>（在上面"1. 大模型"的"X 帖子解读"那一项里改，可以换成 claude-sonnet-5-6 或 claude-haiku-5-5）。第一次点「解读」思考强度 {X_CONTEXT.effort.first}；结果下面的「重新解读」是深挖：同一个模型、思考强度升到 {X_CONTEXT.effort.deep}，慢一些、贵一些。都不联网核实，结果下面会注明。
         </p>
         <p class="muted small">
-          页面上的脚本不发任何网络请求，不点击 X 的任何按钮（不点赞、不关注、不发帖、不点"显示更多"、不展开串帖），不滚动页面，不碰登录状态。帖子链接、互动数据、图片和视频不发给大模型；解读结果只留在那个标签页的内存里，刷新就没了，不存本机。
+          页面上的脚本不发任何网络请求，不点击 X 的任何按钮（不点赞、不关注、不发帖、不点"显示更多"、不展开串帖），不滚动页面，不碰登录状态。帖子链接、互动数据、图片和视频不发给大模型；前三项的解读结果只留在那个标签页的内存里，刷新就没了，不存本机。
         </p>
         <label class="inline">
           <input type="checkbox" data-testid="xcontext-enabled" checked={settings.xContext.enabled} onChange={(e) => updateSection('xContext', { enabled: e.currentTarget.checked })} />
           启用 X 上下文解读（关掉后时间线上的徽章和「解读」按钮都拿掉，脚本不再读时间线）
         </label>
+        <h3>作者背景（第四项，联网搜索）</h3>
+        <p class="muted small" data-testid="xcontext-author-note">
+          点「解读」时另外查这条帖子的作者：这个人是谁（公开的职业身份、所属机构或代表作）、在 X 上主要以什么出名、口碑如何（只写有出处的公开评价和有可靠报道的争议），作为第四项「作者背景」显示在三项解读下面，附最多 {X_CONTEXT.author.maxSources}{' '}
+          条来源链接。转发的帖子查原作者，引用的帖子查引用者。这一项必须联网：由大模型用服务方自带的联网搜索去查（最多搜 {X_CONTEXT.author.maxSearches} 次，每次另收 ${WEB_SEARCH_USD_PER_CALL[settings.llm.provider].toFixed(2)}
+          ，搜到的网页内容按输入计费），发出去的只有作者的显示名和 @用户名——帖子的正文、链接、互动数据和你的账号都不发。搜到的网页里没有一条对得上这个 @用户名、或者没有可以核对的来源时，写"公开资料不足，无法确认其身份与口碑"，不猜。前三项仍然不联网，两处的小字分开标注。
+        </p>
+        <p class="muted small" data-testid="xcontext-author-model">
+          作者背景现在用的模型：<code>{taskModel(settings, 'xAuthor').model}</code>（在上面"1. 大模型"的"X 作者背景"那一项里改）。新查一位作者通常约 ${taskTypicalUsd(settings, 'xAuthor').toFixed(3)}，调用前按最坏情况（搜满 {X_CONTEXT.author.maxSearches}{' '}
+          次、输出写满）预扣，预算不够时这一项不查并说明，前三项照常。
+        </p>
+        <label class="inline">
+          <input
+            type="checkbox"
+            data-testid="xcontext-author"
+            checked={settings.xContext.authorBackground}
+            disabled={!settings.xContext.enabled}
+            onChange={(e) => updateSection('xContext', { authorBackground: e.currentTarget.checked })}
+          />
+          解读时联网查作者背景（关掉后回到三项解读，不联网、不产生搜索费用）
+        </label>
+        <XAuthorCache />
         <XContextDiag />
       </Section>
 
@@ -1059,6 +1081,7 @@ function App() {
         <p class="muted small" data-testid="egress-xcontext-script">
           注入 X 网页版（x.com）的上下文解读脚本只在首页时间线上工作：看每张帖子卡片的结构（有没有转发提示行、回复对象行、内嵌的引用卡片、头像上下的串帖连接线）来贴类型徽章，在卡片的操作栏上方放徽章和「解读」按钮。
           你点某一条的「解读」时，它读那一条的作者和正文，以及页面上已经有的引用原帖、回复对象、同一作者相邻的帖子，经扩展内部消息交给后台，由后台发给你选的大模型（{new URL(ENDPOINTS.anthropic).host} / {new URL(ENDPOINTS.openai).host}）。
+          开着"作者背景"时，它另外把这条帖子作者的显示名和 @用户名交给后台，由大模型用服务方自带的联网搜索去查（搜索是服务方做的，扩展自己不连别的地址）；来源链接只在你点的时候由浏览器在新标签页打开。
           它自己不发任何网络请求，不点击 X 的任何按钮，不滚动页面，不碰 Cookie 与本地存储；扩展不向 x.com 发任何请求（X 的数据仍只走官方 API）。
         </p>
         <p class="muted small">
@@ -1176,6 +1199,37 @@ function LocalSpeechPack({ lang }: { lang: string }) {
   );
 }
 
+/** 作者背景调用一次之前最多预扣多少：搜满次数的网页内容和搜索费、输出写满（和 getLlm 的预扣同一个算法，提示词按 2,000 字估） */
+function xAuthorHoldUsd(settings: Settings): number {
+  const { provider, model } = taskModel(settings, 'xAuthor');
+  return worstCaseResearchUsd(provider, model, 'xAuthor', 'x'.repeat(2_000), '', X_CONTEXT.author.maxSearches);
+}
+
+/** 本机存着多少位作者的背景，和清除它们的按钮（DECISIONS §124） */
+function XAuthorCache() {
+  const state = useStore(stores.xAuthors);
+  const [note, setNote] = useState<string>();
+  const n = state?.items.length ?? 0;
+  const clear = () => {
+    setNote(undefined);
+    clearXAuthors(appCtx()).then(
+      () => setNote('已清除。下次解读时会重新联网搜索（重新收费）。'),
+      (e: unknown) => setNote(`没有清除成功：${e instanceof Error ? e.message : String(e)}`),
+    );
+  };
+  return (
+    <div class="row wrap">
+      <button class="btn" data-testid="xcontext-author-clear" disabled={!n} onClick={clear}>
+        清除作者背景缓存
+      </button>
+      <span class="muted small" data-testid="xcontext-author-cache">
+        {note ??
+          `本机存着 ${n} 位作者的背景（按 @用户名，只有背景摘要、来源和检索日期，没有帖子内容）。同一位作者 ${X_CONTEXT.author.cacheDays} 天内再解读直接用，不再搜索、不再收费，结果下面注明是哪天的缓存；随"导出全部数据"和"清空"。`}
+      </span>
+    </div>
+  );
+}
+
 /** 每日上限、省钱模型、每个任务用哪一档（有专用模型的任务另有一栏选模型） */
 function LlmCostSection({ settings, update }: { settings: Settings; update: (fn: (s: Settings) => Settings) => void }) {
   const spend = useLlmSpend();
@@ -1237,7 +1291,7 @@ function LlmCostSection({ settings, update }: { settings: Settings; update: (fn:
           );
           if (!own || tier !== 'dedicated') return [tierField];
           const current = (settings.llm.taskModels[task]?.[provider] ?? '').trim();
-          const choices: readonly string[] = task === 'xContext' ? X_CONTEXT.modelChoices[provider] : [];
+          const choices: readonly string[] = task === 'xContext' ? X_CONTEXT.modelChoices[provider] : task === 'xAuthor' ? X_CONTEXT.author.modelChoices[provider] : [];
           const fallback = DEFAULT_SETTINGS.llm.taskModels[task]?.[provider] ?? '';
           return [
             tierField,
@@ -1258,14 +1312,16 @@ function LlmCostSection({ settings, update }: { settings: Settings; update: (fn:
               <span class="muted small">
                 {task === 'xContext'
                   ? `只有这一项用它，不影响别的任务。第一次点「解读」思考强度 ${X_CONTEXT.effort.first}；「重新解读」是深挖，同一个模型升到 ${X_CONTEXT.effort.deep}，不换更贵的模型。一次通常约 $${taskTypicalUsd(settings, task).toFixed(3)}，调用前最多预扣 $${taskHoldUsd(settings, task).toFixed(2)}。`
-                  : '只有这一项用它，不影响别的任务。'}
+                  : task === 'xAuthor'
+                    ? `只有这一项用它，不影响别的任务。它带着联网搜索：最多搜 ${X_CONTEXT.author.maxSearches} 次，每次另收 $${WEB_SEARCH_USD_PER_CALL[provider].toFixed(2)}，搜到的网页内容按输入计费。新查一位作者通常约 $${taskTypicalUsd(settings, task).toFixed(3)}，调用前最多预扣 $${xAuthorHoldUsd(settings).toFixed(2)}；${X_CONTEXT.author.cacheDays} 天内查过的作者不再搜、不再收费。`
+                    : '只有这一项用它，不影响别的任务。'}
               </span>
             </label>,
           ];
         })}
       </div>
       <p class="muted small" data-testid="llm-monthly">
-        按典型用量估算，这些任务每月约 ${monthly.toFixed(2)}（一天理解 5 句口令、写 1 份总结、整理 1 次热点、评 1 封 15 篇的邮件、调研 1 个故事、解读 5 条 X 帖子；实际花费看侧边栏顶部"AI $"）。每次调用前先按最坏情况预扣，超过上限就不发请求并告诉你。
+        按典型用量估算，这些任务每月约 ${monthly.toFixed(2)}（一天理解 5 句口令、写 1 份总结、整理 1 次热点、评 1 封 15 篇的邮件、调研 1 个故事、解读 5 条 X 帖子并新查 3 位作者的背景；实际花费看侧边栏顶部"AI $"）。每次调用前先按最坏情况预扣，超过上限就不发请求并告诉你。
       </p>
     </>
   );
