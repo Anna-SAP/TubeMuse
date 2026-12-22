@@ -12,8 +12,13 @@
 // 容错（2026-12-22，用户在真实页面上一个徽章都没看到之后加的，见 DECISIONS §120）：骨架的每一样都有备用认法——
 // 卡片：任何 <article>（不要求带 X 的卡片标记）；作者：作者栏的标记 → 帖子链接里的用户名；
 // 放徽章的位置：role=group 的操作栏上方 → 靠回复 / 转帖 / 喜欢按钮认出的操作栏上方 → 卡片内容那一栏的末尾。
-// 设置页的「检查 X 页面」问这个脚本要一份检查结果：只有个数和一张卡片的结构摘要（标签、几样结构标记，文字只写字数），
+// 设置页的「检查 X 页面」问这个脚本要一份检查结果：只有个数和几张卡片的结构摘要（标签、几样结构标记，文字只写字数），
 // 只在你点的时候数一次，交给设置页显示，不存、不发给任何地方。
+// 照真实页面校准（2026-12-22，用户发回了检查结果，见 DECISIONS §121）：真实的时间线上卡片不带任何 data-testid，也没有 <time>。
+// 所以每一样都先按结构认，X 的标记只是"有就用"：帖子链接 = 网址正好是 /<用户>/status/<ID> 的第一个链接；作者栏 = 包着它和名字的
+// 最小的那一块；正文 = 带 lang 的块；头像 = 作者栏前面的空方块；操作栏 = 最后一个放着几个按钮的 role=group。
+// 转发 / 回复 / 引用 / 串帖在这一版页面上的样子还没见过：按"作者栏前面带文字的主页链接 / 正文之外的 @用户名 链接 /
+// 指向另一条帖子的链接或第二个带 lang 的块 / 头像上下的细线"认，认错了靠「检查 X 页面」给出的几张卡片再校准。
 
 import { DEFAULT_SETTINGS, X_CONTEXT } from '../config/defaults';
 import { X_PAGES } from '../config/endpoints';
@@ -32,6 +37,7 @@ import {
   xHandleFromHref,
   xLinkKind,
   xStatusHandleFromHref,
+  xStatusIdFromAnyHref,
   xStatusIdFromHref,
   type XAuthor,
   type XCardKind,
@@ -50,31 +56,33 @@ const SEL = {
   card: 'article',
   /** X 给帖子卡片打的标记：不靠它认卡片，只在检查结果里数一下还在不在 */
   cardMark: 'article[data-testid="tweet"]',
-  /** 时间线的一格（一张卡片、一个"显示更多"都各占一格）：用来看两张卡片是不是紧挨着 */
-  cell: '[data-testid="cellInnerDiv"]',
-  /** 作者栏：名字、@用户名、发布时间 */
+  /** 作者栏（名字、@用户名、发布时间）的标记；没有标记时按结构找（见 readCard） */
   userName: '[data-testid="User-Name"]',
-  /** 正文 */
-  text: '[data-testid="tweetText"]',
+  /** 正文：X 的标记；没有标记的那一版页面上是带 lang 的块（X 给每条正文标了语言） */
+  text: '[data-testid="tweetText"], div[lang]',
   /** 正文折叠着时的"显示更多"（只看在不在，不点） */
   showMore: '[data-testid="tweet-text-show-more-link"]',
   /** 操作栏（回复、转帖、喜欢那一排）：徽章放在它上面 */
   actions: '[role="group"]',
   /** 操作栏里的按钮：确认哪个 role=group 是操作栏；操作栏不再是 role=group 时，靠它们找到那一排 */
   actionButtons: '[data-testid="reply"], [data-testid="retweet"], [data-testid="unretweet"], [data-testid="like"], [data-testid="unlike"], [data-testid="bookmark"], [data-testid="removeBookmark"]',
-  /** 卡片顶上的提示行（"某某 已转帖"） */
+  /** 按钮没有标记时：只数是不是按钮 */
+  anyButton: 'button, [role="button"]',
+  /** 卡片顶上的提示行（"某某 已转帖"）的标记；没有标记时按结构找 */
   socialContext: '[data-testid="socialContext"]',
-  /** 头像：串帖连接线在它的正上方 / 正下方 */
+  /** 头像的标记：串帖连接线在它的正上方 / 正下方；没有标记时按结构找 */
   avatar: '[data-testid="Tweet-User-Avatar"]',
   /** 内嵌的引用卡片：一个可点的块，里面另有一个作者栏 */
   quoteBox: 'div[role="link"]',
-  /** 带发布时间的帖子链接 */
-  timeLink: 'a[href*="/status/"]',
+  /** 帖子链接（这条帖子自己的、引用的原帖的、图片页的） */
+  statusLink: 'a[href*="/status/"]',
   time: 'time',
-  /** 图片、视频、链接卡片（只看在不在） */
+  /** 图片、视频、链接卡片的标记（只看在不在） */
   media: '[data-testid="tweetPhoto"], [data-testid="videoPlayer"], [data-testid="card.wrapper"]',
+  /** 没有标记时：够大的图、视频（只看在不在） */
+  picture: 'img, video',
   link: 'a[href]',
-  /** 连接线是一个空的块 */
+  /** 连接线、头像栏里的方块都是空的块 */
   thinLine: 'div:empty',
 } as const;
 
@@ -97,6 +105,10 @@ function alive(): boolean {
 
 interface CardRead {
   article: HTMLElement;
+  /** 卡片的"头"：作者栏（名字、@用户名、发布时间那一块） */
+  head: Element;
+  /** 这条帖子自己的正文块；只发图的没有 */
+  text: Element | undefined;
   /** 操作栏；没认出来时没有 */
   bar: Element | undefined;
   /** 徽章那一块放在哪儿：parent 里、before 的前面（before 为 null = 放在 parent 的末尾） */
@@ -134,14 +146,14 @@ function readAuthor(box: Element): XAuthor {
   let handle = '';
   for (const a of box.querySelectorAll<HTMLAnchorElement>(SEL.link)) {
     const h = xHandleFromHref(a.href, X_PAGES);
-    if (!h) continue;
+    if (!h || a.closest(SEL.text)) continue;
     handle ||= h;
     const t = squash(readText(a));
     if (t && !t.startsWith('@')) name ||= t;
   }
   if (!handle || !name) {
-    // 没有链接（引用卡片）：按文字找，"@xxx"是用户名，它前面的第一段是名字
-    const parts = [...box.querySelectorAll('span')].filter((s) => !s.querySelector('span')).map((s) => squash(readText(s)));
+    // 没有链接（引用卡片）：按文字找，"@xxx"是用户名，它前面的第一段是名字。正文里的不算
+    const parts = [...box.querySelectorAll('span, div')].filter((s) => !s.firstElementChild && !s.closest(SEL.text)).map((s) => squash(readText(s)));
     for (const t of parts) {
       const m = /^@([A-Za-z0-9_]{1,15})$/.exec(t);
       if (m) handle ||= m[1]!;
@@ -153,6 +165,14 @@ function readAuthor(box: Element): XAuthor {
 
 const transparent = (color: string): boolean => color === 'transparent' || /^rgba\(.*,\s*0\)$/.test(color);
 
+/** 这个块看得见颜色吗：有底色，或者左 / 右有带颜色的边线（连接线两种画法都有） */
+function tint(el: Element): '' | '有底色' | '有边线' {
+  const s = getComputedStyle(el);
+  if (!transparent(s.backgroundColor)) return '有底色';
+  if ((parseFloat(s.borderLeftWidth) > 0 && !transparent(s.borderLeftColor)) || (parseFloat(s.borderRightWidth) > 0 && !transparent(s.borderRightColor))) return '有边线';
+  return '';
+}
+
 /** 几个元素共同的最近祖先 */
 function commonAncestor(els: readonly Element[]): Element | null {
   let top: Element | null = els[0] ?? null;
@@ -160,56 +180,87 @@ function commonAncestor(els: readonly Element[]): Element | null {
   return top;
 }
 
+/** b 在文档里排在 a 的后面（a 包着 b 也算） */
+const follows = (a: Node, b: Node): boolean => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+
 /** 读不出骨架的原因（检查结果里数） */
 type Miss = 'author' | 'anchor';
 
 function readCard(article: HTMLElement, miss?: (why: Miss) => void): CardRead | undefined {
-  // 带发布时间的帖子链接：这条帖子自己的那个（引用卡片里的时间外面没有链接）
-  const timeLinks = [...article.querySelectorAll<HTMLAnchorElement>(SEL.timeLink)].filter((a) => !a.closest(`[${ATTR}]`) && !!a.querySelector(SEL.time));
-  // 内嵌的引用卡片：一个可点的块，里面另有作者栏（X 换了作者栏的标记时：有正文或发布时间），不包着这条帖子自己的链接和操作按钮
-  const quote = [...article.querySelectorAll(SEL.quoteBox)].find(
-    (d) => !!d.querySelector(`${SEL.userName}, ${SEL.text}, ${SEL.time}`) && !(timeLinks[0] && d.contains(timeLinks[0])) && !d.querySelector(SEL.actionButtons),
-  );
-  const own = (el: Element): boolean => !(quote?.contains(el) ?? false) && !el.closest(`[${ATTR}]`);
-  const timeLink = timeLinks.find(own);
-  const id = timeLink ? xStatusIdFromHref(timeLink.href, X_PAGES) : undefined;
+  const ours = (el: Element): boolean => !!el.closest(`[${ATTR}]`);
+  /** el 在不在卡片里某个 sel 块的里面 */
+  const inside = (el: Element, sel: string): boolean => {
+    const box = el.closest(sel);
+    return !!box && box !== article && article.contains(box);
+  };
+  const handleOf = (a: HTMLAnchorElement): string | undefined => xHandleFromHref(a.href, X_PAGES);
 
-  // ── 卡片骨架之一：作者。作者栏的标记 → 认不出时退到帖子链接里的用户名。都没有就当没抓到（不显示徽章）
+  // 帖子链接：网址正好是 /<用户>/status/<ID> 的链接（不在正文里）。这条帖子自己的那个——带着 <time> 的优先；
+  // X 不再用 <time> 的那一版页面上（2026-12-22 用户发回的结构），取卡片里的第一个（作者栏在最前面）
+  const statusLinks = [...article.querySelectorAll<HTMLAnchorElement>(SEL.statusLink)].filter((a) => !ours(a) && !inside(a, SEL.text) && !!xStatusIdFromHref(a.href, X_PAGES));
+  const permalink = statusLinks.find((a) => !!a.querySelector(SEL.time)) ?? statusLinks[0];
+  const id = permalink ? xStatusIdFromHref(permalink.href, X_PAGES) : undefined;
+  // 内嵌的引用卡片（之一）：一个可点的块，里面另有作者栏 / 正文 / 发布时间，不包着这条帖子自己的链接和操作栏
+  let quote: Element | undefined = [...article.querySelectorAll(SEL.quoteBox)].find(
+    (d) => !ours(d) && !!d.querySelector(`${SEL.userName}, ${SEL.text}, ${SEL.time}`) && !(permalink && d.contains(permalink)) && !d.querySelector(SEL.actionButtons) && !d.querySelector(SEL.actions),
+  );
+  const own = (el: Element): boolean => !(quote?.contains(el) ?? false) && !ours(el);
+
+  // ── 卡片骨架之一：作者。作者栏的标记 → 没有标记时取帖子链接里的用户名。都没有就当没抓到（不显示徽章）
   const userName = [...article.querySelectorAll(SEL.userName)].find(own);
   let author: XAuthor;
-  if (userName) author = readAuthor(userName);
-  else {
-    const handle = timeLink ? xStatusHandleFromHref(timeLink.href, X_PAGES) : undefined;
-    if (!handle) {
+  /** 卡片的"头"：作者栏 */
+  let head: Element;
+  if (userName) {
+    author = readAuthor(userName);
+    head = userName;
+  } else {
+    const handle = permalink ? xStatusHandleFromHref(permalink.href, X_PAGES) : undefined;
+    if (!permalink || !handle) {
       miss?.('author');
       return undefined;
     }
-    // 名字：这条帖子里指向这个人主页、文字不是"@用户名"的第一个链接
-    let name = '';
-    for (const a of article.querySelectorAll<HTMLAnchorElement>(SEL.link)) {
-      if (!own(a) || xHandleFromHref(a.href, X_PAGES)?.toLowerCase() !== handle.toLowerCase()) continue;
-      const t = squash(readText(a));
-      if (t && !t.startsWith('@')) {
-        name = t;
+    // 指向这个人主页、带文字的链接：文字不是"@用户名"的那个是名字（头像链接里只有图，不算；名字全是表情时只剩"@用户名"那个）
+    const mine = [...article.querySelectorAll<HTMLAnchorElement>(SEL.link)].filter((a) => own(a) && !inside(a, SEL.text) && handleOf(a)?.toLowerCase() === handle.toLowerCase());
+    const worded = mine.filter((a) => !!(a.textContent ?? '').trim());
+    const names = worded.filter((a) => !(a.textContent ?? '').trim().startsWith('@'));
+    const marks = names.length ? names : worded;
+    // 作者栏：包着帖子链接和名字的最小的那一块（里面不能有正文、操作栏）；找不到就只拿帖子链接当"头"
+    head = permalink;
+    for (let up = permalink.parentElement; up && up !== article && !up.querySelector(`${SEL.text}, ${SEL.actions}`); up = up.parentElement) {
+      if (marks.some((a) => up.contains(a))) {
+        head = up;
         break;
       }
     }
-    author = { name, handle };
+    // 名字：作者栏里的那个链接；名字全是表情（图片）时取替代文字
+    const nameLink =
+      names.find((a) => head.contains(a)) ??
+      (head === permalink
+        ? names[0]
+        : mine.find((a) => {
+            const t = squash(readText(a));
+            return head.contains(a) && !!t && !t.startsWith('@');
+          }));
+    author = { name: nameLink ? squash(readText(nameLink)) : '', handle };
   }
-  /** 卡片的"头"：作者栏，或者那个帖子链接 */
-  const head: Element | undefined = userName ?? timeLink;
-  if (!head) {
-    miss?.('author');
-    return undefined;
-  }
-  const text = [...article.querySelectorAll(SEL.text)].find(own);
-  const avatar = [...article.querySelectorAll(SEL.avatar)].find(own);
+
+  // 指向另一条帖子的链接（作者栏之后、正文之外）：引用的原帖。它和它后面的带 lang 的块都不是这一条的正文
+  const foreign = id
+    ? [...article.querySelectorAll<HTMLAnchorElement>(SEL.statusLink)].find((a) => {
+        if (!own(a) || head.contains(a) || !follows(head, a) || inside(a, SEL.text)) return false;
+        const other = xStatusIdFromAnyHref(a.href, X_PAGES);
+        return !!other && other !== id;
+      })
+    : undefined;
+  const texts = [...article.querySelectorAll(SEL.text)].filter((t) => own(t) && !head.contains(t) && !t.contains(head) && follows(head, t) && !(t.parentElement && inside(t.parentElement, SEL.text)));
+  const text = texts.find((t) => !(foreign && (foreign.contains(t) || follows(foreign, t))));
 
   // ── 卡片骨架之二：放徽章的位置。
-  // 1. 操作栏是 role=group 的那一排：里面有回复 / 转帖 / 喜欢按钮的那个；一个按钮都认不出时取作者之后的最后一个（不在图片、视频里的）
+  // 1. 操作栏是 role=group 的那一排：里面有回复 / 转帖 / 喜欢按钮的那个；按钮没有标记时取作者之后最后一个放着几个按钮的（不在图片、视频里的）
   // 2. 操作栏不再是 role=group：回复 / 转帖 / 喜欢这些按钮共同的那一排
   // 3. 都认不出：卡片内容那一栏（头像旁边、作者和正文所在的那一栏）的末尾
-  const groups = [...article.querySelectorAll(SEL.actions)].filter((g) => own(g) && !g.closest(SEL.media) && !g.contains(head) && !!(head.compareDocumentPosition(g) & Node.DOCUMENT_POSITION_FOLLOWING));
+  const groups = [...article.querySelectorAll(SEL.actions)].filter((g) => own(g) && !inside(g, SEL.media) && !g.contains(head) && !(text && g.contains(text)) && follows(head, g));
   const buttons = [...article.querySelectorAll(SEL.actionButtons)].filter(own);
   let bar: Element | undefined = groups.filter((g) => buttons.some((b) => g.contains(b))).pop();
   let anchorVia: CardRead['via']['anchor'] = 'group';
@@ -220,7 +271,7 @@ function readCard(article: HTMLElement, miss?: (why: Miss) => void): CardRead | 
       anchorVia = 'buttons';
     }
   }
-  if (!bar && !buttons.length) bar = groups.pop();
+  if (!bar && !buttons.length) bar = groups.filter((g) => g.querySelectorAll(SEL.anyButton).length >= 2).pop() ?? groups.pop();
   // 认到的可能只是操作栏里的一簇（左边回复 / 转帖 / 喜欢，右边书签 / 分享各一簇）：外面那层还是横着排的，就往外取到整排，
   // 不然那一块会被塞进这一排里面
   for (let up = bar?.parentElement; bar && up && up !== article && !up.contains(head) && !(text && up.contains(text)); up = bar.parentElement) {
@@ -228,6 +279,34 @@ function readCard(article: HTMLElement, miss?: (why: Miss) => void): CardRead | 
     if (!style.display.includes('flex') || !style.flexDirection.startsWith('row')) break;
     bar = up;
   }
+
+  // 内嵌的引用卡片（之二，没有 role=link 的那一版页面）：指向另一条帖子的链接所在的那一块，或者正文之后另一个带 lang 的块所在的那一块
+  if (!quote) {
+    const second = text ? texts.find((t) => t !== text && follows(text, t) && !(bar?.contains(t) ?? false)) : undefined;
+    const seed = foreign && !(bar?.contains(foreign) ?? false) ? foreign : second;
+    if (seed) {
+      let box: Element = seed;
+      // 链接本身就包着原帖的正文：就是它。否则往外取到最大的、还不包着这一条的作者栏 / 正文 / 操作栏的那一块
+      const blocked = (e: Element): boolean => e === article || e.contains(head) || (!!text && e.contains(text)) || (!!bar && e.contains(bar));
+      if (!(seed === foreign && seed.querySelector(SEL.text))) while (box.parentElement && !blocked(box.parentElement)) box = box.parentElement;
+      quote = box;
+    }
+  }
+
+  // 头像：X 的标记；没有标记的那一版页面上，是作者栏前面（头像那一栏里）的一个空方块，再不然是指向主页、里面只有图的链接
+  const avatar: Element | undefined =
+    [...article.querySelectorAll(SEL.avatar)].find(own) ??
+    [...article.querySelectorAll(SEL.thinLine)].find((d) => {
+      if (!own(d) || !follows(d, head)) return false;
+      const r = d.getBoundingClientRect();
+      return r.width >= X_CONTEXT.avatarBox.minPx && r.height >= X_CONTEXT.avatarBox.minPx && Math.abs(r.width - r.height) <= X_CONTEXT.avatarBox.maxSkewPx;
+    }) ??
+    [...article.querySelectorAll<HTMLAnchorElement>(SEL.link)].find((a) => {
+      if (!own(a) || !handleOf(a) || !a.querySelector('img') || (a.textContent ?? '').trim()) return false;
+      const r = a.getBoundingClientRect();
+      return r.width >= X_CONTEXT.avatarBox.minPx && r.height >= X_CONTEXT.avatarBox.minPx;
+    });
+
   let anchor: CardRead['anchor'];
   if (bar?.parentElement) anchor = { parent: bar.parentElement, before: bar };
   else {
@@ -242,19 +321,40 @@ function readCard(article: HTMLElement, miss?: (why: Miss) => void): CardRead | 
     anchorVia = 'column';
   }
 
-  // 转发提示行：提示行本身是（或包着）一个指向转发者主页的链接。"已置顶"之类没有链接的不算
+  // 转发提示行："某某 已转帖"，本身是（或包着）一个指向转发者主页的链接。X 的标记 → 没有标记时：作者栏前面带文字的主页链接
   let reposter: XAuthor | undefined;
   const social = [...article.querySelectorAll(SEL.socialContext)].find(own);
-  const socialLink = social ? (social.closest<HTMLAnchorElement>(SEL.link) ?? social.querySelector<HTMLAnchorElement>(SEL.link)) : null;
-  const reposterHandle = socialLink ? xHandleFromHref(socialLink.href, X_PAGES) : undefined;
-  if (social && reposterHandle) reposter = { name: squash(readText(social.querySelector('span span') ?? null)), handle: reposterHandle };
+  let socialLink = social ? (social.closest<HTMLAnchorElement>(SEL.link) ?? social.querySelector<HTMLAnchorElement>(SEL.link)) : null;
+  if (social) {
+    const handle = socialLink ? handleOf(socialLink) : undefined;
+    if (handle) reposter = { name: squash(readText(social.querySelector('span span') ?? null)), handle };
+  } else {
+    socialLink = [...article.querySelectorAll<HTMLAnchorElement>(SEL.link)].find((a) => own(a) && !a.contains(head) && follows(a, head) && !!handleOf(a) && !!(a.textContent ?? '').trim()) ?? null;
+    const handle = socialLink ? handleOf(socialLink) : undefined;
+    if (socialLink && handle) {
+      // 转发者的名字：链接里的第一段文字
+      const first = document.createTreeWalker(socialLink, NodeFilter.SHOW_TEXT);
+      let name = '';
+      for (let n = first.nextNode(); n && !name; n = first.nextNode()) name = squash(n.nodeValue ?? '');
+      reposter = { name, handle };
+    }
+  }
+  // 作者栏上方别的带文字的东西：认不出的提示行（只看有没有，不读它写了什么）
+  let stray = false;
+  const before = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
+  for (let n = before.nextNode(); n && !head.contains(n) && follows(n, head); n = before.nextNode()) {
+    const p = n.parentElement;
+    if (!p || !(n.nodeValue ?? '').trim() || !own(p) || (social?.contains(p) ?? false) || (socialLink?.contains(p) ?? false)) continue;
+    stray = true;
+    break;
+  }
 
   // 回复对象行：作者之后、操作栏之前，不在正文、引用卡片、提示行、媒体里的"@用户名"主页链接
   const replyHandles: string[] = [];
   for (const a of article.querySelectorAll<HTMLAnchorElement>(SEL.link)) {
-    if (!own(a) || head.contains(a) || text?.contains(a) || bar?.contains(a) || social?.contains(a) || a === socialLink || a.closest(SEL.media)) continue;
-    if (!(head.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING) || (bar && !(a.compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING))) continue;
-    const h = xHandleFromHref(a.href, X_PAGES);
+    if (!own(a) || head.contains(a) || inside(a, SEL.text) || bar?.contains(a) || social?.contains(a) || a === socialLink || inside(a, SEL.media)) continue;
+    if (!follows(head, a) || (bar && !follows(a, bar))) continue;
+    const h = handleOf(a);
     if (h && squash(readText(a)).startsWith('@') && !replyHandles.includes(h)) replyHandles.push(h);
   }
 
@@ -268,14 +368,14 @@ function readCard(article: HTMLElement, miss?: (why: Miss) => void): CardRead | 
     for (const line of article.querySelectorAll(SEL.thinLine)) {
       if (!own(line)) continue;
       const side = connectorSide(line.getBoundingClientRect(), box);
-      if (!side || transparent(getComputedStyle(line).backgroundColor)) continue;
+      if (!side || !tint(line)) continue;
       if (side === 'above') connectorAbove = true;
       else connectorBelow = true;
     }
   }
 
-  const signals: XCardSignals = { repostContext: !!reposter, replyRow: replyHandles.length > 0, quoteCard: !!quote, connectorAbove, connectorBelow, permalink: !!id };
-  return { article, bar, anchor, via: { author: userName ? 'mark' : 'link', anchor: anchorVia }, quote, signals, verdict: classifyXCard(signals), id, author, reposter, replyHandles };
+  const signals: XCardSignals = { repostContext: !!reposter, replyRow: replyHandles.length > 0, quoteCard: !!quote, connectorAbove, connectorBelow, permalink: !!id, strayContext: stray && !reposter };
+  return { article, head, text, bar, anchor, via: { author: userName ? 'mark' : 'link', anchor: anchorVia }, quote, signals, verdict: classifyXCard(signals), id, author, reposter, replyHandles };
 }
 
 /** 读正文（只在你点「解读」时读）：这一条自己的，或它引用的那一条的 */
@@ -283,15 +383,21 @@ function readPost(c: CardRead, which: 'own' | 'quote'): XPostText | undefined {
   const inQuote = (el: Element): boolean => c.quote?.contains(el) ?? false;
   const mine = (el: Element): boolean => (which === 'quote' ? inQuote(el) : !inQuote(el)) && !el.closest(`[${ATTR}]`);
   if (which === 'quote' && !c.quote) return undefined;
-  const text = [...c.article.querySelectorAll(SEL.text)].find(mine);
-  // 引用卡片的作者：它的作者栏；X 换了作者栏的标记时，按文字在整个引用块里找（"@用户名"和它前面的名字）
+  const text = which === 'own' ? c.text : [...c.article.querySelectorAll(SEL.text)].find(mine);
+  // 引用卡片的作者：它的作者栏；没有作者栏标记时，按文字在整个引用块里找（"@用户名"和它前面的名字）
   const quoteName = which === 'quote' ? (c.quote?.querySelector(SEL.userName) ?? c.quote) : undefined;
+  // 带的图片 / 视频（只看在不在）：X 的标记，或者一张够大的图（头像、表情、认证标记都小）、一个视频
+  const picture = (el: Element): boolean => {
+    if (!mine(el) || el.closest(SEL.text) || c.head.contains(el) || (c.bar?.contains(el) ?? false)) return false;
+    const r = el.getBoundingClientRect();
+    return r.width >= X_CONTEXT.mediaMinPx && r.height >= X_CONTEXT.mediaMinPx;
+  };
   return {
     author: which === 'own' ? c.author : quoteName ? readAuthor(quoteName) : { name: '', handle: '' },
     // 多读一个字：超过上限时后台据此注明"只读到一部分"
     text: readText(text).slice(0, (which === 'own' ? X_CONTEXT.maxTextChars : X_CONTEXT.contextTextChars) + 1),
     truncated: [...c.article.querySelectorAll(SEL.showMore)].some(mine),
-    media: [...c.article.querySelectorAll(SEL.media)].some(mine),
+    media: [...c.article.querySelectorAll(SEL.media)].some(mine) || [...c.article.querySelectorAll(SEL.picture)].some(picture),
   };
 }
 
@@ -309,12 +415,15 @@ function readCards(): CardRead[] {
   return out;
 }
 
-/** 两张卡片在时间线上是不是紧挨着：各自那一格是相邻的兄弟；认不出"格"时，按读到的顺序相邻算 */
+/** 两张卡片在时间线上是不是紧挨着：各自那一格（它们共同的容器里各占的那个子块）是相邻的兄弟，中间只隔着不占地方的空块也算 */
 function adjacent(prev: CardRead | undefined, cur: CardRead): boolean {
   if (!prev) return false;
-  const a = prev.article.closest(SEL.cell);
-  const b = cur.article.closest(SEL.cell);
-  return a && b ? b.previousElementSibling === a : !a && !b;
+  const top = commonAncestor([prev.article, cur.article]);
+  if (!top || top === prev.article || top === cur.article) return false;
+  const a = [...top.children].find((c) => c.contains(prev.article));
+  let b = [...top.children].find((c) => c.contains(cur.article))?.previousElementSibling ?? null;
+  while (b && b !== a && !b.querySelector(SEL.card) && b.getBoundingClientRect().height === 0) b = b.previousElementSibling;
+  return !!a && b === a;
 }
 
 /** 你点了这一条的「解读」：这一条 + 页面上已经有的上下文 */
@@ -636,6 +745,9 @@ const DIAG_ATTRS = new Set(['role', 'tabindex', 'aria-hidden', 'type']);
 /** 只写"有这个属性"的 */
 const DIAG_FLAGS = new Set(['aria-label', 'aria-labelledby', 'datetime', 'lang', 'dir']);
 
+/** 一条竖着的细线（连接线的样子） */
+const thin = (r: DOMRect): boolean => r.width > 0 && r.width <= X_CONTEXT.connector.maxWidthPx && r.height >= X_CONTEXT.connector.minHeightPx;
+
 function skeleton(el: Element, budget: { n: number }, indent: string): string {
   if (budget.n-- <= 0) return budget.n === -1 ? `${indent}…（后面的省略）\n` : '';
   if (el.hasAttribute(ATTR)) return `${indent}<TubeMuse 的徽章块>\n`;
@@ -646,13 +758,26 @@ function skeleton(el: Element, budget: { n: number }, indent: string): string {
     if (a.name === 'data-testid') attrs.push(`data-testid="${a.value.replace(/^(UserAvatar-Container-).*$/, '$1«用户名»').replace(/\d{5,}/g, '«数字»').slice(0, 60)}"`);
     else if (DIAG_ATTRS.has(a.name)) attrs.push(`${a.name}="${a.value.slice(0, 24)}"`);
     else if (a.name === 'href') attrs.push(`href=«${el instanceof HTMLAnchorElement ? xLinkKind(el.href, X_PAGES) : '?'}»`);
-    else if (DIAG_FLAGS.has(a.name)) attrs.push(a.name);
+    // 别的 data-* / aria-* 属性：只写名字（X 换了哪种标记），不写值
+    else if (DIAG_FLAGS.has(a.name) || /^(data|aria)-[a-z0-9-]{1,40}$/.test(a.name)) attrs.push(a.name);
   }
+  // 大小和颜色：串帖连接线是一条细线，头像栏里是个方块——空的块、细的块、图片写上大小，有底色 / 边线的注明
   let note = '';
-  if (tag === 'div' && !el.firstChild) {
-    // 空的块：串帖连接线就是这种，写上大小和有没有底色
-    const r = el.getBoundingClientRect();
-    note = `（空 ${Math.round(r.width)}×${Math.round(r.height)}${transparent(getComputedStyle(el).backgroundColor) ? '' : ' 有底色'}）`;
+  const r = el.getBoundingClientRect();
+  const size = `${Math.round(r.width)}×${Math.round(r.height)}`;
+  const color = (): string => {
+    const t = tint(el);
+    return t ? ` ${t}` : '';
+  };
+  if (tag === 'div' && !el.firstChild) note = `（空 ${size}${color()}）`;
+  else if (tag === 'img' || tag === 'video') note = `（${size}）`;
+  else if (thin(r)) note = `（细 ${size}${color()}）`;
+  if (tag !== 'svg' && tag !== 'img') {
+    // 用 ::before / ::after 画出来的东西（连接线可能是这样画的）：只写大小和有没有底色
+    for (const pseudo of ['::before', '::after']) {
+      const ps = getComputedStyle(el, pseudo);
+      if (ps.content && ps.content !== 'none' && ps.content !== 'normal') note += `（${pseudo} ${ps.width}×${ps.height}${transparent(ps.backgroundColor) ? '' : ' 有底色'}）`;
+    }
   }
   let out = `${indent}<${tag}${attrs.length ? ` ${attrs.join(' ')}` : ''}>${note}\n`;
   // 图标、图片和视频里面的东西和认卡片无关：不往里写
@@ -664,6 +789,40 @@ function skeleton(el: Element, budget: { n: number }, indent: string): string {
     } else if (n instanceof Element) out += skeleton(n, budget, `${indent} `);
   }
   return out;
+}
+
+/**
+ * 一张卡片"长什么样"（不靠上面的认法，只数几样东西）：主页链接指向几个人、帖子链接指向几条、带 lang 的块几个、
+ * role=link 的块几个、有颜色的细线几条、最前面的文字在不在链接里。用来挑几张结构不一样的卡片给出摘要。
+ */
+function shapeOf(article: HTMLElement): { key: string; note: string; traits: string[] } {
+  const handles = new Set<string>();
+  const statuses = new Set<string>();
+  for (const a of article.querySelectorAll<HTMLAnchorElement>(SEL.link)) {
+    if (a.closest(`[${ATTR}]`) || a.closest(SEL.text)) continue;
+    const h = xHandleFromHref(a.href, X_PAGES);
+    if (h) handles.add(h.toLowerCase());
+    const sid = xStatusIdFromAnyHref(a.href, X_PAGES);
+    if (sid) statuses.add(sid);
+  }
+  const texts = article.querySelectorAll(SEL.text).length;
+  const roleLinks = article.querySelectorAll(SEL.quoteBox).length;
+  let lines = 0;
+  for (const e of article.querySelectorAll('*')) if (!e.closest(`[${ATTR}]`) && thin(e.getBoundingClientRect()) && tint(e)) lines++;
+  let lead = true;
+  const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (!(n.nodeValue ?? '').trim() || n.parentElement?.closest(`[${ATTR}]`)) continue;
+    lead = !!n.parentElement?.closest(SEL.link);
+    break;
+  }
+  const cap = (n: number, max: number): number => Math.min(n, max);
+  return {
+    key: [cap(handles.size, 3), cap(statuses.size, 3), cap(texts, 3), cap(roleLinks, 2), cap(lines, 2), lead].join('/'),
+    note: `主页链接指向 ${handles.size} 人、帖子链接指向 ${statuses.size} 条、正文块 ${texts} 个、role=link 的块 ${roleLinks} 个、有颜色的细线 ${lines} 条${lead ? '' : '、最前面的文字不在链接里'}`,
+    // 和"最普通的一张"不一样的地方：挑摘要时让每一样至少有一张
+    traits: [handles.size > 1 && '几个人', statuses.size > 1 && '几条帖子', texts > 1 && '几块正文', roleLinks > 0 && 'role=link', lines > 0 && '细线', !lead && '最前面的文字'].filter((t): t is string => !!t),
+  };
 }
 
 function diagnose(): XDiagReport {
@@ -680,43 +839,73 @@ function diagnose(): XDiagReport {
     anchor: { group: 0, buttons: 0, column: 0 },
     kinds,
     noAvatar: 0,
+    noText: 0,
+    signals: { repost: 0, reply: 0, quote: 0, above: 0, below: 0, stray: 0 },
     placeErrors,
     lastError,
     sample: '',
   };
   // 设置里关着、或不在时间线上：什么都不读
   if (!report.enabled || !report.timeline) return report;
-  let failed: HTMLElement | undefined;
-  let first: HTMLElement | undefined;
+  const seen: { article: HTMLElement; index: number; status: string; failed: boolean }[] = [];
   for (const article of document.querySelectorAll<HTMLElement>(SEL.card)) {
-    report.articles++;
-    first ??= article;
+    const index = ++report.articles;
     if (article.matches(SEL.cardMark)) report.marked++;
     const why: { v?: Miss } = {};
     let card: CardRead | undefined;
     try {
       card = readCard(article, (w) => (why.v = w));
     } catch {
-      why.v = undefined;
       report.missing.error++;
-      failed ??= article;
+      seen.push({ article, index, status: '读不出骨架（读的时候出错）', failed: true });
       continue;
     }
     if (!card) {
-      report.missing[why.v ?? 'anchor']++;
-      failed ??= article;
+      const miss = why.v ?? 'anchor';
+      report.missing[miss]++;
+      seen.push({ article, index, status: `读不出骨架（${miss === 'author' ? '认不出作者' : '找不到放徽章的位置'}）`, failed: true });
       continue;
     }
     report.read++;
     report.author[card.via.author]++;
     report.anchor[card.via.anchor]++;
     kinds[card.verdict.kind]++;
-    if (card.signals.connectorAbove === null) report.noAvatar++;
+    const g = card.signals;
+    if (g.connectorAbove === null) report.noAvatar++;
+    if (!card.text) report.noText++;
+    if (g.repostContext) report.signals.repost++;
+    if (g.replyRow) report.signals.reply++;
+    if (g.quoteCard) report.signals.quote++;
+    if (g.connectorAbove) report.signals.above++;
+    if (g.connectorBelow) report.signals.below++;
+    if (g.strayContext) report.signals.stray++;
+    seen.push({ article, index, status: `读出来了，判为「${X_KIND_LABEL[card.verdict.kind]}」（${card.verdict.basis.join('；')}）`, failed: false });
   }
   report.badges = document.querySelectorAll(`[${ATTR}="${HOST}"]`).length;
-  // 结构摘要：优先给读不出来的那一张，没有就给第一张
-  const target = failed ?? first;
-  if (target) report.sample = `${failed ? '（读不出骨架的第一张）' : '（页面上的第一张）'}\n${skeleton(target, { n: X_CONTEXT.diagSampleNodes }, '')}`.slice(0, X_CONTEXT.diagSampleChars);
+  // 结构摘要：先给读不出来的一张；再挑"长得不一样"的——每次挑带着还没给过的特征最多的那张；还有名额就按样子不同的补上
+  const shaped = seen.map((c) => ({ ...c, ...shapeOf(c.article) }));
+  type Shaped = (typeof shaped)[number];
+  const picked: Shaped[] = [];
+  const keys = new Set<string>();
+  const covered = new Set<string>();
+  const take = (c: Shaped | undefined): void => {
+    if (!c || picked.length >= X_CONTEXT.diagSamples) return;
+    picked.push(c);
+    keys.add(`${c.failed}/${c.key}`);
+    for (const t of c.traits) covered.add(t);
+  };
+  take(shaped.find((c) => c.failed));
+  const fresh = (c: Shaped): number => c.traits.filter((t) => !covered.has(t)).length;
+  while (picked.length < X_CONTEXT.diagSamples) {
+    const best = shaped.filter((c) => !picked.includes(c) && fresh(c) > 0).sort((x, y) => fresh(y) - fresh(x) || x.index - y.index)[0];
+    if (!best) break;
+    take(best);
+  }
+  for (const c of shaped) if (!keys.has(`${c.failed}/${c.key}`)) take(c);
+  report.sample = picked
+    .map((c) => `── 第 ${c.index} 张：${c.status}。${c.note}\n${skeleton(c.article, { n: X_CONTEXT.diagSampleNodes }, '')}`)
+    .join('\n')
+    .slice(0, X_CONTEXT.diagSampleChars);
   return report;
 }
 

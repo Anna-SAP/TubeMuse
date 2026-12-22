@@ -14,6 +14,8 @@
 export const X_TL_PATH = '/xpage/home?tl=ctx';
 /** X 改了标记之后的时间线（卡片、作者栏、操作栏各换一种写法）：核对备用认法和「检查 X 页面」 */
 export const X_TL_ALT_PATH = '/xpage/home?tl=alt';
+/** 2026-12-22 用户从真实页面发回的那种结构（DECISIONS §121）：卡片不带任何 data-testid，也没有 <time> */
+export const X_TL_BARE_PATH = '/xpage/home?tl=bare';
 
 /** @typedef {{ id: string; el: string; user: string; name: string; text?: string; html?: string; reposter?: { user: string; name: string }; replyTo?: string[]; quote?: { user: string; name: string; text: string }; above?: boolean; below?: boolean; showMore?: boolean; media?: boolean; ad?: boolean; noAvatar?: boolean; broken?: boolean; noMark?: boolean; altUserName?: boolean; noGroup?: boolean; plainBar?: boolean; altQuote?: boolean; splitBar?: boolean }} Card */
 
@@ -95,7 +97,7 @@ function card(c) {
     `<div class="top-left"><div style="${c.above ? LINE : 'width: 2px'}; height: 8px"></div></div>` +
     (c.reposter ? `<a href="/xpage/${c.reposter.user}" role="link" dir="ltr"><span data-testid="socialContext"><span><span>${esc(c.reposter.name)}</span></span> 已转帖</span></a>` : '') +
     `</div>`;
-  const avatar = c.noAvatar ? `<div class="pic"></div>` : `<div data-testid="Tweet-User-Avatar" class="pic"><a href="/xpage/${c.user}" role="link" aria-hidden="true" tabindex="-1"></a></div>`;
+  const avatar = c.noAvatar ? '' : `<div data-testid="Tweet-User-Avatar" class="pic"><a href="/xpage/${c.user}" role="link" aria-hidden="true" tabindex="-1"></a></div>`;
   const replyRow = c.replyTo ? `<div class="reply-row">回复 ${c.replyTo.map((u) => `<div style="display: inline"><a href="/xpage/${u}" role="link"><span>@${u}</span></a></div>`).join(' ')}</div>` : '';
   const text = c.text
     ? `<div data-testid="tweetText" lang="zh">${c.text
@@ -122,6 +124,77 @@ function card(c) {
   );
 }
 
+
+/**
+ * 真实页面的结构（2026-12-22，用户用「检查 X 页面」发回的一张卡片的结构摘要，DECISIONS §121）：<article role="none">，里面
+ * 没有任何 data-testid、没有 <time>；左边一栏是一个 40×40 的空方块（头像），右边一栏依次是：作者栏和正文那一块、图片那一块、
+ * 操作栏（[role="group"]，里面是没有标记的 <button>）。作者栏里：指向主页、只有图的链接；名字（主页链接里的 div[dir]）；
+ * 认证标记；@用户名（主页链接）；发布时间是一个直接写着文字的帖子链接。正文是 div[dir][lang]。
+ * plain / photo 两张照那份摘要原样写。别的几张是按同一套写法推出来的——转发提示行、回复对象行、引用卡片、连接线在真实页面上
+ * 长什么样还没见过，这里核对的是"按结构认"的那几条规则本身：
+ * - repost：作者栏上面一行，一个带文字的、指向转发者主页的链接；selfRepost：转发的是自己的帖子，那一行在整张卡片的最上面；
+ * - reply：作者栏和正文之间一行，里面是"@用户名"的主页链接；
+ * - quoteAnchor：引用卡片是一个指向原帖的链接，包着原帖的作者和正文；quoteRole：是 div[role="link"]；
+ *   quotePlain：只是一个块，里面有第二个带 lang 的正文；quoteNoText（as: 'timeLink'）：这条自己没有正文（只有图），引用卡片里的发布时间是指向原帖的链接；
+ * - t1 / t2 / t3：头像那一栏里，头像上方 / 下方有一条有底色的细线；
+ * - emojiName：名字全是表情（X 把表情画成图片，名字那个链接里没有文字）；
+ * - stray：作者栏上面有一行文字，但不带主页链接（认不出是什么提示）→ 未知；
+ * - promoted：没有帖子链接（广告）→ 认不出作者，没有徽章。
+ */
+/** @typedef {{ id: string; el: string; user: string; name: string; text?: string; photo?: boolean; emojiName?: boolean; reposter?: { user: string; name: string }; ctxOnTop?: boolean; stray?: boolean; replyTo?: string[]; quote?: { id: string; user: string; name: string; text: string; as: string }; above?: boolean; below?: boolean }} BareCard */
+export const X_TL_BARE = {
+  plain: { id: '2130000000000000201', el: 'b-plain', user: 'deredleritt3r', name: 'prinz', text: 'Opus 5.6 is a later version of "Model 6", as described in recent disclosures.' },
+  photo: { id: '2130000000000000202', el: 'b-photo', user: 'photo_only', name: '只发图的', photo: true },
+  repost: { id: '2130000000000000203', el: 'b-repost', user: 'bare_original', name: '原帖作者', text: '被转发的原帖。', reposter: { user: 'bare_reposter', name: '转发者' } },
+  selfRepost: { id: '2130000000000000204', el: 'b-selfrepost', user: 'self_boost', name: '转自己的', text: '把自己的旧帖又转了一遍。', reposter: { user: 'self_boost', name: '转自己的' }, ctxOnTop: true },
+  reply: { id: '2130000000000000205', el: 'b-reply', user: 'bare_replier', name: '回复者', text: '不同意这个结论。', replyTo: ['bare_target'] },
+  quoteAnchor: { id: '2130000000000000206', el: 'b-quote-anchor', user: 'quoter_a', name: '引用者甲', text: '这个说法值得再想想。', quote: { id: '2130000000000000306', user: 'quoted_a', name: '被引用甲', text: '原帖甲的正文。', as: 'anchor' } },
+  quoteRole: { id: '2130000000000000207', el: 'b-quote-role', user: 'quoter_b', name: '引用者乙', text: '补充一个背景。', quote: { id: '2130000000000000307', user: 'quoted_b', name: '被引用乙', text: '原帖乙的正文。', as: 'role' } },
+  quotePlain: { id: '2130000000000000208', el: 'b-quote-plain', user: 'quoter_c', name: '引用者丙', text: '同意。', quote: { id: '2130000000000000308', user: 'quoted_c', name: '被引用丙', text: '原帖丙的正文。', as: 'plain' } },
+  quoteNoText: { id: '2130000000000000209', el: 'b-quote-notext', user: 'quoter_d', name: '引用者丁', photo: true, quote: { id: '2130000000000000309', user: 'quoted_d', name: '被引用丁', text: '原帖丁的正文。', as: 'timeLink' } },
+  t1: { id: '2130000000000000211', el: 'b-t1', user: 'bare_threader', name: '写串的', text: '第一条：结论。', below: true },
+  t2: { id: '2130000000000000212', el: 'b-t2', user: 'bare_threader', name: '写串的', text: '第二条：论证。', above: true, below: true },
+  t3: { id: '2130000000000000213', el: 'b-t3', user: 'bare_threader', name: '写串的', text: '第三条：例子。', above: true },
+  emojiName: { id: '2130000000000000215', el: 'b-emoji-name', user: 'emoji_name', name: '🔥', text: '名字全是表情的人发的帖子。', emojiName: true },
+  stray: { id: '2130000000000000221', el: 'b-stray', user: 'pinned_one', name: '顶上有一行字', text: '这张卡片的作者栏上面有一行认不出的提示。', stray: true },
+  promoted: { id: '', el: 'b-promoted', user: 'bare_ad', name: '广告主', text: '广告的正文。' },
+};
+
+const PIXEL = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
+const ICON = '<svg role="img" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18"></svg>';
+
+/** @param {BareCard} c */
+function bareCard(c) {
+  const ctx = c.reposter ? `<div class="b-ctx"><a href="/xpage/${c.reposter.user}"><span dir="ltr"><span>${esc(c.reposter.name)}</span> 已转帖</span></a></div>` : c.stray ? `<div class="b-ctx"><span dir="auto">已置顶</span></div>` : '';
+  const head =
+    `<div class="b-headrow"><div class="b-head"><div><div><a tabindex="-1" href="/xpage/${c.user}"><div><img src="${PIXEL}" width="20" height="20"></div></a></div>` +
+    `<div><span><a href="/xpage/${c.user}"><div dir="ltr">${c.emojiName ? `<img alt="${esc(c.name)}" src="${PIXEL}" width="16" height="16">` : esc(c.name)}</div></a><div><span aria-label="认证账号" role="button" tabindex="0"><svg role="img" aria-hidden="true" aria-label="认证账号" viewBox="0 0 22 22" width="16" height="16"></svg></span></div></span>` +
+    `<span><a tabindex="-1" href="/xpage/${c.user}"><span dir="ltr">@${c.user}</span></a></span></div></div>` +
+    (c.id ? `<span><a href="/xpage/${c.user}/status/${c.id}">55分钟</a></span>` : '<span>推广</span>') +
+    `</div><div><button tabindex="0" aria-label="更多" type="button"><span>${ICON}</span></button></div></div>`;
+  const replyRow = c.replyTo ? `<div class="b-replyrow">回复 ${c.replyTo.map((u) => `<a href="/xpage/${u}"><span dir="ltr">@${u}</span></a>`).join(' ')}</div>` : '';
+  const text = c.text ? `<div dir="auto" lang="zh"><span><span>${esc(c.text)}</span></span><img alt="🙂" src="${PIXEL}" width="14" height="14"> <a href="/xpage/mentioned_user">@mentioned_user</a></div>` : '';
+  const photo = c.photo && c.id ? `<div><div><div><div><a aria-label="图像" href="/xpage/${c.user}/status/${c.id}/photo/1"><img src="${PIXEL}" width="200" height="120"></a><div></div></div></div></div></div>` : '';
+  let quote = '';
+  if (c.quote) {
+    const q = c.quote;
+    const when = q.as === 'timeLink' ? `<a href="/xpage/${q.user}/status/${q.id}">1小时</a>` : '<span>1小时</span>';
+    const inner = `<div><img src="${PIXEL}" width="20" height="20"><div dir="ltr">${esc(q.name)}</div><span dir="ltr">@${q.user}</span><span>·</span>${when}</div><div dir="auto" lang="zh"><span>${esc(q.text)}</span></div>`;
+    quote = q.as === 'anchor' ? `<div><a class="b-quote" href="/xpage/${q.user}/status/${q.id}">${inner}</a></div>` : `<div><div class="b-quote"${q.as === 'role' ? ' role="link" tabindex="0"' : ''}>${inner}</div></div>`;
+  }
+  const btn = (/** @type {string} */ label, /** @type {string} */ n) => `<div><button aria-label="${label}" type="button"><span>${ICON}${n ? `<span><span><span dir="ltr">${n}</span></span></span>` : ''}</span></button></div>`;
+  const actions =
+    `<div><div aria-label="1 回复、5 次转帖、81 喜欢" role="group" class="b-actions">${btn('1 回复', '1')}${btn('5 次转帖', '5')}${btn('81 喜欢', '81')}` +
+    `<div><button aria-label="Grok" type="button"><span>${ICON}</span></button><div><span><button aria-label="添加书签" type="button"><span>${ICON}</span></button></span></div><button type="button" tabindex="0" aria-label="分享"><span>${ICON}</span></button></div></div></div>`;
+  const line = (/** @type {boolean | undefined} */ on, /** @type {string} */ size) => (on ? `<div style="${LINE}; ${size}"></div>` : '');
+  return (
+    `<div><article role="none" id="${c.el}">${c.ctxOnTop ? ctx : ''}<div class="b-row">` +
+    `<div class="b-left">${line(c.above, 'height: 8px')}<div><div class="b-pic"></div></div>${line(c.below, 'flex-grow: 1')}</div>` +
+    `<div class="b-right"><div>${c.ctxOnTop ? '' : ctx}${head}${replyRow}${text}</div>${photo}${quote}${actions}</div>` +
+    `</div></article></div>`
+  );
+}
+
 /** "显示更多回复"：占时间线的一格，没有 article（它前后的两张卡片不算紧挨着） */
 const GAP = `<div data-testid="cellInnerDiv"><div><a href="/xpage/asker/status/2130000000000000021" role="link" id="show-more-replies">显示更多回复</a></div></div>`;
 
@@ -141,6 +214,16 @@ article { display: block; padding: 0 16px; border-bottom: 1px solid rgb(239, 243
 .quote { border: 1px solid rgb(207, 217, 222); border-radius: 16px; padding: 12px; margin-top: 12px; }
 .actions { display: flex; justify-content: space-between; margin-top: 12px; }
 .cluster { display: flex; gap: 24px; }
+.b-row { display: flex; padding-top: 12px; }
+.b-left { width: 40px; margin-right: 8px; display: flex; flex-direction: column; align-items: center; flex: none; }
+.b-pic { width: 40px; height: 40px; border-radius: 50%; background-image: linear-gradient(#ccd, #ccd); }
+.b-right { flex: 1; min-width: 0; padding-bottom: 12px; }
+.b-headrow { display: flex; justify-content: space-between; }
+.b-head, .b-head > div, .b-head > div > div { display: flex; align-items: center; gap: 4px; }
+.b-quote { display: block; border: 1px solid rgb(207, 217, 222); border-radius: 16px; padding: 12px; margin-top: 12px; color: inherit; text-decoration: none; }
+.b-quote > div:first-child { display: flex; align-items: center; gap: 4px; }
+.b-actions { display: flex; justify-content: space-between; margin-top: 12px; }
+.b-actions > div:last-child { display: flex; gap: 8px; }
 `;
 
 const SCRIPT = `
@@ -155,17 +238,19 @@ for (const k of ['log', 'info', 'warn', 'error', 'debug']) { const orig = consol
 window.__shortcuts = 0; document.addEventListener('keydown', () => window.__shortcuts++);
 window.__appendCard = () => document.getElementById('timeline').insertAdjacentHTML('beforeend', ${JSON.stringify(card(X_TL_APPENDED))});
 // 时间线是虚拟滚动的：滚出去的卡片从 DOM 里拿掉，滚回来时是重新建的元素
-window.__recycle = (id) => { const cell = document.getElementById(id).closest('[data-testid="cellInnerDiv"]'); const next = cell.nextSibling; const html = cell.outerHTML; cell.remove();
+window.__recycle = (id) => { const cell = document.getElementById(id).closest('#timeline > div'); const next = cell.nextSibling; const html = cell.outerHTML; cell.remove();
   const box = document.createElement('div'); box.innerHTML = html; const fresh = box.firstElementChild; fresh.querySelectorAll('[data-tubemuse]').forEach((x) => x.remove()); document.getElementById('timeline').insertBefore(fresh, next); };
 `;
 
-/** @param {string} [variant] 'alt' = X 改了标记之后的时间线 */
+/** @param {string} [variant] 'alt' = X 改了标记之后的时间线；'bare' = 真实页面的那种结构（没有任何标记） */
 export function xTimelinePage(variant) {
   const t = X_TL;
   const cells =
-    variant === 'alt'
-      ? Object.values(X_TL_ALT).map(card).join('')
-      : [t.standalone, t.quote, t.reply, t.repost, t.t1, t.t2, t.t3, t.convRoot, t.convReply].map(card).join('') + GAP + [t.gapReply, t.media, t.bad, t.ad, t.noAvatar, t.broken].map(card).join('');
+    variant === 'bare'
+      ? Object.values(X_TL_BARE).map(bareCard).join('')
+      : variant === 'alt'
+        ? Object.values(X_TL_ALT).map(card).join('')
+        : [t.standalone, t.quote, t.reply, t.repost, t.t1, t.t2, t.t3, t.convRoot, t.convReply].map(card).join('') + GAP + [t.gapReply, t.media, t.bad, t.ad, t.noAvatar, t.broken].map(card).join('');
   return (
     `<!doctype html><html><head><meta charset="utf-8"><title>主页 / X</title><style>${STYLE}</style></head>` +
     `<body><div id="app"><div aria-label="时间线：你的主页时间线"><div id="timeline" style="position: relative">${cells}</div></div></div><script>${SCRIPT}</script></body></html>`

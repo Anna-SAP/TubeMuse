@@ -26,6 +26,7 @@ import {
   xInterpretable,
   xLinkKind,
   xStatusHandleFromHref,
+  xStatusIdFromAnyHref,
   xStatusIdFromHref,
   type XCardSignals,
   type XDiagReport,
@@ -39,7 +40,7 @@ import { interpretXPost } from '../../src/services/x-context-service';
 import { fakeSecret } from './fake-secrets';
 import { NOW } from './helpers';
 
-const NONE: XCardSignals = { repostContext: false, replyRow: false, quoteCard: false, connectorAbove: false, connectorBelow: false, permalink: true };
+const NONE: XCardSignals = { repostContext: false, replyRow: false, quoteCard: false, connectorAbove: false, connectorBelow: false, permalink: true, strayContext: false };
 const sig = (over: Partial<XCardSignals>): XCardSignals => ({ ...NONE, ...over });
 const X = ['https://x.com/'];
 
@@ -81,8 +82,17 @@ describe('类型徽章：只凭 DOM 结构信号判定', () => {
     expect(classifyXCard(sig({ permalink: false, repostContext: true })).kind).toBe('repost');
   });
 
+  it('作者栏上方有一行认不出的提示（可能是没认出来的转发提示）：不敢说是独立帖，标未知；有别的信号时照常判定', () => {
+    const stray = classifyXCard(sig({ strayContext: true }));
+    expect(stray.kind).toBe('unknown');
+    expect(stray.basis).toEqual(['作者栏上方有一行认不出的提示（可能是转发提示）']);
+    expect(classifyXCard(sig({ strayContext: true, quoteCard: true })).kind).toBe('quote');
+    expect(classifyXCard(sig({ strayContext: true, replyRow: true })).kind).toBe('reply');
+    expect(classifyXCard(sig({ strayContext: true, connectorAbove: true, connectorBelow: true })).kind).toBe('thread-middle');
+  });
+
   it('信号里没有任何来自正文的东西；每种类型都有标签，悬停提示写明"只看页面结构"', () => {
-    expect(Object.keys(NONE).sort()).toEqual(['connectorAbove', 'connectorBelow', 'permalink', 'quoteCard', 'replyRow', 'repostContext']);
+    expect(Object.keys(NONE).sort()).toEqual(['connectorAbove', 'connectorBelow', 'permalink', 'quoteCard', 'replyRow', 'repostContext', 'strayContext']);
     expect(X_KIND_LABEL).toEqual({ standalone: '独立帖', reply: '回复', quote: '引用', repost: '转发', 'thread-middle': '串帖中段', unknown: '未知' });
     expect(X_THREAD_MIDDLE_HINT).toBe('这是串帖中间一条');
     expect(xBadgeTitle(classifyXCard(sig({ quoteCard: true })))).toBe('TubeMuse：引用。只看页面结构，不看正文——有内嵌的引用卡片');
@@ -127,6 +137,13 @@ describe('网址', () => {
     expect(xStatusIdFromHref('https://x.com/jxnlco/status/2130000000000000001?s=20', X)).toBe('2130000000000000001');
     for (const u of ['https://x.com/jxnlco/status/2130000000000000001/analytics', 'https://x.com/jxnlco/status/2130000000000000001/photo/1', 'https://x.com/jxnlco', 'https://evil.example/a/status/2130000000000000001'])
       expect(xStatusIdFromHref(u, X), u).toBeUndefined();
+  });
+  it('帖子的子页（图片页、数据页）也认得出是哪一条：用来看卡片里的链接是不是指向另一条帖子', () => {
+    expect(xStatusIdFromAnyHref('https://x.com/jxnlco/status/2130000000000000001', X)).toBe('2130000000000000001');
+    expect(xStatusIdFromAnyHref('https://x.com/jxnlco/status/2130000000000000001/photo/1', X)).toBe('2130000000000000001');
+    expect(xStatusIdFromAnyHref('https://x.com/jxnlco/status/2130000000000000001/analytics?x=1', X)).toBe('2130000000000000001');
+    for (const u of ['https://x.com/jxnlco', 'https://x.com/jxnlco/status/21300000000000000019999999999', 'https://x.com/jxnlco/status/2130000000000000001x', 'https://evil.example/a/status/2130000000000000001/photo/1', 'not a url'])
+      expect(xStatusIdFromAnyHref(u, X), u).toBeUndefined();
   });
 });
 
@@ -470,9 +487,11 @@ describe('X 上下文解读：检查 X 页面', () => {
     anchor: { group: 8, buttons: 0, column: 0 },
     kinds: { standalone: 4, reply: 1, quote: 1, repost: 1, 'thread-middle': 1, unknown: 0 },
     noAvatar: 0,
+    noText: 0,
+    signals: { repost: 1, reply: 1, quote: 1, above: 2, below: 2, stray: 0 },
     placeErrors: 0,
     lastError: '',
-    sample: '<article data-testid="tweet">\n «12字»\n',
+    sample: '── 第 1 张：读出来了\n<article role="none">\n «12字»\n',
     ...over,
   });
 
@@ -512,6 +531,8 @@ describe('X 上下文解读：检查 X 页面', () => {
       anchor: { group: 3, buttons: 1, column: Number.NaN },
       kinds: { standalone: 2, bogus: 9 },
       noAvatar: 1,
+      noText: 2.9,
+      signals: { repost: 3, quote: '2', stray: -1 },
       placeErrors: 3,
       lastError: `NotFoundError:\n  ${'x'.repeat(400)}`,
       sample: 'a'.repeat(X_CONTEXT.diagSampleChars + 500),
@@ -529,11 +550,14 @@ describe('X 上下文解读：检查 X 页面', () => {
       anchor: { group: 3, buttons: 1, column: 0 },
       kinds: { standalone: 2, reply: 0, quote: 0, repost: 0, 'thread-middle': 0, unknown: 0 },
       noAvatar: 1,
+      noText: 2,
+      signals: { repost: 3, reply: 0, quote: 0, above: 0, below: 0, stray: 0 },
       placeErrors: 3,
       lastError: `NotFoundError: ${'x'.repeat(200 - 'NotFoundError: '.length)}`,
       sample: 'a'.repeat(X_CONTEXT.diagSampleChars),
     });
     expect(sanitizeXDiagReport({ enabled: false, timeline: false })?.sample).toBe('');
+    expect(sanitizeXDiagReport({ enabled: false, timeline: false })?.signals).toEqual({ repost: 0, reply: 0, quote: 0, above: 0, below: 0, stray: 0 });
   });
 
   it('一句结论说清卡在哪一步', () => {
@@ -561,12 +585,19 @@ describe('X 上下文解读：检查 X 页面', () => {
     expect(threw.verdict).toContain('往页面上放的时候出错了');
     expect(threw.lines).toContain('页面上现有的徽章：0 个；放徽章时出错 5 次（最近一次：HierarchyRequestError: x）');
     // 正常
-    expect(xDiagSummary(report())).toMatchObject({ ok: true, verdict: '正常：这一页有 8 个徽章。' });
-    expect(xDiagSummary(report({ read: 7, badges: 7, missing: { author: 1, anchor: 0, error: 0 } })).verdict).toBe('正常：这一页有 7 个徽章；另有 1 张读不出骨架（广告之外还有的话，把下面这份结果发给开发者）。');
-    // 靠备用办法认出来的：能用，但提醒一声
+    const TAIL = '徽章的类型和你看到的对不上时（比如转发的标成了独立帖），把下面这份结果发给开发者。';
+    expect(xDiagSummary(report())).toMatchObject({ ok: true, verdict: `正常：这一页有 8 个徽章。${TAIL}` });
+    expect(xDiagSummary(report({ read: 7, badges: 7, missing: { author: 1, anchor: 0, error: 0 } })).verdict).toBe(`正常：这一页有 7 个徽章；另有 1 张读不出骨架（广告之外还有的话，把下面这份结果发给开发者）。${TAIL}`);
+    // 真实页面（2026-12-22）：卡片不带 X 的标记，作者全靠帖子链接认——这是正常情况，不再当成"备用办法"提醒
+    expect(xDiagSummary(report({ marked: 0, author: { mark: 0, link: 8 } })).verdict).toBe(`正常：这一页有 8 个徽章。${TAIL}`);
+    // 操作栏靠备用办法认出来的：能用，但提醒一声
     const fallback = xDiagSummary(report({ author: { mark: 6, link: 2 }, anchor: { group: 5, buttons: 2, column: 1 } }));
     expect(fallback.ok).toBe(true);
-    expect(fallback.verdict).toContain('备用办法');
+    expect(fallback.verdict).toContain('其中 3 张的操作栏是靠备用办法认出来的');
+    // 徽章有了，但多数判定不了：结构信号认不全
+    const blind = xDiagSummary(report({ kinds: { standalone: 2, reply: 0, quote: 0, repost: 0, 'thread-middle': 0, unknown: 6 } }));
+    expect(blind.ok).toBe(false);
+    expect(blind.verdict).toContain('8 张里有 6 张判定不了（未知）');
   });
 
   it('明细和整份文字：每一步各几张，带版本号', () => {
@@ -574,13 +605,14 @@ describe('X 上下文解读：检查 X 页面', () => {
     const lines = xDiagSummary(d).lines;
     expect(lines).toContain('页面上的帖子卡片（<article>）：9 张，其中带 X 的卡片标记的 8 张');
     expect(lines).toContain('读出骨架的：8 张；读不出的：1 张（认不出作者 0、找不到放徽章的位置 1、读的时候出错 0）');
-    expect(lines).toContain('作者怎么认的：X 的作者栏标记 7 张，退到帖子链接 1 张');
+    expect(lines).toContain('作者怎么认的：X 的作者栏标记 7 张，帖子链接 1 张');
     expect(lines).toContain('徽章放在哪儿：操作栏上方 6 张，靠按钮认出的操作栏上方 1 张，卡片内容末尾 1 张');
-    expect(lines).toContain('类型：独立帖 4、回复 1、引用 1、转发 1、串帖中段 1、未知 0；没找到头像的 2 张');
+    expect(lines).toContain('类型：独立帖 4、回复 1、引用 1、转发 1、串帖中段 1、未知 0；没找到头像的 2 张，没找到正文的 0 张');
+    expect(lines).toContain('结构信号：转发提示行 1 张、回复对象行 1 张、引用卡片 1 张、头像上方连接线 2 张、下方连接线 2 张、认不出的提示行 0 张');
     expect(lines).toContain('页面上现有的徽章：8 个；放徽章时出错 0 次');
     const text = xDiagText(d, '0.1.0.104');
     expect(text.split('\n')[0]).toBe('TubeMuse 0.1.0.104「X 上下文解读」检查结果（不含帖子的文字、用户名和链接）');
-    expect(text).toContain('一张卡片的结构摘要：\n<article data-testid="tweet">');
+    expect(text).toContain('卡片的结构摘要：\n── 第 1 张：读出来了\n<article role="none">');
     expect(xDiagText(report({ sample: '' }), '1')).not.toContain('结构摘要');
   });
 });
