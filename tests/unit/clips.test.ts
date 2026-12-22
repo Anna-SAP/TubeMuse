@@ -2027,7 +2027,7 @@ describe('YouTube Shorts', () => {
 
 describe('设置', () => {
   it('默认：启用、不烧录字幕、停止后直接保存、单段 10 分钟、快进 / 后退 1 分钟；旧数据没有这一节也能读', () => {
-    expect(DEFAULT_SETTINGS.clips).toEqual({ enabled: true, burnSubtitles: false, autoSave: true, maxMinutes: 10, jumpSec: 60 });
+    expect(DEFAULT_SETTINGS.clips).toEqual({ enabled: true, burnSubtitles: false, autoSave: true, maxMinutes: 10, jumpSec: 60, jumpUnit: 'min' });
     expect(mergeSettings({ subtitles: { enabled: false } }).clips).toEqual(DEFAULT_SETTINGS.clips);
     expect(mergeSettings({ clips: { burnSubtitles: true } }).clips).toEqual({ ...DEFAULT_SETTINGS.clips, burnSubtitles: true });
   });
