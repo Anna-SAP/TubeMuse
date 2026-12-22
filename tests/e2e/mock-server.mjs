@@ -753,9 +753,10 @@ export function startMockServer() {
       }
       // 仿 X 网页版（/x/ 是 X 官方 API 的 mock）
       if (p.startsWith('/xpage/')) {
-        // ?tl=ctx / ?tl=alt / ?tl=bare：「X 上下文解读」用的时间线（x-timeline-pages.mjs；alt 是 X 改了标记之后的，bare 是真实页面那种不带任何标记的）；不带的是片段录制用的那一页
+        // ?tl=ctx / ?tl=alt / ?tl=bare / ?tl=conv：「X 上下文解读」用的时间线（x-timeline-pages.mjs；alt 是 X 改了标记之后的，bare 是真实页面那种不带任何标记的，
+        // conv 是分组对话——父帖在上、回复紧挨在下）；不带的是片段录制用的那一页
         const tl = p === '/xpage/home' ? url.searchParams.get('tl') : null;
-        const html = tl === 'ctx' || tl === 'alt' || tl === 'bare' ? xTimelinePage(tl) : xPage(p);
+        const html = tl === 'ctx' || tl === 'alt' || tl === 'bare' || tl === 'conv' ? xTimelinePage(tl) : xPage(p);
         if (!html) return send(404, {});
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         return res.end(html);

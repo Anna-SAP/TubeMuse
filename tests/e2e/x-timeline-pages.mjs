@@ -58,6 +58,9 @@ export const X_TL_ALT = {
   altUserName: { id: '2130000000000000102', el: 'a-username', user: 'renamed_bar', name: '作者栏改了', text: '作者栏换了标记，作者靠帖子链接认。', altUserName: true, replyTo: ['reply_target'] },
   noGroup: { id: '2130000000000000103', el: 'a-nogroup', user: 'no_group', name: '操作栏改了', text: '操作栏不再是 role=group。', noGroup: true },
   plainBar: { id: '2130000000000000104', el: 'a-plainbar', user: 'plain_bar', name: '按钮也改了', text: '操作栏和按钮的标记都换了。', plainBar: true, above: true, below: true },
+  // 认不出作者：作者栏换了标记，又没有帖子链接
+  ghost: { id: '2130000000000000106', el: 'a-ghost', user: 'no_author', name: '认不出作者', text: '没有作者栏标记，也没有帖子链接。', broken: true },
+  // （排在这儿：plainBar 的头像下方有连接线，紧挨着它的下一张会被当成接在它下面的回复——中间隔一张读不出来的，后面那张就不借这条线）
   everything: {
     id: '2130000000000000105',
     el: 'a-everything',
@@ -71,8 +74,6 @@ export const X_TL_ALT = {
     quote: { user: 'quoted_alt', name: '被引用的', text: '被引用的原帖正文。' },
   },
   splitBar: { id: '2130000000000000108', el: 'a-splitbar', user: 'split_bar', name: '操作栏分两簇', text: '操作栏里分成左右两簇。', noGroup: true, splitBar: true },
-  // 认不出作者：作者栏换了标记，又没有帖子链接
-  ghost: { id: '2130000000000000106', el: 'a-ghost', user: 'no_author', name: '认不出作者', text: '没有作者栏标记，也没有帖子链接。', broken: true },
   // 找不到放徽章的位置：操作栏认不出，头像也没有
   lost: { id: '2130000000000000107', el: 'a-lost', user: 'no_anchor', name: '没地方放', text: '操作栏认不出，头像也没有。', plainBar: true, noAvatar: true },
 };
@@ -141,7 +142,7 @@ function card(c) {
  * - stray：作者栏上面有一行文字，但不带主页链接（认不出是什么提示）→ 未知；
  * - promoted：没有帖子链接（广告）→ 认不出作者，没有徽章。
  */
-/** @typedef {{ id: string; el: string; user: string; name: string; text?: string; photo?: boolean; emojiName?: boolean; reposter?: { user: string; name: string }; ctxOnTop?: boolean; stray?: boolean; replyTo?: string[]; quote?: { id: string; user: string; name: string; text: string; as: string }; above?: boolean; below?: boolean }} BareCard */
+/** @typedef {{ id: string; el: string; user: string; name: string; text?: string; photo?: boolean; emojiName?: boolean; reposter?: { user: string; name: string }; ctxOnTop?: boolean; stray?: boolean; replyTo?: string[]; quote?: { id: string; user: string; name: string; text: string; as: string }; above?: boolean; below?: boolean; draw?: string; noAvatar?: boolean; late?: boolean }} BareCard */
 export const X_TL_BARE = {
   plain: { id: '2130000000000000201', el: 'b-plain', user: 'deredleritt3r', name: 'prinz', text: 'Opus 5.6 is a later version of "Model 6", as described in recent disclosures.' },
   photo: { id: '2130000000000000202', el: 'b-photo', user: 'photo_only', name: '只发图的', photo: true },
@@ -160,8 +161,82 @@ export const X_TL_BARE = {
   promoted: { id: '', el: 'b-promoted', user: 'bare_ad', name: '广告主', text: '广告的正文。' },
 };
 
+/**
+ * 分组对话（2026-12-22 用户在真实页面上看到的误判，DECISIONS §122）：父帖在上、回复紧挨在下，两张的头像之间有一条竖连接线，
+ * 回复那张没有"回复 @某某"那一行，它自己的 <article> 里也没有线。结构同 X_TL_BARE（不带任何标记）。每一对的上面那张是父帖，
+ * draw = 父帖头像下方那条线是怎么画的（都只画在父帖这一边；回复那张一律什么都不画，靠相邻的父帖对出来）：
+ * - 不写：父帖 <article> 里一个有底色的空细块（原来就认得的那种）；
+ * - pseudo：头像栏的 ::after（绝对定位）；pseudoFlow：头像下方一个窄块的 ::after（跟着排版）；
+ * - border：头像下方一个块的左边线；gradient：头像栏那么宽的块上的渐变背景；filled：细块里面还有东西（不是空的）；
+ * - span：一条从头像后面穿过去的整线（头像栏的 ::before，上下都露出来）——中间那张；
+ * - wrapper：画在 <article> 外面、这一格的包装层上（绝对定位的块）；gap：画在两张卡片之间一个单独的空块里；
+ * - late：一开始没有线，window.__drawLate() 之后才画出来（画在 <article> 外面，不动 <article> 里的 DOM）；
+ * - svg：一条用 <svg> 画的线（认不出是不是连接线）→ 父帖下方看不出来 → 紧挨着的下一张标「未知」，不标「独立帖」；
+ * - svgAbove：头像上方有一条用 <svg> 画的线 → 这一张自己标「未知」；
+ * - up 那一对：线只画在回复的头像上方（above），父帖这边什么都没画 → 父帖的下方靠回复对出来。
+ * 另外：
+ * - soloA / soloB：两张紧挨着的普通独立帖（没有线）→ 都还是「独立帖」，不因为挨着就变成别的；
+ * - thr1 / thr2 / thr3：同一作者的串帖，线只画在每张的头像下方（上方都没画）→ 独立帖 / 串帖中段 / 回复；
+ * - far：父帖有线，但下一张隔着"显示更多回复"→ 不算紧挨着，下一张不借这条线；
+ * - noFace：父帖没有头像（看不出有没有往下连的线）→ 紧挨着的下一张标「未知」；
+ * - ring：头像外面套着一圈渐变色的边（比头像上下各大出 3 像素）、头像角上有个小圆点 → 都不是连接线，仍是「独立帖」。
+ */
+export const X_TL_CONV_PATH = '/xpage/home?tl=conv';
+const conv = (/** @type {number} */ n, /** @type {string} */ key, /** @type {string} */ role, /** @type {Partial<BareCard>} */ more = {}) => ({
+  id: `21300000000000004${String(n).padStart(2, '0')}`,
+  el: `v-${key}`,
+  user: `conv_u${n}`,
+  name: `${role}${n}`,
+  text: `${role}的正文 ${n}。`,
+  ...more,
+});
+export const X_TL_CONV = {
+  // 截图里的那一对：Jaysen 的帖子，下面紧挨着 Tibo 的回复
+  parent: conv(1, 'parent', '父帖', { below: true }),
+  reply: conv(2, 'reply', '回复'),
+  soloA: conv(3, 'solo-a', '独立'),
+  soloB: conv(4, 'solo-b', '独立'),
+  pseudoParent: conv(5, 'pseudo-parent', '父帖', { draw: 'pseudo' }),
+  pseudoReply: conv(6, 'pseudo-reply', '回复'),
+  flowParent: conv(7, 'flow-parent', '父帖', { draw: 'pseudoFlow' }),
+  flowReply: conv(8, 'flow-reply', '回复'),
+  borderParent: conv(9, 'border-parent', '父帖', { draw: 'border' }),
+  borderReply: conv(10, 'border-reply', '回复'),
+  gradientParent: conv(11, 'gradient-parent', '父帖', { draw: 'gradient' }),
+  gradientReply: conv(12, 'gradient-reply', '回复'),
+  filledParent: conv(13, 'filled-parent', '父帖', { draw: 'filled' }),
+  filledReply: conv(14, 'filled-reply', '回复'),
+  spanTop: conv(15, 'span-top', '父帖', { below: true }),
+  spanMiddle: conv(16, 'span-middle', '中间', { draw: 'span' }),
+  spanBottom: conv(17, 'span-bottom', '回复'),
+  wrapperParent: conv(18, 'wrapper-parent', '父帖', { draw: 'wrapper' }),
+  wrapperReply: conv(19, 'wrapper-reply', '回复'),
+  gapParent: conv(20, 'gap-parent', '父帖', { draw: 'gap' }),
+  gapReply: conv(21, 'gap-reply', '回复'),
+  lateParent: conv(22, 'late-parent', '父帖', { draw: 'late' }),
+  lateReply: conv(23, 'late-reply', '回复'),
+  svgParent: conv(24, 'svg-parent', '父帖', { draw: 'svg' }),
+  svgReply: conv(25, 'svg-reply', '回复'),
+  svgAbove: conv(34, 'svg-above', '独立', { draw: 'svgAbove' }),
+  upParent: conv(35, 'up-parent', '父帖'),
+  upReply: conv(36, 'up-reply', '回复', { above: true }),
+  thr1: { ...conv(26, 'thr1', '串帖', { below: true }), user: 'conv_threader' },
+  thr2: { ...conv(27, 'thr2', '串帖', { below: true }), user: 'conv_threader' },
+  thr3: { ...conv(28, 'thr3', '串帖'), user: 'conv_threader' },
+  farParent: conv(29, 'far-parent', '父帖', { below: true }),
+  farReply: conv(30, 'far-reply', '回复'),
+  noFaceParent: conv(31, 'noface-parent', '父帖', { noAvatar: true }),
+  noFaceReply: conv(32, 'noface-reply', '回复'),
+  tail: conv(33, 'tail', '独立'),
+  ring: conv(37, 'ring', '独立', { draw: 'ring' }),
+};
+/** X 复用元素换帖子时换上去的那一条（window.__reuse） */
+export const X_TL_CONV_REUSED = conv(40, 'reused', '换上来的');
+
 const PIXEL = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
 const ICON = '<svg role="img" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18"></svg>';
+
+const SVG_LINE = '<svg class="v-svg" viewBox="0 0 2 40" width="2" preserveAspectRatio="none"><path d="M1 0V40" stroke="rgb(207, 217, 222)"></path></svg>';
 
 /** @param {BareCard} c */
 function bareCard(c) {
@@ -187,11 +262,27 @@ function bareCard(c) {
     `<div><div aria-label="1 回复、5 次转帖、81 喜欢" role="group" class="b-actions">${btn('1 回复', '1')}${btn('5 次转帖', '5')}${btn('81 喜欢', '81')}` +
     `<div><button aria-label="Grok" type="button"><span>${ICON}</span></button><div><span><button aria-label="添加书签" type="button"><span>${ICON}</span></button></span></div><button type="button" tabindex="0" aria-label="分享"><span>${ICON}</span></button></div></div></div>`;
   const line = (/** @type {boolean | undefined} */ on, /** @type {string} */ size) => (on ? `<div style="${LINE}; ${size}"></div>` : '');
+  // 头像下方那条线的另外几种画法（见 X_TL_CONV）
+  const drawn =
+    c.draw === 'pseudoFlow'
+      ? '<div class="v-flow"></div>'
+      : c.draw === 'border'
+        ? '<div class="v-border"></div>'
+        : c.draw === 'gradient'
+          ? '<div class="v-gradient"><span></span></div>'
+          : c.draw === 'filled'
+            ? `<div style="${LINE}; flex-grow: 1"><span></span></div>`
+            : c.draw === 'svg'
+              ? SVG_LINE
+              : '';
+  const leftClass = c.draw === 'pseudo' ? ' v-pseudo' : c.draw === 'span' ? ' v-span' : '';
+  const outside = c.draw === 'wrapper' ? '<div class="v-outline"></div>' : c.draw === 'late' ? '<div class="v-late"></div>' : '';
   return (
-    `<div><article role="none" id="${c.el}">${c.ctxOnTop ? ctx : ''}<div class="b-row">` +
-    `<div class="b-left">${line(c.above, 'height: 8px')}<div><div class="b-pic"></div></div>${line(c.below, 'flex-grow: 1')}</div>` +
+    `<div${outside ? ' class="v-cell"' : ''}><article role="none" id="${c.el}">${c.ctxOnTop ? ctx : ''}<div class="b-row">` +
+    `<div class="b-left${leftClass}">${line(c.above, 'height: 8px')}${c.draw === 'svgAbove' ? SVG_LINE.replace('class="v-svg"', 'height="10"') : ''}${c.noAvatar ? '' : c.draw === 'ring' ? '<div class="v-ring"><div class="b-pic"></div><span class="v-dot"></span></div>' : '<div><div class="b-pic"></div></div>'}${line(c.below, 'flex-grow: 1')}${drawn}</div>` +
     `<div class="b-right"><div>${c.ctxOnTop ? '' : ctx}${head}${replyRow}${text}</div>${photo}${quote}${actions}</div>` +
-    `</div></article></div>`
+    `</div></article>${outside}</div>` +
+    (c.draw === 'gap' ? '<div class="v-gap"><div></div></div>' : '')
   );
 }
 
@@ -224,6 +315,23 @@ article { display: block; padding: 0 16px; border-bottom: 1px solid rgb(239, 243
 .b-quote > div:first-child { display: flex; align-items: center; gap: 4px; }
 .b-actions { display: flex; justify-content: space-between; margin-top: 12px; }
 .b-actions > div:last-child { display: flex; gap: 8px; }
+.conv article { border-bottom: 0; }
+.conv .b-row { padding-top: 0; }
+.conv .b-left { padding-top: 12px; }
+.v-pseudo, .v-span { position: relative; }
+.v-pseudo::after { content: ""; position: absolute; left: 19px; top: 56px; bottom: 0; width: 2px; background-color: rgb(207, 217, 222); }
+.v-span::before { content: ""; position: absolute; left: 19px; top: 0; bottom: 0; width: 2px; background-color: rgb(207, 217, 222); }
+.v-flow { width: 8px; flex-grow: 1; display: flex; flex-direction: column; align-items: center; }
+.v-flow::after { content: ""; display: block; width: 2px; flex-grow: 1; background-color: rgb(207, 217, 222); }
+.v-border { width: 20px; flex-grow: 1; margin-left: 19px; border-left: 2px solid rgb(207, 217, 222); }
+.v-gradient { width: 40px; flex-grow: 1; background-image: linear-gradient(to right, transparent 19px, rgb(207, 217, 222) 19px, rgb(207, 217, 222) 21px, transparent 21px); }
+.v-svg { flex-grow: 1; min-height: 20px; }
+.v-cell { position: relative; }
+.v-outline, .v-cell.drawn .v-late { position: absolute; left: 35px; top: 56px; bottom: 0; width: 2px; background-color: rgb(207, 217, 222); }
+.v-ring { position: relative; background-image: linear-gradient(rgb(120, 86, 255), rgb(249, 24, 128)); padding: 3px; border-radius: 50%; margin: -3px; }
+.v-dot { position: absolute; right: 0; bottom: -3px; width: 10px; height: 10px; border-radius: 50%; background-color: rgb(0, 186, 124); }
+.v-gap { height: 10px; }
+.v-gap > div { margin-left: 35px; width: 2px; height: 10px; background-color: rgb(207, 217, 222); }
 `;
 
 const SCRIPT = `
@@ -238,22 +346,35 @@ for (const k of ['log', 'info', 'warn', 'error', 'debug']) { const orig = consol
 window.__shortcuts = 0; document.addEventListener('keydown', () => window.__shortcuts++);
 window.__appendCard = () => document.getElementById('timeline').insertAdjacentHTML('beforeend', ${JSON.stringify(card(X_TL_APPENDED))});
 // 时间线是虚拟滚动的：滚出去的卡片从 DOM 里拿掉，滚回来时是重新建的元素
+// 连接线后到：只给这一格的包装层换一个 class（线画在 <article> 外面，<article> 里的 DOM 一点没动）
+window.__drawLate = () => document.querySelector('.v-late').parentElement.classList.add('drawn');
+// X 复用元素：同一个 <article> 换成另一条帖子（只改帖子链接和文字，不增删元素）
+window.__reuse = (id, user, status, text) => { const a = document.getElementById(id);
+  for (const l of a.querySelectorAll('a[href]')) { const h = l.getAttribute('href'); if (/\\/status\\/\\d+$/.test(h)) l.setAttribute('href', '/xpage/' + user + '/status/' + status); else if (!/\\/status\\//.test(h) && !l.closest('[lang]')) l.setAttribute('href', '/xpage/' + user); }
+  a.querySelector('[lang] span span').firstChild.nodeValue = text; };
+// 拿掉一条连接线（只改它的样式：不增删元素、不换 class）
+window.__eraseLine = (id) => { const l = [...document.getElementById(id).querySelectorAll('.b-left > div:empty')].find((d) => d.style.width === '2px'); l.style.background = 'none'; };
 window.__recycle = (id) => { const cell = document.getElementById(id).closest('#timeline > div'); const next = cell.nextSibling; const html = cell.outerHTML; cell.remove();
   const box = document.createElement('div'); box.innerHTML = html; const fresh = box.firstElementChild; fresh.querySelectorAll('[data-tubemuse]').forEach((x) => x.remove()); document.getElementById('timeline').insertBefore(fresh, next); };
 `;
 
-/** @param {string} [variant] 'alt' = X 改了标记之后的时间线；'bare' = 真实页面的那种结构（没有任何标记） */
+/** @param {string} [variant] 'alt' = X 改了标记之后的时间线；'bare' = 真实页面的那种结构（没有任何标记）；'conv' = 分组对话（父帖在上、回复紧挨在下） */
 export function xTimelinePage(variant) {
   const t = X_TL;
+  const v = X_TL_CONV;
   const cells =
-    variant === 'bare'
-      ? Object.values(X_TL_BARE).map(bareCard).join('')
-      : variant === 'alt'
-        ? Object.values(X_TL_ALT).map(card).join('')
-        : [t.standalone, t.quote, t.reply, t.repost, t.t1, t.t2, t.t3, t.convRoot, t.convReply].map(card).join('') + GAP + [t.gapReply, t.media, t.bad, t.ad, t.noAvatar, t.broken].map(card).join('');
+    variant === 'conv'
+      ? Object.values(v)
+          .map((c) => bareCard(c) + (c === v.farParent ? GAP : ''))
+          .join('')
+      : variant === 'bare'
+        ? Object.values(X_TL_BARE).map(bareCard).join('')
+        : variant === 'alt'
+          ? Object.values(X_TL_ALT).map(card).join('')
+          : [t.standalone, t.quote, t.reply, t.repost, t.t1, t.t2, t.t3, t.convRoot, t.convReply].map(card).join('') + GAP + [t.gapReply, t.media, t.bad, t.ad, t.noAvatar, t.broken].map(card).join('');
   return (
     `<!doctype html><html><head><meta charset="utf-8"><title>主页 / X</title><style>${STYLE}</style></head>` +
-    `<body><div id="app"><div aria-label="时间线：你的主页时间线"><div id="timeline" style="position: relative">${cells}</div></div></div><script>${SCRIPT}</script></body></html>`
+    `<body><div id="app"><div aria-label="时间线：你的主页时间线"><div id="timeline" style="position: relative"${variant === 'conv' ? ' class="conv"' : ''}>${cells}</div></div></div><script>${SCRIPT}</script></body></html>`
   );
 }
 

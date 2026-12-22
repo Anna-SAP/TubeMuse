@@ -1,6 +1,7 @@
 // X 时间线「上下文解读」（2026-12-21 新增，见 DECISIONS §118）的纯逻辑：不碰页面、不碰扩展接口，可以脱离浏览器单独测。
 // - 类型徽章：页面脚本（content/x-context.ts）只负责从 DOM 里抓"结构信号"（有没有转发提示行、回复对象行、内嵌引用卡片、
 //   头像上下有没有串帖连接线、有没有帖子链接），判定在这里（classifyXCard）。只看结构，不看正文。
+//   连接线是两张卡片之间的事：一张卡片自己没测到、紧挨着的那一张测到了，也算数（reconcileXConnectors，DECISIONS §122）。
 // - 解读：页面交来的帖子内容当不可信输入校验（sanitizeXInterpretInput），算出页面上缺了哪些上下文（xContextGaps），
 //   大模型的回答整理成固定的三行（parseXInterpretation）。
 
@@ -43,15 +44,34 @@ export interface XCardSignals {
   replyRow: boolean;
   /** 内嵌引用卡片：卡片里另一个带作者栏的可点块 */
   quoteCard: boolean;
-  /** 头像上方有串帖连接线；null = 没找到头像，看不出来 */
+  /** 头像上方有串帖连接线（自己测到的，或从紧挨着的上一张对出来的）；null = 看不出来（原因见 connectorDoubt） */
   connectorAbove: boolean | null;
-  /** 头像下方有串帖连接线；null = 没找到头像，看不出来 */
+  /** 头像下方有串帖连接线（自己测到的，或从紧挨着的下一张对出来的）；null = 看不出来 */
   connectorBelow: boolean | null;
+  /** 上方那一段是从紧挨着的上一张卡片对出来的：上一张头像下方有连接线，这一张自己的头像上方没测到 */
+  borrowedAbove: boolean;
+  /** 下方那一段是从紧挨着的下一张卡片对出来的 */
+  borrowedBelow: boolean;
+  /** connectorAbove 为 null 时：为什么看不出来 */
+  connectorDoubt: XConnectorDoubt | '';
   /** 有带发布时间的帖子链接（广告没有） */
   permalink: boolean;
   /** 作者栏上方有一行认不出的提示（有文字，但不是带转发者主页链接的转发提示行）：可能是没认出来的转发提示，不敢说是独立帖 */
   strayContext: boolean;
 }
+
+/**
+ * 头像上方有没有连接线看不出来的原因：
+ * avatar = 没找到头像；suspect = 那个位置上有画出来的东西，但认不出是不是连接线；
+ * neighbor = 这一张自己没测到，可紧挨着的上一张看不出有没有往下连的线。
+ */
+export type XConnectorDoubt = 'avatar' | 'suspect' | 'neighbor';
+
+const DOUBT_TEXT: Record<XConnectorDoubt, string> = {
+  avatar: '没找到头像，看不出有没有串帖连接线',
+  suspect: '头像上方有画出来的东西，认不出是不是连接线',
+  neighbor: '这一张自己的头像上方没测到连接线，但紧挨着的上一张卡片看不出有没有往下连的线',
+};
 
 export interface XCardVerdict {
   kind: XCardKind;
@@ -65,15 +85,19 @@ export interface XCardVerdict {
  * 2. 头像上下都有连接线 → 串帖中段；
  * 3. 有回复对象行，或头像上方有连接线（接在上一条下面）→ 回复；
  * 4. 有内嵌引用卡片 → 引用；
- * 5. 一个信号都没有：每一项都确实查过（找到了头像、有帖子链接、作者栏上方没有认不出的提示行）→ 独立帖；有哪一项没法查 → 未知。
+ * 5. 一个信号都没有：每一项都确实查过（头像上方有没有连接线看得出来、有帖子链接、作者栏上方没有认不出的提示行）→ 独立帖；有哪一项没法查 → 未知。
  * 有信号就算数（看到了就是看到了）；"没有"只有在查得了的时候才算数。
+ * 连接线从相邻卡片对出来的（borrowedAbove / borrowedBelow）和自己测到的一样算数，只是依据里写明。
+ * 头像下方看不出来不影响"是不是独立帖"（下方的线只用来分回复和串帖中段）。
  */
 export function classifyXCard(s: XCardSignals): XCardVerdict {
   const basis: string[] = [];
   if (s.repostContext) basis.push('卡片顶上有转发提示行');
-  if (s.connectorAbove && s.connectorBelow) basis.push('头像上下都有串帖连接线');
-  else if (s.connectorAbove) basis.push('头像上方有连接线（接在上一条下面）');
-  else if (s.connectorBelow) basis.push('头像下方有连接线（下面还连着帖子）');
+  if (s.connectorAbove && s.connectorBelow) {
+    const how = s.borrowedAbove && s.borrowedBelow ? '（都是从紧挨着的卡片的连接线对出来的）' : s.borrowedAbove ? '（上方那一段是从上一张卡片的连接线对出来的）' : s.borrowedBelow ? '（下方那一段是从下一张卡片的连接线对出来的）' : '';
+    basis.push(`头像上下都有串帖连接线${how}`);
+  } else if (s.connectorAbove) basis.push(s.borrowedAbove ? '紧挨着的上一张卡片头像下方有连接线，连到这一张（这一张自己的头像上方没测到）' : '头像上方有连接线（接在上一条下面）');
+  else if (s.connectorBelow) basis.push(s.borrowedBelow ? '紧挨着的下一张卡片头像上方有连接线，连着这一张（这一张自己的头像下方没测到）' : '头像下方有连接线（下面还连着帖子）');
   if (s.replyRow) basis.push('有回复对象行');
   if (s.quoteCard) basis.push('有内嵌的引用卡片');
 
@@ -83,7 +107,7 @@ export function classifyXCard(s: XCardSignals): XCardVerdict {
   if (s.quoteCard) return { kind: 'quote', basis };
 
   const unsure: string[] = [];
-  if (s.connectorAbove === null || s.connectorBelow === null) unsure.push('没找到头像，看不出有没有串帖连接线');
+  if (s.connectorAbove === null) unsure.push(DOUBT_TEXT[s.connectorDoubt || 'avatar']);
   if (!s.permalink) unsure.push('没有带发布时间的帖子链接（多半是广告）');
   if (s.strayContext) unsure.push('作者栏上方有一行认不出的提示（可能是转发提示）');
   if (unsure.length) return { kind: 'unknown', basis: [...basis, ...unsure] };
@@ -103,20 +127,92 @@ export interface XBox {
   bottom: number;
 }
 
+/** 竖着的、够细的一条，水平位置落在头像的范围里 */
+function inColumn(line: XBox, avatar: XBox, maxWidthPx: number): boolean {
+  const width = line.right - line.left;
+  const height = line.bottom - line.top;
+  if (!(width > 0 && width <= maxWidthPx) || !(height >= X_CONTEXT.connector.minHeightPx) || !(avatar.right > avatar.left) || !(avatar.bottom > avatar.top)) return false;
+  const x = (line.left + line.right) / 2;
+  return x >= avatar.left && x <= avatar.right;
+}
+
 /**
  * 一条细线是不是串帖连接线、在头像的哪一边：竖着的细线（宽不超过几像素），水平位置落在头像的范围里，
  * 整条在头像上面或下面。都不是返回 undefined。
  */
 export function connectorSide(line: XBox, avatar: XBox): 'above' | 'below' | undefined {
   const c = X_CONTEXT.connector;
-  const width = line.right - line.left;
-  const height = line.bottom - line.top;
-  if (!(width > 0 && width <= c.maxWidthPx) || !(height >= c.minHeightPx) || !(avatar.right > avatar.left) || !(avatar.bottom > avatar.top)) return undefined;
-  const x = (line.left + line.right) / 2;
-  if (x < avatar.left || x > avatar.right) return undefined;
+  if (!inColumn(line, avatar, c.maxWidthPx)) return undefined;
   if (line.bottom <= avatar.top + c.slackPx) return 'above';
   if (line.top >= avatar.bottom - c.slackPx) return 'below';
   return undefined;
+}
+
+/**
+ * 一条细线在头像的上面、下面各有没有一段（DECISIONS §122）。和 connectorSide 的区别：线可以从头像后面穿过去
+ * （用伪元素、边线、背景画的连接线常常是整条的）——露在头像上面 / 下面的那一段够长（spanMinPx）才算那一边有：
+ * 头像外面套的一圈边框只比头像大出一点，不算。
+ * maxWidthPx 默认是连接线的宽度上限；看"那个位置上有没有认不出的东西"时传宽一些的。
+ */
+export function connectorParts(line: XBox, avatar: XBox, maxWidthPx: number = X_CONTEXT.connector.maxWidthPx): { above: boolean; below: boolean } {
+  const c = X_CONTEXT.connector;
+  if (!inColumn(line, avatar, maxWidthPx)) return { above: false, below: false };
+  if (line.bottom <= avatar.top + c.slackPx) return { above: true, below: false };
+  if (line.top >= avatar.bottom - c.slackPx) return { above: false, below: true };
+  return { above: avatar.top - line.top >= c.spanMinPx, below: line.bottom - avatar.bottom >= c.spanMinPx };
+}
+
+// ── 相邻卡片的连接线互相补足（DECISIONS §122）──
+
+/** 页面脚本对一张卡片量出来的：自己的头像上方 / 下方有没有连接线（卡片里面、那一格的包装层、和相邻卡片之间的空当都看过） */
+export interface XConnectorProbe {
+  /** true = 测到了；false = 看得出来，没有；null = 看不出来 */
+  above: boolean | null;
+  below: boolean | null;
+  /** above 为 null 的原因 */
+  aboveDoubt: XConnectorDoubt | '';
+  /** 和上一张卡片在时间线上紧挨着（中间没有别的卡片、"显示更多"之类） */
+  adjacentToPrev: boolean;
+}
+
+export interface XConnectorView {
+  above: boolean | null;
+  below: boolean | null;
+  borrowedAbove: boolean;
+  borrowedBelow: boolean;
+  doubt: XConnectorDoubt | '';
+}
+
+/**
+ * 连接线连着两张卡片：一头测到了，另一头就也算有。按页面顺序给出每张卡片量出来的结果，返回对过账的。
+ * - 上一张紧挨着、它的头像下方有连接线 → 这一张的上方算有（borrowedAbove）；反过来，这一张上方有线 → 上一张的下方算有（borrowedBelow）。
+ *   只拿"量出来的"去补，不拿补出来的再去补别人（不会一路传下去）。
+ * - 这一张自己没测到，紧挨着的上一张又看不出下方有没有线 → 这一张的上方算"看不出来"，不算"没有"。
+ * - 不紧挨着（中间隔着别的东西，或上一张没渲染）→ 只凭自己量的。
+ */
+export function reconcileXConnectors(cards: readonly XConnectorProbe[]): XConnectorView[] {
+  return cards.map((c, i) => {
+    const prev = c.adjacentToPrev ? cards[i - 1] : undefined;
+    const next = cards[i + 1]?.adjacentToPrev ? cards[i + 1] : undefined;
+    const v: XConnectorView = { above: c.above, below: c.below, borrowedAbove: false, borrowedBelow: false, doubt: c.above === null ? c.aboveDoubt || 'avatar' : '' };
+    if (v.above !== true && prev) {
+      if (prev.below === true) {
+        v.above = true;
+        v.borrowedAbove = true;
+        v.doubt = '';
+      } else if (prev.below === null && v.above === false) {
+        v.above = null;
+        v.doubt = 'neighbor';
+      }
+    }
+    if (v.below !== true && next) {
+      if (next.above === true) {
+        v.below = true;
+        v.borrowedBelow = true;
+      } else if (next.above === null && v.below === false) v.below = null;
+    }
+    return v;
+  });
 }
 
 // ── 网址 ──
@@ -189,6 +285,11 @@ export interface XThreadCard {
   adjacentToPrev: boolean;
 }
 
+/** 两张卡片是不是用连接线连着：紧挨着，而且上面那张的头像下方有线、或下面那张的头像上方有线（一头测到就算，DECISIONS §122） */
+export function xLinked(upper: XThreadCard | undefined, lower: XThreadCard | undefined): boolean {
+  return !!upper && !!lower && lower.adjacentToPrev && (upper.connectorBelow || lower.connectorAbove);
+}
+
 export interface XThreadPick {
   /** 上面用连接线连着、紧挨着的那一条（它回复的对象）；不论作者是谁 */
   parent?: number;
@@ -210,11 +311,7 @@ export function pickThreadContext(cards: readonly XThreadCard[], index: number):
   const me = cards[index];
   const pick: XThreadPick = { before: [], after: [], parentMissing: false, nextMissing: false };
   if (!me) return pick;
-  const linked = (upper: number): boolean => {
-    const a = cards[upper];
-    const b = cards[upper + 1];
-    return !!a && !!b && b.adjacentToPrev && a.connectorBelow && b.connectorAbove;
-  };
+  const linked = (upper: number): boolean => xLinked(cards[upper], cards[upper + 1]);
   const same = (i: number): boolean => !!me.handle && cards[i]?.handle.toLowerCase() === me.handle.toLowerCase();
   if (me.connectorAbove) {
     if (linked(index - 1)) {
@@ -440,18 +537,28 @@ export interface XDiagReport {
   anchor: { group: number; buttons: number; column: number };
   /** 各种类型各几张 */
   kinds: Record<XCardKind, number>;
-  /** 头像没找到（看不出串帖连接线）的张数 */
+  /** 头像上方有没有连接线看不出来的张数（没找到头像、那个位置上有认不出的东西、上一张看不出来） */
   noAvatar: number;
   /** 没找到正文块的张数（只发图的帖子本来就没有；多数卡片都没有就是正文认不出来了） */
   noText: number;
   /** 读出骨架的卡片里，各样结构信号各出现在几张上 */
   signals: { repost: number; reply: number; quote: number; above: number; below: number; stray: number };
+  /**
+   * 连接线的明细（DECISIONS §122）：和上一张卡片紧挨着的几张；上方 / 下方的连接是靠相邻卡片对出来的各几张；
+   * 看不出来的原因各几张；连接线是怎么画的各几张（卡片里的细块 / 边线 / 渐变背景 / 伪元素 / 画在卡片外面）
+   */
+  connectors: { adjacent: number; borrowedAbove: number; borrowedBelow: number; doubt: Record<XConnectorDoubt, number>; drawn: Record<XConnectorDrawn, number> };
   /** 这个标签页里往页面上放徽章时出过几次错，最近一次的错误（浏览器给的错误名和说明，不含页面内容） */
   placeErrors: number;
   lastError: string;
   /** 几张卡片的结构摘要（读不出来的、结构不一样的优先）；不含帖子的文字、用户名、链接 */
   sample: string;
 }
+
+/** 连接线的画法：细的块（空的或不空的）/ 一个块的左右边线 / 头像栏那么宽的块上的渐变背景 / 伪元素 / 画在卡片外面（那一格的包装层、两张卡片之间） */
+export type XConnectorDrawn = 'block' | 'border' | 'gradient' | 'pseudo' | 'outside';
+const DRAWN: readonly XConnectorDrawn[] = ['block', 'border', 'gradient', 'pseudo', 'outside'];
+const DOUBTS: readonly XConnectorDoubt[] = ['avatar', 'suspect', 'neighbor'];
 
 const count = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.min(Math.floor(v), 9999) : 0);
 
@@ -466,6 +573,9 @@ export function sanitizeXDiagReport(raw: unknown): XDiagReport | undefined {
   const anchor = group(r.anchor);
   const kinds = group(r.kinds);
   const signals = group(r.signals);
+  const connectors = group(r.connectors);
+  const doubt = group(connectors.doubt);
+  const drawn = group(connectors.drawn);
   return {
     enabled: r.enabled,
     timeline: r.timeline,
@@ -480,6 +590,13 @@ export function sanitizeXDiagReport(raw: unknown): XDiagReport | undefined {
     noAvatar: count(r.noAvatar),
     noText: count(r.noText),
     signals: { repost: count(signals.repost), reply: count(signals.reply), quote: count(signals.quote), above: count(signals.above), below: count(signals.below), stray: count(signals.stray) },
+    connectors: {
+      adjacent: count(connectors.adjacent),
+      borrowedAbove: count(connectors.borrowedAbove),
+      borrowedBelow: count(connectors.borrowedBelow),
+      doubt: Object.fromEntries(DOUBTS.map((k) => [k, count(doubt[k])])) as Record<XConnectorDoubt, number>,
+      drawn: Object.fromEntries(DRAWN.map((k) => [k, count(drawn[k])])) as Record<XConnectorDrawn, number>,
+    },
     placeErrors: count(r.placeErrors),
     lastError: typeof r.lastError === 'string' ? wellFormed(clip(r.lastError.replace(/\s+/g, ' '), 200)) : '',
     sample: typeof r.sample === 'string' ? wellFormed(clip(r.sample, X_CONTEXT.diagSampleChars)) : '',
@@ -496,10 +613,14 @@ export function xDiagSummary(d: XDiagReport): { ok: boolean; verdict: string; li
   lines.push(`读出骨架的：${d.read} 张；读不出的：${failed} 张（认不出作者 ${d.missing.author}、找不到放徽章的位置 ${d.missing.anchor}、读的时候出错 ${d.missing.error}）`);
   lines.push(`作者怎么认的：X 的作者栏标记 ${d.author.mark} 张，帖子链接 ${d.author.link} 张`);
   lines.push(`徽章放在哪儿：操作栏上方 ${d.anchor.group} 张，靠按钮认出的操作栏上方 ${d.anchor.buttons} 张，卡片内容末尾 ${d.anchor.column} 张`);
-  lines.push(`类型：${KINDS.map((k) => `${X_KIND_LABEL[k]} ${d.kinds[k]}`).join('、')}；没找到头像的 ${d.noAvatar} 张，没找到正文的 ${d.noText} 张`);
+  lines.push(`类型：${KINDS.map((k) => `${X_KIND_LABEL[k]} ${d.kinds[k]}`).join('、')}；看不出头像上方有没有连接线的 ${d.noAvatar} 张，没找到正文的 ${d.noText} 张`);
+  lines.push(`结构信号：转发提示行 ${d.signals.repost} 张、回复对象行 ${d.signals.reply} 张、引用卡片 ${d.signals.quote} 张、头像上方连接线 ${d.signals.above} 张、下方连接线 ${d.signals.below} 张、认不出的提示行 ${d.signals.stray} 张`);
+  const k = d.connectors;
   lines.push(
-    `结构信号：转发提示行 ${d.signals.repost} 张、回复对象行 ${d.signals.reply} 张、引用卡片 ${d.signals.quote} 张、头像上方连接线 ${d.signals.above} 张、下方连接线 ${d.signals.below} 张、认不出的提示行 ${d.signals.stray} 张`,
+    `连接线：和上一张卡片紧挨着的 ${k.adjacent} 张；上方的连接靠上一张卡片对出来的 ${k.borrowedAbove} 张，下方的连接靠下一张对出来的 ${k.borrowedBelow} 张；` +
+      `看不出来的原因：没找到头像 ${k.doubt.avatar} 张、那个位置上有认不出的东西 ${k.doubt.suspect} 张、上一张看不出来 ${k.doubt.neighbor} 张`,
   );
+  lines.push(`连接线怎么画的：卡片里的细块 ${k.drawn.block} 张、块的边线 ${k.drawn.border} 张、渐变背景 ${k.drawn.gradient} 张、伪元素 ${k.drawn.pseudo} 张、画在卡片外面 ${k.drawn.outside} 张`);
   lines.push(`页面上现有的徽章：${d.badges} 个；放徽章时出错 ${d.placeErrors} 次${d.lastError ? `（最近一次：${d.lastError}）` : ''}`);
   if (d.articles === 0) return { ok: false, verdict: '页面上一张帖子卡片都没找到：时间线还没加载出来（等它出来再点一次），或者 X 不再用 <article> 包帖子了。', lines };
   if (d.read === 0) {

@@ -19,6 +19,12 @@
 // 最小的那一块；正文 = 带 lang 的块；头像 = 作者栏前面的空方块；操作栏 = 最后一个放着几个按钮的 role=group。
 // 转发 / 回复 / 引用 / 串帖在这一版页面上的样子还没见过：按"作者栏前面带文字的主页链接 / 正文之外的 @用户名 链接 /
 // 指向另一条帖子的链接或第二个带 lang 的块 / 头像上下的细线"认，认错了靠「检查 X 页面」给出的几张卡片再校准。
+// 回复被标成独立帖（2026-12-22，用户在真实页面上看到的，见 DECISIONS §122）：父帖和它下面的回复之间那条连接线跨着两张卡片，
+// 回复自己的 <article> 里不一定有。所以连接线分两步认：
+// 1. 每张卡片量自己的（readCard → marks）：卡片里细的块、块的左右边线、头像栏上的渐变背景、::before / ::after；
+// 2. 每一轮把页面上的卡片放在一起看（survey）：卡片外面那一格的包装层、两张卡片之间隔着的空块也量；紧挨着的两张，
+//    一头测到线、另一头就也算有（core 的 reconcileXConnectors）。那个位置上有画出来、又认不出是不是线的东西 → 看不出来 → 未知。
+// 读过的卡片记着不重读，但这几样变了就重读：卡片里的 DOM / class / style / 链接 / 文字、帖子链接、卡片和头像的大小位置、紧挨着的是哪一张。
 
 import { DEFAULT_SETTINGS, X_CONTEXT } from '../config/defaults';
 import { X_PAGES } from '../config/endpoints';
@@ -28,9 +34,10 @@ import {
   X_KIND_LABEL,
   X_THREAD_MIDDLE_HINT,
   classifyXCard,
-  connectorSide,
+  connectorParts,
   isXTimelineUrl,
   pickThreadContext,
+  reconcileXConnectors,
   sanitizeXInterpretReply,
   xBadgeTitle,
   xCostNote,
@@ -40,9 +47,13 @@ import {
   xStatusIdFromAnyHref,
   xStatusIdFromHref,
   type XAuthor,
+  type XBox,
   type XCardKind,
   type XCardSignals,
   type XCardVerdict,
+  type XConnectorDoubt,
+  type XConnectorDrawn,
+  type XConnectorProbe,
   type XDiagReport,
   type XInterpretInput,
   type XInterpretReply,
@@ -82,8 +93,14 @@ const SEL = {
   /** 没有标记时：够大的图、视频（只看在不在） */
   picture: 'img, video',
   link: 'a[href]',
-  /** 连接线、头像栏里的方块都是空的块 */
+  /** 头像栏里的方块是空的块 */
   thinLine: 'div:empty',
+  /** 两张卡片之间隔着的块里有这些东西，就不是空当（是"显示更多回复"之类） */
+  content: 'a[href], button, [role="button"], img, svg, video, input',
+  /** 自己会画东西的元素：又窄又高、在连接线的位置上时，认不出是不是线 */
+  drawn: 'svg, img, canvas, video',
+  /** 可能用来画连接线的伪元素 */
+  pseudos: ['::before', '::after'],
 } as const;
 
 const ATTR = 'data-tubemuse';
@@ -116,8 +133,17 @@ interface CardRead {
   /** 骨架是靠哪种办法认出来的（检查结果里数） */
   via: { author: 'mark' | 'link'; anchor: 'group' | 'buttons' | 'column' };
   quote: Element | undefined;
-  signals: XCardSignals;
-  verdict: XCardVerdict;
+  /** 不看连接线的那几样结构信号 */
+  base: Pick<XCardSignals, 'repostContext' | 'replyRow' | 'quoteCard' | 'permalink' | 'strayContext'>;
+  /** 头像；没认出来时没有 */
+  avatar: Element | undefined;
+  /** 卡片里可能是连接线的东西（相对卡片左上角的位置；每一轮再和头像、相邻的卡片对） */
+  marks: Mark[];
+  /** 读的时候卡片和头像的大小位置：变了就重读 */
+  shape: string;
+  /** 这条帖子自己的链接和读的时候它的网址：X 复用元素换了帖子就重读 */
+  permalink: HTMLAnchorElement | undefined;
+  href: string;
   /** 帖子 ID（来自带发布时间的帖子链接）；广告没有 */
   id: string | undefined;
   author: XAuthor;
@@ -165,12 +191,141 @@ function readAuthor(box: Element): XAuthor {
 
 const transparent = (color: string): boolean => color === 'transparent' || /^rgba\(.*,\s*0\)$/.test(color);
 
-/** 这个块看得见颜色吗：有底色，或者左 / 右有带颜色的边线（连接线两种画法都有） */
-function tint(el: Element): '' | '有底色' | '有边线' {
+/** 这个块看得见颜色吗：有底色、渐变背景，或者左 / 右有带颜色的边线（连接线几种画法都有） */
+function tint(el: Element): '' | '有底色' | '有渐变' | '有边线' {
   const s = getComputedStyle(el);
   if (!transparent(s.backgroundColor)) return '有底色';
-  if ((parseFloat(s.borderLeftWidth) > 0 && !transparent(s.borderLeftColor)) || (parseFloat(s.borderRightWidth) > 0 && !transparent(s.borderRightColor))) return '有边线';
+  if (gradient(s)) return '有渐变';
+  if (sideBorder(s, 'left') || sideBorder(s, 'right')) return '有边线';
   return '';
+}
+
+const gradient = (s: CSSStyleDeclaration): boolean => s.backgroundImage.includes('gradient(');
+const shown = (s: CSSStyleDeclaration): boolean => s.display !== 'none' && s.visibility !== 'hidden' && s.visibility !== 'collapse' && parseFloat(s.opacity) !== 0;
+const px = (v: string): number => {
+  const n = parseFloat(v);
+  return Number.isFinite(n) ? n : NaN;
+};
+/** 左 / 右边线的宽度（看得见的才算；没有是 0） */
+function sideBorder(s: CSSStyleDeclaration, side: 'left' | 'right'): number {
+  const [width, style, color] = side === 'left' ? [s.borderLeftWidth, s.borderLeftStyle, s.borderLeftColor] : [s.borderRightWidth, s.borderRightStyle, s.borderRightColor];
+  const w = px(width);
+  return w > 0 && style !== 'none' && style !== 'hidden' && !transparent(color) ? w : 0;
+}
+
+// ── 连接线探测（只看大小、位置、颜色；DECISIONS §122）──
+
+/**
+ * 一条可能是连接线的东西。how = 怎么画的；sure = false：在连接线的位置上、画出来了、又窄又高，但认不出是不是线
+ * （图标 / 图片画的、只有阴影或背景图的块）——有它在，那一边就算"看不出来"。
+ */
+interface Mark {
+  box: XBox;
+  how: Exclude<XConnectorDrawn, 'outside'>;
+  sure: boolean;
+  /** 画在卡片外面（那一格的包装层、两张卡片之间） */
+  outside?: boolean;
+}
+
+/** 一个盒子（元素的，或估出来的伪元素的）上有没有连接线那样的东西 */
+function marksOf(r: XBox, s: CSSStyleDeclaration, pseudo: boolean, column: XBox | undefined, out: Mark[]): void {
+  const c = X_CONTEXT.connector;
+  const w = r.right - r.left;
+  const h = r.bottom - r.top;
+  if (!(w > 0) || !(h >= c.minHeightPx) || !shown(s)) return;
+  const left = sideBorder(s, 'left');
+  const right = sideBorder(s, 'right');
+  const filled = !transparent(s.backgroundColor);
+  // 画出来了，但看不出画的是什么
+  const other = s.backgroundImage !== 'none' || s.boxShadow !== 'none';
+  if (w <= c.maxWidthPx) {
+    // 细的块（空的、不空的都算）：有底色 / 渐变 / 左右边线
+    if (filled || gradient(s) || left || right) out.push({ box: r, how: pseudo ? 'pseudo' : filled || gradient(s) ? 'block' : 'border', sure: true });
+    else if (other) out.push({ box: r, how: pseudo ? 'pseudo' : 'block', sure: false });
+    return;
+  }
+  // 宽的块：左 / 右的边线本身就是一条细线
+  if (left && left <= c.maxWidthPx) out.push({ box: { left: r.left, right: r.left + left, top: r.top, bottom: r.bottom }, how: pseudo ? 'pseudo' : 'border', sure: true });
+  if (right && right <= c.maxWidthPx) out.push({ box: { left: r.right - right, right: r.right, top: r.top, bottom: r.bottom }, how: pseudo ? 'pseudo' : 'border', sure: true });
+  // 头像栏那么宽的块上的渐变背景：线画在背景里（算在这一栏的正中间）
+  if (gradient(s) && column && r.left >= column.left - c.slackPx && r.right <= column.right + c.slackPx) {
+    const x = (r.left + r.right) / 2;
+    out.push({ box: { left: x - 1, right: x + 1, top: r.top, bottom: r.bottom }, how: pseudo ? 'pseudo' : 'gradient', sure: true });
+  } else if (w <= c.suspectMaxWidthPx && h >= w * 2 && (filled || other)) out.push({ box: r, how: pseudo ? 'pseudo' : 'block', sure: false });
+}
+
+/**
+ * 估出 ::before / ::after 画在哪儿（伪元素量不了位置，只能按样式算）：
+ * - 绝对定位的：相对它的包含块（宿主自己定位了就是宿主，否则是宿主最近的定位祖先）的内边距盒，按 left / top（没有就按 right / bottom）；
+ * - 没有定位的：只在宿主不比头像栏宽时估——::before 贴着宿主内容的顶，::after 贴着底，横向按居中；
+ * - 估不出来（宽高是 auto、固定定位、宿主太宽）返回 undefined。
+ */
+function pseudoBox(host: Element, hr: XBox, hs: CSSStyleDeclaration, ps: CSSStyleDeclaration, which: string, column: XBox | undefined): XBox | undefined {
+  if (ps.display === 'none' || ps.position === 'fixed') return undefined;
+  const inner = ps.boxSizing !== 'border-box';
+  const w = px(ps.width) + (inner ? (px(ps.paddingLeft) || 0) + (px(ps.paddingRight) || 0) + (px(ps.borderLeftWidth) || 0) + (px(ps.borderRightWidth) || 0) : 0);
+  const h = px(ps.height) + (inner ? (px(ps.paddingTop) || 0) + (px(ps.paddingBottom) || 0) + (px(ps.borderTopWidth) || 0) + (px(ps.borderBottomWidth) || 0) : 0);
+  if (!(w >= 0) || !(h >= 0)) return undefined;
+  if (ps.position === 'absolute') {
+    const cb = hs.position !== 'static' ? host : host instanceof HTMLElement ? host.offsetParent : null;
+    if (!cb) return undefined;
+    const cr = cb === host ? hr : cb.getBoundingClientRect();
+    const cs = cb === host ? hs : getComputedStyle(cb);
+    const l = px(ps.left);
+    const r = px(ps.right);
+    const t = px(ps.top);
+    const b = px(ps.bottom);
+    const left = Number.isFinite(l) ? cr.left + (px(cs.borderLeftWidth) || 0) + l + (px(ps.marginLeft) || 0) : Number.isFinite(r) ? cr.right - (px(cs.borderRightWidth) || 0) - r - (px(ps.marginRight) || 0) - w : NaN;
+    const top = Number.isFinite(t) ? cr.top + (px(cs.borderTopWidth) || 0) + t + (px(ps.marginTop) || 0) : Number.isFinite(b) ? cr.bottom - (px(cs.borderBottomWidth) || 0) - b - (px(ps.marginBottom) || 0) - h : NaN;
+    return Number.isFinite(left) && Number.isFinite(top) ? { left, top, right: left + w, bottom: top + h } : undefined;
+  }
+  const c = X_CONTEXT.connector;
+  if (!column || hr.left < column.left - c.slackPx || hr.right > column.right + c.slackPx) return undefined;
+  const left = (hr.left + hr.right) / 2 - w / 2;
+  const top = which === '::before' ? hr.top + (px(hs.borderTopWidth) || 0) + (px(hs.paddingTop) || 0) + (px(ps.marginTop) || 0) : hr.bottom - (px(hs.borderBottomWidth) || 0) - (px(hs.paddingBottom) || 0) - (px(ps.marginBottom) || 0) - h;
+  return { left, top, right: left + w, bottom: top + h };
+}
+
+/** 伪元素有没有画出来（content 不是 none） */
+const generated = (ps: CSSStyleDeclaration): boolean => !!ps.content && ps.content !== 'none' && ps.content !== 'normal';
+
+/**
+ * 在 roots（连同里面的元素）里找连接线那样的东西。column = 头像那一栏的左右范围：有的话只看碰得到这一栏的元素。
+ * skip 返回 true 的元素（连同它里面的）不看：TubeMuse 自己的、头像里面的、不归这一轮看的。
+ */
+function probe(roots: readonly Element[], column: XBox | undefined, skip: (e: Element) => boolean): Mark[] {
+  const out: Mark[] = [];
+  const c = X_CONTEXT.connector;
+  const look = (e: Element): void => {
+    if (e.hasAttribute(ATTR) || skip(e)) return;
+    const r = e.getBoundingClientRect();
+    if (!column || (r.right >= column.left - c.slackPx && r.left <= column.right + c.slackPx)) {
+      const s = getComputedStyle(e);
+      if (!shown(s)) return;
+      if (e.matches(SEL.drawn)) {
+        // 图标、图片自己画的：又窄又高的认不出是不是线；别的（头像、表情、图标）不是
+        if (r.width > 0 && r.width <= c.suspectMaxWidthPx && r.height >= c.minHeightPx && r.height >= r.width * 2) out.push({ box: r, how: 'block', sure: false });
+        return;
+      }
+      marksOf(r, s, false, column, out);
+      for (const which of SEL.pseudos) {
+        const ps = getComputedStyle(e, which);
+        if (!generated(ps)) continue;
+        const box = pseudoBox(e, r, s, ps, which, column);
+        if (box) marksOf(box, ps, true, column, out);
+      }
+    }
+    for (const child of e.children) look(child);
+  };
+  for (const root of roots) look(root);
+  return out;
+}
+
+const shift = (b: XBox, dx: number, dy: number): XBox => ({ left: b.left + dx, right: b.right + dx, top: b.top + dy, bottom: b.bottom + dy });
+const round = (n: number): number => Math.round(n);
+/** 卡片和头像的大小位置（头像相对卡片）：变了说明排版变了 */
+function layoutOf(article: DOMRect, avatar: DOMRect | undefined): string {
+  return [round(article.width), round(article.height), ...(avatar ? [round(avatar.left - article.left), round(avatar.top - article.top), round(avatar.width), round(avatar.height)] : [])].join(',');
 }
 
 /** 几个元素共同的最近祖先 */
@@ -358,24 +513,32 @@ function readCard(article: HTMLElement, miss?: (why: Miss) => void): CardRead | 
     if (h && squash(readText(a)).startsWith('@') && !replyHandles.includes(h)) replyHandles.push(h);
   }
 
-  // 串帖连接线：头像正上方 / 正下方的一条有颜色的竖细线
-  let connectorAbove: boolean | null = null;
-  let connectorBelow: boolean | null = null;
-  const box = avatar?.getBoundingClientRect();
-  if (box && box.width > 0 && box.height > 0) {
-    connectorAbove = false;
-    connectorBelow = false;
-    for (const line of article.querySelectorAll(SEL.thinLine)) {
-      if (!own(line)) continue;
-      const side = connectorSide(line.getBoundingClientRect(), box);
-      if (!side || !tint(line)) continue;
-      if (side === 'above') connectorAbove = true;
-      else connectorBelow = true;
-    }
-  }
+  // 卡片里可能是连接线的东西（头像里面的不算）：位置记成相对卡片的，每一轮再和头像、相邻的卡片对（见 survey）
+  const here = article.getBoundingClientRect();
+  const face = avatar?.getBoundingClientRect();
+  const sized = !!face && face.width > 0 && face.height > 0;
+  // 没认出头像时不找：没有头像就说不出哪儿是"头像上方 / 下方"
+  const marks = sized ? probe([article], face, (e) => !!avatar && (e === avatar || avatar.contains(e))).map((m) => ({ ...m, box: shift(m.box, -here.left, -here.top) })) : [];
 
-  const signals: XCardSignals = { repostContext: !!reposter, replyRow: replyHandles.length > 0, quoteCard: !!quote, connectorAbove, connectorBelow, permalink: !!id, strayContext: stray && !reposter };
-  return { article, head, text, bar, anchor, via: { author: userName ? 'mark' : 'link', anchor: anchorVia }, quote, signals, verdict: classifyXCard(signals), id, author, reposter, replyHandles };
+  return {
+    article,
+    head,
+    text,
+    bar,
+    anchor,
+    via: { author: userName ? 'mark' : 'link', anchor: anchorVia },
+    quote,
+    base: { repostContext: !!reposter, replyRow: replyHandles.length > 0, quoteCard: !!quote, permalink: !!id, strayContext: stray && !reposter },
+    avatar: sized ? avatar : undefined,
+    marks,
+    shape: layoutOf(here, sized ? face : undefined),
+    permalink,
+    href: permalink?.href ?? '',
+    id,
+    author,
+    reposter,
+    replyHandles,
+  };
 }
 
 /** 读正文（只在你点「解读」时读）：这一条自己的，或它引用的那一条的 */
@@ -401,48 +564,156 @@ function readPost(c: CardRead, which: 'own' | 'quote'): XPostText | undefined {
   };
 }
 
-/** 页面上按顺序读得出来的全部卡片（读一张出错不影响别的） */
-function readCards(): CardRead[] {
-  const out: CardRead[] = [];
-  for (const article of document.querySelectorAll<HTMLElement>(SEL.card)) {
-    try {
-      const c = readCard(article);
-      if (c) out.push(c);
-    } catch {
-      // 这一张读不出来：不显示徽章
-    }
-  }
-  return out;
+// ── 把页面上的卡片放在一起看：相邻关系、卡片外面的连接线、对账、判定 ──
+
+/** 一张读出了骨架的卡片 + 这一轮对出来的结果 */
+interface CardView {
+  card: CardRead;
+  signals: XCardSignals;
+  verdict: XCardVerdict;
+  /** 和上一张读得出来的卡片紧挨着 */
+  adjacentToPrev: boolean;
+  /** 连接线是怎么画的（检查结果里数） */
+  drawn: XConnectorDrawn[];
+  /** 这一轮量位置时的原始数（检查结果里写；都是数，不是内容） */
+  geo: { rect: XBox; avatar: XBox | undefined; marks: Mark[]; cell: Element; gap: number | undefined; between: Element[] };
 }
 
-/** 两张卡片在时间线上是不是紧挨着：各自那一格（它们共同的容器里各占的那个子块）是相邻的兄弟，中间只隔着不占地方的空块也算 */
-function adjacent(prev: CardRead | undefined, cur: CardRead): boolean {
-  if (!prev) return false;
-  const top = commonAncestor([prev.article, cur.article]);
-  if (!top || top === prev.article || top === cur.article) return false;
-  const a = [...top.children].find((c) => c.contains(prev.article));
-  let b = [...top.children].find((c) => c.contains(cur.article))?.previousElementSibling ?? null;
-  while (b && b !== a && !b.querySelector(SEL.card) && b.getBoundingClientRect().height === 0) b = b.previousElementSibling;
-  return !!a && b === a;
+/** 一个块是不是空当：没有文字，也没有链接、按钮、图 */
+const blank = (b: Element): boolean => !(b.textContent ?? '').trim() && !b.matches(SEL.content) && !b.querySelector(SEL.content);
+
+/**
+ * 两张卡片在时间线上是不是紧挨着：各自那一格（它们共同的容器里各占的那个子块）之间没有别的卡片，隔着的块都是空当
+ * （不占地方的，或者没有文字、链接、按钮、图的），两张之间的空当也不大。紧挨着时返回中间隔着的那些块（可能画着连接线），否则 undefined。
+ */
+function between(prev: HTMLElement, cur: HTMLElement, gap: number): Element[] | undefined {
+  if (!(Math.abs(gap) <= X_CONTEXT.adjacentGapMaxPx)) return undefined;
+  const top = commonAncestor([prev, cur]);
+  if (!top || top === prev || top === cur) return undefined;
+  const a = [...top.children].find((c) => c.contains(prev));
+  let b = [...top.children].find((c) => c.contains(cur))?.previousElementSibling ?? null;
+  const blocks: Element[] = [];
+  while (b && b !== a) {
+    if (b.matches(SEL.card) || b.querySelector(SEL.card) || (b.getBoundingClientRect().height > 0 && !blank(b))) return undefined;
+    blocks.push(b);
+    b = b.previousElementSibling;
+  }
+  return a && b === a ? blocks : undefined;
+}
+
+/** 卡片"那一格"：只包着这一张卡片、又不比它高出多少的最外层（X 把每张卡片包了几层；连接线可能画在这几层上） */
+function cellOf(article: HTMLElement, height: number): Element {
+  let cell: Element = article;
+  for (let i = 0; i < X_CONTEXT.cellClimbMax; i++) {
+    const up = cell.parentElement;
+    if (!up || up === document.body || up.querySelectorAll(SEL.card).length !== 1 || up.getBoundingClientRect().height - height > X_CONTEXT.adjacentGapMaxPx) break;
+    cell = up;
+  }
+  return cell;
+}
+
+/**
+ * 页面上的卡片（按页面顺序；读不出骨架的是 undefined，它隔开前后两张）→ 每张读得出来的卡片这一轮的信号和判定。
+ * 连接线三处都看：卡片里面的（读卡片时记下的）、那一格的包装层上的、紧挨着的两张卡片之间的空块里的；再把相邻两张对一遍账。
+ */
+function survey(articles: readonly HTMLElement[], reads: readonly (CardRead | undefined)[]): CardView[] {
+  const c = X_CONTEXT.connector;
+  const rows: { card: CardRead; geo: CardView['geo']; above: Mark[]; below: Mark[]; probe: XConnectorProbe }[] = [];
+  let last: { article: HTMLElement; index: number; rect: DOMRect } | undefined;
+  articles.forEach((article, index) => {
+    const card = reads[index];
+    const rect = article.getBoundingClientRect();
+    const prev = last;
+    last = { article, index, rect };
+    if (!card) return;
+    const face = card.avatar?.getBoundingClientRect();
+    const avatar = face && face.width > 0 && face.height > 0 ? face : undefined;
+    // 上一个 <article> 就是上一张读得出来的卡片、而且两张紧挨着，才算相邻（中间隔着读不出来的卡片不算）
+    const gap = prev ? rect.top - prev.rect.bottom : undefined;
+    const blocks = prev && reads[prev.index] && gap !== undefined ? between(prev.article, article, gap) : undefined;
+    const upper = blocks ? rows.at(-1) : undefined;
+    const cell = cellOf(article, rect.height);
+    // 卡片外面：那一格的包装层（连同里面不属于卡片的东西）、和上一张之间隔着的空块
+    const column = avatar ?? upper?.geo.avatar;
+    const wrap = avatar && cell !== article ? probe([cell], avatar, (e) => e === article).map((m): Mark => ({ ...m, outside: true })) : [];
+    const gapMarks = column ? probe(blocks ?? [], column, () => false).map((m): Mark => ({ ...m, outside: true })) : [];
+    const marks = [...card.marks.map((m): Mark => ({ ...m, box: shift(m.box, rect.left, rect.top) })), ...wrap, ...gapMarks];
+    const above: Mark[] = [];
+    const below: Mark[] = [];
+    let doubtAbove = false;
+    let doubtBelow = false;
+    if (avatar) {
+      for (const m of marks) {
+        const side = connectorParts(m.box, avatar, m.sure ? c.maxWidthPx : c.suspectMaxWidthPx);
+        if (m.sure) {
+          if (side.above) above.push(m);
+          if (side.below) below.push(m);
+        } else {
+          doubtAbove ||= side.above;
+          doubtBelow ||= side.below;
+        }
+      }
+    }
+    // 两张之间的空块里的线，也是上一张头像下方的线
+    if (upper?.geo.avatar) {
+      for (const m of gapMarks) {
+        if (m.sure && connectorParts(m.box, upper.geo.avatar).below) {
+          upper.below.push(m);
+          upper.probe.below = true;
+        }
+      }
+    }
+    const aboveDoubt: XConnectorDoubt | '' = above.length ? '' : !avatar ? 'avatar' : doubtAbove ? 'suspect' : '';
+    rows.push({
+      card,
+      geo: { rect, avatar, marks, cell, gap, between: blocks ?? [] },
+      above,
+      below,
+      probe: { above: above.length ? true : aboveDoubt ? null : false, below: below.length ? true : !avatar || doubtBelow ? null : false, aboveDoubt, adjacentToPrev: !!blocks },
+    });
+  });
+  const reconciled = reconcileXConnectors(rows.map((r) => r.probe));
+  return rows.map((r, i): CardView => {
+    const v = reconciled[i] ?? { above: null, below: null, borrowedAbove: false, borrowedBelow: false, doubt: 'avatar' as const };
+    const signals: XCardSignals = { ...r.card.base, connectorAbove: v.above, connectorBelow: v.below, borrowedAbove: v.borrowedAbove, borrowedBelow: v.borrowedBelow, connectorDoubt: v.doubt };
+    const drawn = [...new Set([...r.above, ...r.below].map((m): XConnectorDrawn => (m.outside ? 'outside' : m.how)))];
+    return { card: r.card, signals, verdict: classifyXCard(signals), adjacentToPrev: r.probe.adjacentToPrev, drawn, geo: r.geo };
+  });
+}
+
+/** 页面上现在的卡片，全部重新读一遍（你点「解读」时、「检查 X 页面」时；读一张出错不影响别的） */
+function readAll(miss?: (index: number, why: Miss | 'error') => void): { articles: HTMLElement[]; reads: (CardRead | undefined)[]; views: CardView[] } {
+  const articles = [...document.querySelectorAll<HTMLElement>(SEL.card)];
+  const reads = articles.map((article, index) => {
+    try {
+      return readCard(article, (why) => miss?.(index, why));
+    } catch {
+      // 这一张读不出来：不显示徽章
+      miss?.(index, 'error');
+      return undefined;
+    }
+  });
+  return { articles, reads, views: survey(articles, reads) };
 }
 
 /** 你点了这一条的「解读」：这一条 + 页面上已经有的上下文 */
-function buildInput(cards: readonly CardRead[], index: number): XInterpretInput | undefined {
-  const c = cards[index];
+function buildInput(views: readonly CardView[], index: number): XInterpretInput | undefined {
+  const v = views[index];
+  const c = v?.card;
   const post = c ? readPost(c, 'own') : undefined;
-  if (!c || !post) return undefined;
+  if (!v || !c || !post) return undefined;
   const pick = pickThreadContext(
-    cards.map((x, i) => ({ handle: x.author.handle, connectorAbove: x.signals.connectorAbove === true, connectorBelow: x.signals.connectorBelow === true, adjacentToPrev: adjacent(cards[i - 1], x) })),
+    views.map((x) => ({ handle: x.card.author.handle, connectorAbove: x.signals.connectorAbove === true, connectorBelow: x.signals.connectorBelow === true, adjacentToPrev: x.adjacentToPrev })),
     index,
   );
   const at = (i: number): XPostText[] => {
-    const p = cards[i] ? readPost(cards[i], 'own') : undefined;
+    const p = views[i] ? readPost(views[i].card, 'own') : undefined;
     return p ? [p] : [];
   };
   const quote = readPost(c, 'quote');
   const parent = pick.parent !== undefined ? at(pick.parent)[0] : undefined;
   return {
-    kind: c.verdict.kind,
+    kind: v.verdict.kind,
     post,
     ...(c.reposter ? { reposter: c.reposter } : {}),
     ...(quote ? { quote } : {}),
@@ -581,7 +852,8 @@ function paintPanel(ui: Ui, state: RunState | undefined): void {
 }
 
 /** 把这张卡片现在该显示的东西画上去；和上次一样就不碰页面 */
-function paint(ui: Ui, c: CardRead, theme: string): void {
+function paint(ui: Ui, v: CardView, theme: string): void {
+  const c = { id: v.card.id, verdict: v.verdict };
   const state = c.id ? runs.get(c.id) : undefined;
   const key = JSON.stringify([c.id, c.verdict, theme, state]);
   ui.id = c.id;
@@ -623,10 +895,10 @@ function run(ui: Ui, again: boolean): void {
   if (!id || runs.get(id)?.status === 'pending' || (!again && runs.get(id)?.status === 'done')) return;
   let input: XInterpretInput | undefined;
   try {
-    const cards = readCards();
+    const { views } = readAll();
     input = buildInput(
-      cards,
-      cards.findIndex((c) => c.article.contains(ui.host)),
+      views,
+      views.findIndex((v) => v.card.article.contains(ui.host)),
     );
   } catch {
     input = undefined;
@@ -650,7 +922,8 @@ function run(ui: Ui, again: boolean): void {
 }
 
 /** 徽章那一块放在操作栏的正上方（认不出操作栏时放在卡片内容的末尾）：占自己的一行，不盖住正文，也不占 X 原有的可点区域 */
-function ensureUi(c: CardRead, theme: string): void {
+function ensureUi(v: CardView, theme: string): void {
+  const c = v.card;
   const { parent, before } = c.anchor;
   let ui: Ui | undefined;
   for (const host of c.article.querySelectorAll<HTMLElement>(`[${ATTR}="${HOST}"]`)) {
@@ -662,7 +935,7 @@ function ensureUi(c: CardRead, theme: string): void {
     ui = makeUi();
     parent.insertBefore(ui.host, before);
   }
-  paint(ui, c, theme);
+  paint(ui, v, theme);
 }
 
 function removeAll(): void {
@@ -678,9 +951,17 @@ function theme(): string {
 
 // ── 扫描 ──
 
-/** 读过、之后没变过的卡片不重读（时间线上别处一直在变） */
+/**
+ * 读过、之后没变过的卡片不重读（时间线上别处一直在变）。算"变了"的（DECISIONS §122）：卡片里的 DOM、class、style、链接、文字动过（dirty）、
+ * 放徽章的位置不在了、帖子链接换了（X 复用元素装了另一条帖子）、卡片或头像的大小位置变了、紧挨着的卡片换了。
+ * 卡片外面的连接线、相邻关系和判定不记：每一轮都重新对（survey）。
+ */
 const cache = new WeakMap<HTMLElement, CardRead>();
 let dirty = new Set<HTMLElement>();
+/** 每个 <article> 一个编号、上一轮它前后是哪两张：前后换了人就重读 */
+const uids = new WeakMap<HTMLElement, number>();
+const around = new WeakMap<HTMLElement, string>();
+let nextUid = 1;
 
 /** 往页面上放徽章时出过几次错、最近一次是什么（不报错、不写控制台；只在「检查 X 页面」的结果里说） */
 let placeErrors = 0;
@@ -704,35 +985,83 @@ function schedule(delay: number = X_CONTEXT.scanDelayMs): void {
   }, delay);
 }
 
+/** 读到新卡片、或卡片的排版变了：过一会儿再看一遍（连接线可能比卡片晚一步画出来，而且不一定动 DOM） */
+let settle: ReturnType<typeof setTimeout> | undefined;
+function settleLater(): void {
+  if (dead || settle) return;
+  settle = setTimeout(() => {
+    settle = undefined;
+    schedule(0);
+  }, X_CONTEXT.settleMs);
+}
+
+function stale(article: HTMLElement, card: CardRead): boolean {
+  if (!card.anchor.parent.isConnected || (card.anchor.before && card.anchor.before.parentElement !== card.anchor.parent)) return true;
+  if (card.permalink ? !article.contains(card.permalink) || card.permalink.href !== card.href : false) return true;
+  if (card.avatar && !article.contains(card.avatar)) return true;
+  return layoutOf(article.getBoundingClientRect(), card.avatar?.getBoundingClientRect()) !== card.shape;
+}
+
 function scan(): void {
   if (!alive()) return teardown();
   if (!settings.enabled || !isXTimelineUrl(location.href, X_PAGES)) return removeAll();
   const changed = dirty;
   dirty = new Set();
   // 先全部读完（量位置），再动页面：不来回触发排版
-  const jobs: { article: HTMLElement; card: CardRead | undefined }[] = [];
-  for (const article of document.querySelectorAll<HTMLElement>(SEL.card)) {
-    let card = changed.has(article) ? undefined : cache.get(article);
-    if (!card || !card.anchor.parent.isConnected || (card.anchor.before && card.anchor.before.parentElement !== card.anchor.parent)) {
-      try {
-        card = readCard(article);
-      } catch {
-        card = undefined;
-      }
-      // 头像还没排好版（看不出连接线）的先不记：下一轮再读
-      if (card && card.signals.connectorAbove !== null) cache.set(article, card);
-      else cache.delete(article);
-    }
-    jobs.push({ article, card });
-  }
-  const now = theme();
-  for (const { article, card } of jobs) {
+  const articles = [...document.querySelectorAll<HTMLElement>(SEL.card)];
+  let moved = false;
+  const fresh = new Set<HTMLElement>();
+  const read = (article: HTMLElement): CardRead | undefined => {
+    let card: CardRead | undefined;
     try {
-      if (card) ensureUi(card, now);
-      // 抓不到卡片骨架：不显示徽章（原来有的拿掉）
-      else for (const host of article.querySelectorAll(`[${ATTR}="${HOST}"]`)) host.remove();
+      card = readCard(article);
+    } catch {
+      card = undefined;
+    }
+    if (card) cache.set(article, card);
+    else cache.delete(article);
+    fresh.add(article);
+    return card;
+  };
+  const reads = articles.map((article) => {
+    if (!uids.has(article)) {
+      uids.set(article, nextUid++);
+      moved = true;
+    }
+    const cached = changed.has(article) ? undefined : cache.get(article);
+    if (cached && !stale(article, cached)) return cached;
+    if (cached) moved = true;
+    return read(article);
+  });
+  // 紧挨着的卡片换了（时间线插进、拿走了卡片，或旁边那个元素换了一条帖子）：这一张也重读
+  articles.forEach((article, i) => {
+    const side = (j: number): string => (articles[j] ? `${uids.get(articles[j])}:${reads[j]?.id ?? ''}` : '');
+    const now = `${side(i - 1)}|${side(i + 1)}`;
+    if (around.get(article) !== now && around.has(article) && !fresh.has(article)) {
+      reads[i] = read(article);
+      moved = true;
+    }
+    around.set(article, now);
+  });
+  const views = survey(articles, reads);
+  if (moved) settleLater();
+  const now = theme();
+  const shownIn = new Set<HTMLElement>();
+  for (const view of views) {
+    shownIn.add(view.card.article);
+    try {
+      ensureUi(view, now);
     } catch (e) {
       // 这一张放不上去：跳过
+      noteError(e);
+    }
+  }
+  // 抓不到卡片骨架：不显示徽章（原来有的拿掉）
+  for (const article of articles) {
+    if (shownIn.has(article)) continue;
+    try {
+      for (const host of article.querySelectorAll(`[${ATTR}="${HOST}"]`)) host.remove();
+    } catch (e) {
       noteError(e);
     }
   }
@@ -748,9 +1077,22 @@ const DIAG_FLAGS = new Set(['aria-label', 'aria-labelledby', 'datetime', 'lang',
 /** 一条竖着的细线（连接线的样子） */
 const thin = (r: DOMRect): boolean => r.width > 0 && r.width <= X_CONTEXT.connector.maxWidthPx && r.height >= X_CONTEXT.connector.minHeightPx;
 
-function skeleton(el: Element, budget: { n: number }, indent: string): string {
+/** 一个盒子上画了什么（只说有没有，不说什么颜色） */
+function paintNote(s: CSSStyleDeclaration): string {
+  const parts = [!transparent(s.backgroundColor) && '有底色', gradient(s) ? '有渐变' : s.backgroundImage !== 'none' && '有背景图', (sideBorder(s, 'left') || sideBorder(s, 'right')) && '有边线', s.boxShadow !== 'none' && '有阴影'].filter(
+    (x): x is string => !!x,
+  );
+  return parts.length ? ` ${parts.join(' ')}` : '';
+}
+
+/**
+ * 结构摘要。stop = 写到这个元素就不往里写（看卡片外面时，卡片本身只写一行）；
+ * column = 头像那一栏的左右范围（估没有定位的伪元素在哪儿要用）。
+ */
+function skeleton(el: Element, budget: { n: number }, indent: string, stop?: Element, column?: XBox): string {
   if (budget.n-- <= 0) return budget.n === -1 ? `${indent}…（后面的省略）\n` : '';
   if (el.hasAttribute(ATTR)) return `${indent}<TubeMuse 的徽章块>\n`;
+  if (el === stop) return `${indent}<article>（这张卡片，结构见上）\n`;
   const tag = el.tagName.toLowerCase();
   const attrs: string[] = [];
   for (const a of el.attributes) {
@@ -761,22 +1103,24 @@ function skeleton(el: Element, budget: { n: number }, indent: string): string {
     // 别的 data-* / aria-* 属性：只写名字（X 换了哪种标记），不写值
     else if (DIAG_FLAGS.has(a.name) || /^(data|aria)-[a-z0-9-]{1,40}$/.test(a.name)) attrs.push(a.name);
   }
-  // 大小和颜色：串帖连接线是一条细线，头像栏里是个方块——空的块、细的块、图片写上大小，有底色 / 边线的注明
+  // 大小和颜色：串帖连接线是一条细线，头像栏里是个方块——空的块、细的块、图片和图标写上大小，画了什么注明
   let note = '';
   const r = el.getBoundingClientRect();
+  const s = getComputedStyle(el);
   const size = `${Math.round(r.width)}×${Math.round(r.height)}`;
-  const color = (): string => {
-    const t = tint(el);
-    return t ? ` ${t}` : '';
-  };
-  if (tag === 'div' && !el.firstChild) note = `（空 ${size}${color()}）`;
-  else if (tag === 'img' || tag === 'video') note = `（${size}）`;
-  else if (thin(r)) note = `（细 ${size}${color()}）`;
+  if (tag === 'div' && !el.firstChild) note = `（空 ${size}${paintNote(s)}）`;
+  else if (tag === 'img' || tag === 'video' || tag === 'svg' || tag === 'canvas') note = `（${size}）`;
+  else if (thin(r)) note = `（细 ${size}${paintNote(s)}）`;
+  else if (r.width > 0 && r.width <= X_CONTEXT.connector.suspectMaxWidthPx && r.height >= r.width && paintNote(s)) note = `（窄 ${size}${paintNote(s)}）`;
+  else if (sideBorder(s, 'left') || sideBorder(s, 'right') || gradient(s)) note = `（${size}${paintNote(s)}）`;
   if (tag !== 'svg' && tag !== 'img') {
-    // 用 ::before / ::after 画出来的东西（连接线可能是这样画的）：只写大小和有没有底色
-    for (const pseudo of ['::before', '::after']) {
-      const ps = getComputedStyle(el, pseudo);
-      if (ps.content && ps.content !== 'none' && ps.content !== 'normal') note += `（${pseudo} ${ps.width}×${ps.height}${transparent(ps.backgroundColor) ? '' : ' 有底色'}）`;
+    // 用 ::before / ::after 画出来的东西（连接线可能是这样画的）：写大小、怎么定位、相对这个块的位置、画了什么
+    for (const which of SEL.pseudos) {
+      const ps = getComputedStyle(el, which);
+      if (!generated(ps)) continue;
+      const box = pseudoBox(el, r, s, ps, which, column);
+      const where = box ? `相对这个块 x=${Math.round(box.left - r.left)} y=${Math.round(box.top - r.top)}` : '位置估不出';
+      note += `（${which} ${box ? `${Math.round(box.right - box.left)}×${Math.round(box.bottom - box.top)}` : `${ps.width}×${ps.height}`} ${ps.position === 'absolute' ? '绝对定位' : ps.position === 'fixed' ? '固定定位' : '跟着排版'} ${where}${paintNote(ps)}）`;
     }
   }
   let out = `${indent}<${tag}${attrs.length ? ` ${attrs.join(' ')}` : ''}>${note}\n`;
@@ -786,16 +1130,52 @@ function skeleton(el: Element, budget: { n: number }, indent: string): string {
     if (n.nodeType === Node.TEXT_NODE) {
       const t = squash(n.nodeValue ?? '');
       if (t) out += `${indent} «${t.length}字»\n`;
-    } else if (n instanceof Element) out += skeleton(n, budget, `${indent} `);
+    } else if (n instanceof Element) out += skeleton(n, budget, `${indent} `, stop, column);
   }
+  return out;
+}
+
+const DRAWN_TEXT: Record<XConnectorDrawn, string> = { block: '细块', border: '块的边线', gradient: '渐变背景', pseudo: '伪元素', outside: '卡片外面' };
+
+/** 这一张卡片量出来的位置和连接线（全是数和结构，没有内容）：卡片和头像的大小位置、和上一张隔多远、认出的线各在哪儿 */
+function geometryNote(v: CardView): string {
+  const g = v.geo;
+  const n = (x: number): number => Math.round(x);
+  const lines: string[] = [];
+  const face = g.avatar ? `头像在卡片里 x=${n(g.avatar.left - g.rect.left)} y=${n(g.avatar.top - g.rect.top)}、${n(g.avatar.right - g.avatar.left)}×${n(g.avatar.bottom - g.avatar.top)}` : '没认出头像';
+  const prev = g.gap === undefined ? '上面没有别的卡片' : v.adjacentToPrev ? `和上一张卡片紧挨着（两张之间空 ${n(g.gap)} px，中间隔着 ${g.between.length} 个空块）` : `和上一张卡片不算紧挨着（两张之间空 ${n(g.gap)} px，或中间隔着别的东西）`;
+  let layers = 0;
+  for (let e: Element | null = v.card.article; e && e !== g.cell; e = e.parentElement) layers++;
+  lines.push(`位置：卡片 ${n(g.rect.right - g.rect.left)}×${n(g.rect.bottom - g.rect.top)}；${face}；${prev}；卡片外面只包着它的有 ${layers} 层`);
+  const s = v.signals;
+  const side = (on: boolean | null, borrowed: boolean, from: string): string => (on ? (borrowed ? `有（靠${from}对出来的）` : '有（自己测到的）') : on === null ? '看不出来' : '没有');
+  lines.push(`连接线：头像上方${side(s.connectorAbove, s.borrowedAbove, '上一张卡片')}，下方${side(s.connectorBelow, s.borrowedBelow, '下一张卡片')}`);
+  // 认出来的、认不出是不是线的：各写怎么画的、多大、相对头像（没有头像就相对卡片）在哪儿
+  const origin = g.avatar ?? g.rect;
+  const marks = g.marks.slice(0, 12).map((m) => {
+    const w = n(m.box.right - m.box.left);
+    const h = n(m.box.bottom - m.box.top);
+    return `${m.sure ? '' : '认不出是不是线的 '}${m.outside ? '卡片外面的' : '卡片里的'}${DRAWN_TEXT[m.how]} ${w}×${h}，相对${g.avatar ? '头像' : '卡片'} x=${n(m.box.left - origin.left)} y=${n(m.box.top - origin.top)}`;
+  });
+  lines.push(marks.length ? `头像那一栏里细的 / 窄的东西：${marks.join('；')}${g.marks.length > 12 ? '；…' : ''}` : '头像那一栏里没有细的 / 窄的东西');
+  return lines.join('\n');
+}
+
+/** 卡片外面的结构：那一格的包装层（卡片本身只写一行）、和上一张之间隔着的块 */
+function outerSkeleton(v: CardView): string {
+  const g = v.geo;
+  let out = '';
+  if (g.cell !== v.card.article) out += `这张卡片外面的包装层：\n${skeleton(g.cell, { n: X_CONTEXT.diagOuterNodes }, ' ', v.card.article, g.avatar)}`;
+  if (g.between.length) out += `和上一张卡片之间隔着的块：\n${g.between.map((b) => skeleton(b, { n: X_CONTEXT.diagOuterNodes }, ' ', undefined, g.avatar)).join('')}`;
   return out;
 }
 
 /**
  * 一张卡片"长什么样"（不靠上面的认法，只数几样东西）：主页链接指向几个人、帖子链接指向几条、带 lang 的块几个、
  * role=link 的块几个、有颜色的细线几条、最前面的文字在不在链接里。用来挑几张结构不一样的卡片给出摘要。
+ * 读得出来的卡片再加上连接线那几样（DECISIONS §122）：是不是靠相邻卡片对出来的、看不出来的、线是怎么画的、头像那一栏里有没有别的东西。
  */
-function shapeOf(article: HTMLElement): { key: string; note: string; traits: string[] } {
+function shapeOf(article: HTMLElement, view: CardView | undefined): { key: string; note: string; traits: string[] } {
   const handles = new Set<string>();
   const statuses = new Set<string>();
   for (const a of article.querySelectorAll<HTMLAnchorElement>(SEL.link)) {
@@ -817,11 +1197,24 @@ function shapeOf(article: HTMLElement): { key: string; note: string; traits: str
     break;
   }
   const cap = (n: number, max: number): number => Math.min(n, max);
+  const s = view?.signals;
+  const extra = view ? view.geo.marks.length : 0;
   return {
-    key: [cap(handles.size, 3), cap(statuses.size, 3), cap(texts, 3), cap(roleLinks, 2), cap(lines, 2), lead].join('/'),
+    key: [cap(handles.size, 3), cap(statuses.size, 3), cap(texts, 3), cap(roleLinks, 2), cap(lines, 2), lead, s ? [s.borrowedAbove, s.borrowedBelow, s.connectorDoubt, view.drawn.join('+'), cap(extra, 2)].join(',') : ''].join('/'),
     note: `主页链接指向 ${handles.size} 人、帖子链接指向 ${statuses.size} 条、正文块 ${texts} 个、role=link 的块 ${roleLinks} 个、有颜色的细线 ${lines} 条${lead ? '' : '、最前面的文字不在链接里'}`,
     // 和"最普通的一张"不一样的地方：挑摘要时让每一样至少有一张
-    traits: [handles.size > 1 && '几个人', statuses.size > 1 && '几条帖子', texts > 1 && '几块正文', roleLinks > 0 && 'role=link', lines > 0 && '细线', !lead && '最前面的文字'].filter((t): t is string => !!t),
+    traits: [
+      handles.size > 1 && '几个人',
+      statuses.size > 1 && '几条帖子',
+      texts > 1 && '几块正文',
+      roleLinks > 0 && 'role=link',
+      lines > 0 && '细线',
+      !lead && '最前面的文字',
+      !!s && (s.borrowedAbove || s.borrowedBelow) && '对出来的线',
+      !!s && s.connectorAbove === null && `看不出来：${s.connectorDoubt}`,
+      ...(view?.drawn ?? []).filter((d) => d !== 'block').map((d) => `线：${d}`),
+      !!view && view.geo.between.length > 0 && '隔着空块',
+    ].filter((t): t is string => !!t),
   };
 }
 
@@ -841,37 +1234,40 @@ function diagnose(): XDiagReport {
     noAvatar: 0,
     noText: 0,
     signals: { repost: 0, reply: 0, quote: 0, above: 0, below: 0, stray: 0 },
+    connectors: { adjacent: 0, borrowedAbove: 0, borrowedBelow: 0, doubt: { avatar: 0, suspect: 0, neighbor: 0 }, drawn: { block: 0, border: 0, gradient: 0, pseudo: 0, outside: 0 } },
     placeErrors,
     lastError,
     sample: '',
   };
   // 设置里关着、或不在时间线上：什么都不读
   if (!report.enabled || !report.timeline) return report;
-  const seen: { article: HTMLElement; index: number; status: string; failed: boolean }[] = [];
-  for (const article of document.querySelectorAll<HTMLElement>(SEL.card)) {
+  const why = new Map<number, Miss | 'error'>();
+  const { articles, reads, views } = readAll((index, w) => why.set(index, w));
+  const viewOf = new Map(views.map((v) => [v.card.article, v]));
+  const screen = innerHeight;
+  const seen: { article: HTMLElement; index: number; status: string; failed: boolean; view: CardView | undefined; onScreen: boolean }[] = [];
+  articles.forEach((article, i) => {
     const index = ++report.articles;
     if (article.matches(SEL.cardMark)) report.marked++;
-    const why: { v?: Miss } = {};
-    let card: CardRead | undefined;
-    try {
-      card = readCard(article, (w) => (why.v = w));
-    } catch {
-      report.missing.error++;
-      seen.push({ article, index, status: '读不出骨架（读的时候出错）', failed: true });
-      continue;
-    }
-    if (!card) {
-      const miss = why.v ?? 'anchor';
+    const rect = article.getBoundingClientRect();
+    const onScreen = rect.bottom > 0 && rect.top < screen;
+    const view = reads[i] ? viewOf.get(article) : undefined;
+    if (!view) {
+      const miss = why.get(i) ?? 'anchor';
       report.missing[miss]++;
-      seen.push({ article, index, status: `读不出骨架（${miss === 'author' ? '认不出作者' : '找不到放徽章的位置'}）`, failed: true });
-      continue;
+      seen.push({ article, index, status: `读不出骨架（${miss === 'error' ? '读的时候出错' : miss === 'author' ? '认不出作者' : '找不到放徽章的位置'}）`, failed: true, view, onScreen });
+      return;
     }
+    const card = view.card;
     report.read++;
     report.author[card.via.author]++;
     report.anchor[card.via.anchor]++;
-    kinds[card.verdict.kind]++;
-    const g = card.signals;
-    if (g.connectorAbove === null) report.noAvatar++;
+    kinds[view.verdict.kind]++;
+    const g = view.signals;
+    if (g.connectorAbove === null) {
+      report.noAvatar++;
+      report.connectors.doubt[g.connectorDoubt || 'avatar']++;
+    }
     if (!card.text) report.noText++;
     if (g.repostContext) report.signals.repost++;
     if (g.replyRow) report.signals.reply++;
@@ -879,11 +1275,16 @@ function diagnose(): XDiagReport {
     if (g.connectorAbove) report.signals.above++;
     if (g.connectorBelow) report.signals.below++;
     if (g.strayContext) report.signals.stray++;
-    seen.push({ article, index, status: `读出来了，判为「${X_KIND_LABEL[card.verdict.kind]}」（${card.verdict.basis.join('；')}）`, failed: false });
-  }
+    if (view.adjacentToPrev) report.connectors.adjacent++;
+    if (g.borrowedAbove) report.connectors.borrowedAbove++;
+    if (g.borrowedBelow) report.connectors.borrowedBelow++;
+    for (const d of view.drawn) report.connectors.drawn[d]++;
+    seen.push({ article, index, status: `读出来了，判为「${X_KIND_LABEL[view.verdict.kind]}」（${view.verdict.basis.join('；')}）`, failed: false, view, onScreen });
+  });
   report.badges = document.querySelectorAll(`[${ATTR}="${HOST}"]`).length;
-  // 结构摘要：先给读不出来的一张；再挑"长得不一样"的——每次挑带着还没给过的特征最多的那张；还有名额就按样子不同的补上
-  const shaped = seen.map((c) => ({ ...c, ...shapeOf(c.article) }));
+  // 结构摘要：先给读不出来的一张；再挑"长得不一样"的——每次挑带着还没给过的特征最多的那张（一样多时先给屏幕上看得见的）；
+  // 再把屏幕上看得见的按顺序补上（标错的那几张多半就在你眼前，而且要连着上下两张一起看）；还有名额就按样子不同的补上
+  const shaped = seen.map((c) => ({ ...c, ...shapeOf(c.article, c.view) }));
   type Shaped = (typeof shaped)[number];
   const picked: Shaped[] = [];
   const keys = new Set<string>();
@@ -896,14 +1297,18 @@ function diagnose(): XDiagReport {
   };
   take(shaped.find((c) => c.failed));
   const fresh = (c: Shaped): number => c.traits.filter((t) => !covered.has(t)).length;
-  while (picked.length < X_CONTEXT.diagSamples) {
-    const best = shaped.filter((c) => !picked.includes(c) && fresh(c) > 0).sort((x, y) => fresh(y) - fresh(x) || x.index - y.index)[0];
+  while (picked.length < X_CONTEXT.diagSamples - X_CONTEXT.diagScreenSamples) {
+    const best = shaped.filter((c) => !picked.includes(c) && fresh(c) > 0).sort((x, y) => fresh(y) - fresh(x) || Number(y.onScreen) - Number(x.onScreen) || x.index - y.index)[0];
     if (!best) break;
     take(best);
   }
+  for (const c of shaped) if (c.onScreen && !picked.includes(c)) take(c);
   for (const c of shaped) if (!keys.has(`${c.failed}/${c.key}`)) take(c);
   report.sample = picked
-    .map((c) => `── 第 ${c.index} 张：${c.status}。${c.note}\n${skeleton(c.article, { n: X_CONTEXT.diagSampleNodes }, '')}`)
+    .map((c) => {
+      const head = `── 第 ${c.index} 张：${c.status}。${c.note}${c.onScreen ? '' : '（这一张不在屏幕上）'}`;
+      return `${head}\n${c.view ? `${geometryNote(c.view)}\n` : ''}${skeleton(c.article, { n: X_CONTEXT.diagSampleNodes }, '', undefined, c.view?.geo.avatar)}${c.view ? outerSkeleton(c.view) : ''}`;
+    })
     .join('\n')
     .slice(0, X_CONTEXT.diagSampleChars);
   return report;
@@ -933,6 +1338,7 @@ const observer = new MutationObserver((records) => {
   for (const r of records) {
     if (ours(r.target) || (r.type === 'childList' && [...r.addedNodes, ...r.removedNodes].every(ours))) continue;
     relevant = true;
+    // 卡片里面动了（DOM、class、style、链接、文字）：这一张重读。卡片外面动了（包装层、两张之间）：不用记——卡片外面的连接线和相邻关系每一轮都重新对
     const article = (r.target instanceof Element ? r.target : r.target.parentElement)?.closest<HTMLElement>(SEL.card);
     if (article) dirty.add(article);
   }
@@ -943,6 +1349,7 @@ function teardown(): void {
   if (dead) return;
   dead = true;
   observer.disconnect();
+  clearTimeout(settle);
   try {
     removeAll();
   } catch {
@@ -964,6 +1371,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && !dead && changes.settings) applySettings(changes.settings.newValue);
 });
 // 时间线往下滚出新卡片、切换"为你推荐 / 正在关注"、站内跳转（X 不重新加载页面）：都重新看一遍
-observer.observe(document.documentElement, { childList: true, subtree: true });
+// 不只看增删元素：连接线可能是换一个 class、改一下 style 才画出来的；X 复用同一个元素装另一条帖子时只改链接和文字
+observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'href'] });
 window.addEventListener('popstate', () => schedule());
+window.addEventListener('resize', () => schedule());
 schedule();
