@@ -1,6 +1,7 @@
 // 类型化的本地数据仓库：每个键一个 Store，读时补默认值，改时加锁。
 
 import { emptyStoryState, sanitizeStoryState, type StoryState } from '../core/story';
+import { emptyXAuthorState, sanitizeXAuthorState, type XAuthorState } from '../core/x-author';
 import { DEFAULT_FACTOR_WEIGHTS, DEFAULT_SETTINGS, DOUBAN, X_DEFAULTS_VERSION } from '../config/defaults';
 import { EMPTY_LEDGER, type QuotaLedger } from '../core/quota';
 import type { SearchCache } from '../core/cache';
@@ -287,6 +288,11 @@ export const stores = {
    * 同一个页面 cacheHours 小时内再打开直接显示，不再花钱
    */
   stories: new Store<StoryState>('stories', emptyStoryState, sanitizeStoryState),
+  /**
+   * X 作者背景的缓存（DECISIONS §124）：按 @用户名 存查到的背景摘要、来源、检索日期和花费，新查的在前，最多 X_CONTEXT.author.maxKept 位。
+   * 同一位作者 cacheDays 天内再解读直接用，不再搜索、不再收费。只有作者背景，没有帖子内容。
+   */
+  xAuthors: new Store<XAuthorState>('xAuthors', emptyXAuthorState, sanitizeXAuthorState),
   /** YouTube 授权：访问令牌、刷新令牌与续期状态（不进导出） */
   youtubeAuth: new Store<YouTubeAuthState | null>('youtubeAuth', () => null),
   /** 最近一次连接 / 重新授权：何时开始、是否结束、失败原因（不进导出） */

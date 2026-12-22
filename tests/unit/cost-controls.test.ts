@@ -237,7 +237,8 @@ describe('大模型调用经过账本', () => {
     const d = mergeSettings(undefined);
     expect(taskTier(d, 'xContext')).toBe('dedicated');
     expect(taskModel(d, 'xContext').model).toBe('claude-opus-5-6');
-    expect(Object.keys(LLM_TASKS).filter((t) => hasDedicatedModel(t as keyof typeof LLM_TASKS))).toEqual(['xContext']);
+    // 有专用模型这一档的只有 X 的两项：帖子解读，和它的第四项作者背景（DECISIONS §124，默认 claude-sonnet-5-6）
+    expect(Object.keys(LLM_TASKS).filter((t) => hasDedicatedModel(t as keyof typeof LLM_TASKS))).toEqual(['xContext', 'xAuthor']);
     // 主模型、省钱模型怎么改都不影响它；它怎么改也不影响别的任务
     const other = mergeSettings({ llm: { models: { anthropic: 'claude-sonnet-5-6' }, economyModels: { anthropic: 'x-cheap' } } });
     expect(taskModel(other, 'xContext').model).toBe('claude-opus-5-6');
@@ -283,12 +284,13 @@ describe('大模型调用经过账本', () => {
     const o = llmBudgetOutlook(d);
     expect(o.biggest.task).toBe('xContext');
     expect(o.biggest.holdUsd).toBeCloseTo(taskHoldUsd(d, 'xContext'), 6);
-    expect(o.dailyTypicalUsd).toBeGreaterThan(0.3);
-    expect(o.dailyTypicalUsd).toBeLessThan(0.4);
+    // 典型的一天：原来约 $0.34，加上新查 3 位作者的背景（DECISIONS §124，约 $0.085 一位）约 $0.59
+    expect(o.dailyTypicalUsd).toBeGreaterThan(0.55);
+    expect(o.dailyTypicalUsd).toBeLessThan(0.65);
     expect(o.tight).toBe(true);
-    expect(o.suggestUsd).toBe(1);
+    expect(o.suggestUsd).toBe(1.5);
     expect(llmBudgetOutlook(mergeSettings({ llm: { dailyBudgetUsd: o.suggestUsd } })).tight).toBe(false);
-    expect(llmBudgetOutlook(mergeSettings({ llm: { taskTiers: { xContext: 'economy', intent: 'economy' } } })).tight).toBe(false);
+    expect(llmBudgetOutlook(mergeSettings({ llm: { taskTiers: { xContext: 'economy', xAuthor: 'economy', intent: 'economy' } } })).tight).toBe(false);
   });
 
   it('每月估算（典型用量）：全用主模型 $7.81 → 默认分档 $3.69 → 全部省钱模型 $0.19', () => {

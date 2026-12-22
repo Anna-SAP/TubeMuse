@@ -391,3 +391,55 @@ export function xContextAnswer(user) {
   const thread = typeof d.thread === 'object' ? `串帖上文 ${d.thread.before.length} 条、下文 ${d.thread.after.length} 条` : '没有相邻的帖子';
   return { respondingTo, background: `类型是${d.type}；${thread}`, stance: `${d.post.author}${d.repostedBy ? `（由 ${d.repostedBy} 转发）` : ''}持质疑态度` };
 }
+
+/** 假搜索服务对这些 @用户名 的答法不同（别的一律"查到"）：e2e 据此核对"资料不足"和"对不上用户名"两种结局 */
+export const X_AUTHOR_CASES = { insufficient: 'replier', mismatch: 'answerer' };
+
+/**
+ * 假大模型对"X 作者背景"（带联网搜索工具，DECISIONS §124）的回答：照文档的响应结构回两次搜索、结论和带引用的正文。
+ * 把收到的 @用户名和显示名照实写进正文，e2e 据此核对发出去的内容；引用了 4 个网页（界面最多列 3 条）。
+ * @param {string} user
+ */
+export function xAuthorResearch(user) {
+  const d = JSON.parse(user.slice(user.indexOf('\n') + 1));
+  const handle = String(d.handle ?? '').replace(/^@/, '');
+  const name = String(d.displayName ?? '');
+  /** @type {(text: string, url?: string, title?: string) => Record<string, unknown>} */
+  const text = (t, url, title) => (url ? { type: 'text', text: t, citations: [{ type: 'web_search_result_location', url, title, encrypted_index: 'i', cited_text: t.slice(0, 40) }] } : { type: 'text', text: t });
+  /** @type {(id: string, query: string, results: { url: string; title: string }[]) => Record<string, unknown>[]} */
+  const search = (id, query, results) => [
+    { type: 'server_tool_use', id, name: 'web_search', input: { query } },
+    { type: 'web_search_tool_result', tool_use_id: id, content: results.map((r) => ({ type: 'web_search_result', url: r.url, title: r.title, encrypted_content: 'e', page_age: null })) },
+  ];
+  if (handle === X_AUTHOR_CASES.insufficient) {
+    return {
+      content: [...search('srvtoolu_a1', `@${handle}`, []), ...search('srvtoolu_a2', `${name} ${handle}`, []), ...search('srvtoolu_a3', `"${handle}" twitter`, []), text('结论：资料不足')],
+      usage: { input_tokens: 6000, output_tokens: 200, server_tool_use: { web_search_requests: 3 } },
+    };
+  }
+  if (handle === X_AUTHOR_CASES.mismatch) {
+    // 搜到的全是同名的另一个人：没有一个网页对得上这个 @用户名
+    const other = { url: 'https://people.example.edu/faculty/same-name', title: `${name} - Faculty` };
+    return {
+      content: [...search('srvtoolu_a1', name, [other]), text('结论：查到\n'), text(`${name} 是某大学的教授，研究机器学习。`, other.url, other.title)],
+      usage: { input_tokens: 8000, output_tokens: 600, server_tool_use: { web_search_requests: 1 } },
+    };
+  }
+  const profile = { url: `https://x.com/${handle}`, title: `${name} (@${handle}) / X` };
+  const news = { url: `https://news.example.com/profile/${handle}?utm_source=x&utm_medium=social`, title: `Who is ${name}?` };
+  const org = { url: `https://lab.example.org/team/${handle}`, title: 'Example Lab — Team' };
+  const blog = { url: `https://blog.example.net/${handle}/about`, title: 'About' };
+  return {
+    content: [
+      text('我先确认这个账号的身份。'),
+      ...search('srvtoolu_a1', `@${handle}`, [profile, news]),
+      ...search('srvtoolu_a2', `${name} ${handle}`, [org, blog]),
+      text('结论：查到\n'),
+      text(`${name} 是 Example Lab 的研究员（账号 @${handle}）。`, profile.url, profile.title),
+      text('在 X 上主要因为发模型评测的长串帖而被关注；', news.url, news.title),
+      text('据 Example Lab 官网的团队页，负责对齐评测；', org.url, org.title),
+      text('没有找到有可靠报道的争议。', blog.url, blog.title),
+    ],
+    usage: { input_tokens: 8000, output_tokens: 600, server_tool_use: { web_search_requests: 2 } },
+  };
+}

@@ -28,6 +28,7 @@
 
 import { DEFAULT_SETTINGS, X_CONTEXT } from '../config/defaults';
 import { X_PAGES } from '../config/endpoints';
+import { X_AUTHOR_LABEL, X_AUTHOR_MSG, sanitizeXAuthorReply, xAuthorKey, xAuthorNote, xAuthorWhyNote, type XAuthorReply } from '../core/x-author';
 import {
   X_CONTEXT_MSG,
   X_INTERPRET_LINES,
@@ -742,6 +743,54 @@ function remember(id: string, state: RunState): void {
   }
 }
 
+// ── 作者背景（第四项，DECISIONS §124）的状态：按 @用户名 记在这个标签页的内存里，同一位作者的几条帖子共用 ──
+// 查到的结果另由后台存在本机（7 天）；这里只是免得同一页里反复问后台
+
+type AuthorState =
+  | { status: 'pending' }
+  /** postId = 是点哪一条帖子时查的：别的帖子用到它时，照实写成"缓存结果"（那一次没有再搜索、没有再收费） */
+  | { status: 'done'; reply: Extract<XAuthorReply, { ok: true }>; postId: string; at: number }
+  | { status: 'failed'; message: string; hint?: string };
+
+const authors = new Map<string, AuthorState>();
+
+function rememberAuthor(key: string, state: AuthorState): void {
+  authors.delete(key);
+  authors.set(key, state);
+  for (const k of authors.keys()) {
+    if (authors.size <= X_CONTEXT.author.maxInTab) break;
+    if (authors.get(k)?.status !== 'pending') authors.delete(k);
+  }
+}
+
+/**
+ * 查这条帖子作者的背景：只在你点的这一条解读出来之后（或你点"重查作者背景"时），只把作者的显示名和 @用户名交给后台——帖子的内容不带。
+ * 转发的帖子查的是原作者，引用的帖子查的是引用者（都是卡片作者栏里的那个人）。
+ * 排在三项解读之后：每日预算不够两笔时先保住三项，三项没解读成也不白花搜索的钱。
+ * 这位作者在这个标签页里正在查、查到过（没过缓存期）的不再问；上次没查成的，只在 retry 时再试。
+ */
+function lookupAuthor(author: XAuthor, postId: string, retry: boolean): void {
+  if (dead || !alive()) return;
+  if (!settings.authorBackground || !author.handle) return;
+  const key = xAuthorKey(author.handle);
+  const known = authors.get(key);
+  if (known?.status === 'pending') return;
+  if (known?.status === 'done' && Date.now() - known.at < X_CONTEXT.author.cacheDays * 86_400_000) return;
+  if (known?.status === 'failed' && !retry) return;
+  rememberAuthor(key, { status: 'pending' });
+  schedule(0);
+  chrome.runtime
+    .sendMessage({ type: X_AUTHOR_MSG.lookup, author: { handle: author.handle, name: author.name } })
+    .then(
+      (raw: unknown) => sanitizeXAuthorReply(raw),
+      (): XAuthorReply => ({ ok: false, message: 'TubeMuse 刚更新或重新加载过', hint: '刷新这个页面后再点' }),
+    )
+    .then((reply) => {
+      rememberAuthor(key, reply.ok ? { status: 'done', reply, postId, at: Date.now() } : { status: 'failed', message: reply.message, ...(reply.hint ? { hint: reply.hint } : {}) });
+      schedule(0);
+    });
+}
+
 // ── 页面上我们加的东西：每张卡片一个 Shadow DOM 宿主（徽章、提示、按钮、结果）──
 
 const CSS = `
@@ -769,8 +818,14 @@ button[disabled] { cursor: default; opacity: .6; }
 :host([data-theme="dark"]) .panel .gap, :host([data-theme="dark"]) .panel .foot { color: #8b98a5; }
 .panel .err { color: #c0392b; }
 :host([data-theme="dark"]) .panel .err { color: #ff7b72; }
-.panel .tools { display: flex; gap: 8px; margin-top: 6px; font-size: 12px; color: #536471; }
-:host([data-theme="dark"]) .panel .tools { color: #8b98a5; }
+.panel .tools, .panel .atools { display: flex; gap: 8px; margin-top: 6px; font-size: 12px; color: #536471; }
+:host([data-theme="dark"]) .panel .tools, :host([data-theme="dark"]) .panel .atools { color: #8b98a5; }
+.panel .author { margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(120, 134, 148, .3); }
+.panel .src { font-size: 12px; color: #536471; }
+:host([data-theme="dark"]) .panel .src { color: #8b98a5; }
+.panel a { color: #1d9bf0; text-decoration: none; }
+.panel a:hover { text-decoration: underline; }
+.panel a:focus-visible { outline: 2px solid #1d9bf0; outline-offset: 1px; }
 [hidden] { display: none !important; }
 `;
 
@@ -782,6 +837,8 @@ interface Ui {
   panel: HTMLDivElement;
   /** 这个宿主现在属于哪条帖子（X 会复用元素） */
   id: string | undefined;
+  /** 这条帖子的作者（卡片作者栏里的那个人）：查作者背景用 */
+  author: XAuthor;
   /** 上一次画的内容：一样就不动页面 */
   painted: string;
 }
@@ -812,7 +869,7 @@ function makeUi(): Ui {
   const panel = el('div', 'panel');
   row.append(badge, hint, go);
   root.append(style, row, panel);
-  const ui: Ui = { host, badge, hint, go, panel, id: undefined, painted: '' };
+  const ui: Ui = { host, badge, hint, go, panel, id: undefined, author: { name: '', handle: '' }, painted: '' };
   go.addEventListener('click', () => onGo(ui));
   for (const type of ISOLATED) host.addEventListener(type, (e) => e.stopPropagation());
   uis.set(host, ui);
@@ -825,6 +882,70 @@ function toolButton(label: string, title: string, onClick: () => void): HTMLButt
   b.title = title;
   b.addEventListener('click', onClick);
   return b;
+}
+
+/**
+ * 第四项「作者背景」（DECISIONS §124）：和前三项分开的一块——那一段话、最多三条可以点开的来源、单独的一行小字（经联网搜索、检索日期，
+ * 或者是哪天的缓存结果）。来源链接只放 http / https 的，在新标签页打开，不把来路带过去。
+ */
+function authorParts(ui: Ui): HTMLElement[] {
+  if (!settings.authorBackground) return [];
+  const handle = ui.author.handle;
+  const line = (text: string, cls = 'author'): HTMLParagraphElement => {
+    const p = el('p', cls);
+    p.dataset.line = 'author';
+    p.append(el('b', undefined, `${X_AUTHOR_LABEL}：`), document.createTextNode(text));
+    return p;
+  };
+  if (!handle) return [line('没读到这条帖子作者的 @用户名，没有查')];
+  const state = authors.get(xAuthorKey(handle));
+  if (!state) {
+    // 解读这一条的时候作者背景还关着（或这个标签页里记的已经挤掉了）：不自动查，留一个按钮
+    const tools = el('div', 'atools');
+    const id = ui.id ?? '';
+    tools.append(toolButton('查作者背景', `联网搜索 @${handle} 的公开资料（只发显示名和用户名；${X_CONTEXT.author.cacheDays} 天内查过的不再搜）`, () => lookupAuthor(ui.author, id, true)));
+    return [tools];
+  }
+  if (state.status === 'pending') {
+    const p = line(`正在联网搜索 @${handle} 的公开资料（最多搜 ${X_CONTEXT.author.maxSearches} 次；只发了显示名和用户名，没有发帖子）…`, 'author foot');
+    p.dataset.author = 'pending';
+    return [p];
+  }
+  if (state.status === 'failed') {
+    const p = el('p', 'author err', `${X_AUTHOR_LABEL}没查成：${state.message}${state.hint ? `。${state.hint}` : ''}`);
+    p.dataset.line = 'author';
+    p.dataset.author = 'failed';
+    p.setAttribute('role', 'alert');
+    const tools = el('div', 'atools');
+    const id = ui.id ?? '';
+    tools.append(toolButton('重查作者背景', `再联网搜索一次 @${handle} 的公开资料（只发显示名和用户名；会花搜索的钱）`, () => lookupAuthor(ui.author, id, true)));
+    return [p, tools];
+  }
+  // 这位作者是点别的帖子时查的：这一条用的是现成的结果，照实写成缓存
+  const r = state.postId === ui.id ? state.reply : { ...state.reply, cached: true };
+  const main = line(`@${r.handle}——${r.summary}`);
+  main.dataset.author = r.status;
+  const parts: HTMLElement[] = [main];
+  if (r.sources.length) {
+    const src = el('p', 'src', '来源：');
+    src.dataset.authorSources = String(r.sources.length);
+    r.sources.forEach((s, i) => {
+      const a = el('a', undefined, s.title === s.site ? s.site : `${s.title}（${s.site}）`);
+      a.href = s.url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.title = s.url;
+      if (i) src.append(document.createTextNode(' · '));
+      src.append(a);
+    });
+    parts.push(src);
+  }
+  const why = xAuthorWhyNote(r);
+  if (why) parts.push(el('p', 'gap', why));
+  const foot = el('p', 'foot', xAuthorNote(r));
+  foot.dataset.authorFoot = r.cached ? 'cached' : 'fresh';
+  parts.push(foot);
+  return parts;
 }
 
 function paintPanel(ui: Ui, state: RunState | undefined): void {
@@ -842,7 +963,9 @@ function paintPanel(ui: Ui, state: RunState | undefined): void {
       parts.push(p);
     }
     for (const gap of state.reply.gaps) parts.push(el('p', 'gap', `注：缺少上下文——${gap}`));
-    parts.push(el('p', 'foot', xCostNote(state.reply)));
+    // 前三项的那一行小字照旧（只凭页面文字、没有联网核实）；开着作者背景时写明它说的是上面三项，和第四项的分开
+    parts.push(el('p', 'foot', `${settings.authorBackground ? '以上三项：' : ''}${xCostNote(state.reply)}`));
+    parts.push(...authorParts(ui));
     const tools = el('div', 'tools');
     tools.append(toolButton('重新解读（深挖）', '用同一个模型、更高的思考强度（high）再解读一遍：比第一次慢一些、贵一些（会再花一次钱）', () => run(ui, true)));
     parts.push(tools);
@@ -855,8 +978,10 @@ function paintPanel(ui: Ui, state: RunState | undefined): void {
 function paint(ui: Ui, v: CardView, theme: string): void {
   const c = { id: v.card.id, verdict: v.verdict };
   const state = c.id ? runs.get(c.id) : undefined;
-  const key = JSON.stringify([c.id, c.verdict, theme, state]);
+  const author = v.card.author;
+  const key = JSON.stringify([c.id, c.verdict, theme, state, settings.authorBackground, author, author.handle ? authors.get(xAuthorKey(author.handle)) : undefined]);
   ui.id = c.id;
+  ui.author = author;
   if (ui.painted === key) return;
   ui.painted = key;
   ui.host.dataset.theme = theme;
@@ -872,7 +997,7 @@ function paint(ui: Ui, v: CardView, theme: string): void {
   ui.go.title =
     state?.status === 'done'
       ? '解读结果留在这个标签页里，收起 / 展开不再花钱'
-      : '把这一条的正文、作者，和页面上读得到的引用原帖、回复对象、同一作者相邻的帖子发给你选的大模型，解读它在回应什么、梗或背景、作者立场（会花一点钱；只在你点的时候）';
+      : `把这一条的正文、作者，和页面上读得到的引用原帖、回复对象、同一作者相邻的帖子发给你选的大模型，解读它在回应什么、梗或背景、作者立场（会花一点钱；只在你点的时候）${settings.authorBackground ? '；另外联网搜索作者的背景（只发作者的显示名和 @用户名，7 天内查过的不再搜）' : ''}`;
   if (state) ui.host.dataset.state = state.status;
   else delete ui.host.dataset.state;
   paintPanel(ui, state);
@@ -909,6 +1034,7 @@ function run(ui: Ui, again: boolean): void {
   }
   remember(id, again ? { status: 'pending', deep: true } : { status: 'pending' });
   schedule(0);
+  const author = input.post.author;
   chrome.runtime
     .sendMessage({ type: X_CONTEXT_MSG.interpret, input, deep: again })
     .then(
@@ -918,6 +1044,8 @@ function run(ui: Ui, again: boolean): void {
     .then((reply) => {
       remember(id, reply.ok ? { status: 'done', reply, open: true } : { status: 'failed', message: reply.message, ...(reply.hint ? { hint: reply.hint } : {}) });
       schedule(0);
+      // 第四项：三项解读出来之后再查作者背景——另一次调用，只带作者的显示名和 @用户名（上次没查成的，这次再试）
+      if (reply.ok) lookupAuthor(author, id, true);
     });
 }
 

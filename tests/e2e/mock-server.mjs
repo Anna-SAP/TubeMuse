@@ -10,7 +10,7 @@ import { igMediaSeconds, igPage } from './ig-pages.mjs';
 import { kubbMediaSeconds, kubbPage } from './kubb-pages.mjs';
 import { shortsMediaSeconds, shortsPage } from './shorts-pages.mjs';
 import { xMediaSeconds, xPage } from './x-pages.mjs';
-import { xContextAnswer, xTimelinePage } from './x-timeline-pages.mjs';
+import { xAuthorResearch, xContextAnswer, xTimelinePage } from './x-timeline-pages.mjs';
 import { xhsMediaSeconds, xhsPage } from './xhs-pages.mjs';
 import { gmailPage } from './email-pages.mjs';
 import { storyBriefAnswer, storyPage, storyResearchContent } from './story-pages.mjs';
@@ -1002,6 +1002,11 @@ export function startMockServer() {
         const b = JSON.parse(body || '{}');
         // 故事的联网调研：带着 web search 工具。照文档的响应结构回一段带搜索结果和引用的笔记，用量里带搜索次数
         if (Array.isArray(b.tools) && b.tools.some((/** @type {{ type?: string }} */ t) => String(t.type ?? '').startsWith('web_search'))) {
+          // X 作者背景（DECISIONS §124）：同一条联网搜索通道，另一种答法
+          if (String(b.system ?? '').includes('X 作者背景核查员')) {
+            const a = xAuthorResearch(String(b.messages?.[0]?.content ?? ''));
+            return send(200, { id: 'msg_e2e_xauthor', type: 'message', role: 'assistant', model: b.model, content: a.content, stop_reason: 'end_turn', stop_sequence: null, container: null, usage: a.usage });
+          }
           return send(200, {
             id: 'msg_e2e_research',
             type: 'message',

@@ -33,7 +33,7 @@ export interface JsonRequest {
 export interface LlmUsage {
   inputTokens: number;
   outputTokens: number;
-  /** 服务方自带的联网搜索做了几次（每次另收费；只有"故事调研"会用到） */
+  /** 服务方自带的联网搜索做了几次（每次另收费；"故事调研"和"X 作者背景"会用到） */
   webSearches?: number;
 }
 
@@ -48,7 +48,24 @@ export interface ResearchRequest {
   maxSearches: number;
   maxOutputTokens: number;
   effort: LlmEffort;
+  /** 这一次请求最长等多久；不写用 STORY.researchTimeoutMs */
+  timeoutMs?: number;
+  /** 服务方说"这一轮还没做完"（pause_turn）时最多接着做几次；不写用 STORY.maxContinuations */
+  maxContinuations?: number;
+  /** 被拒绝、被截断时怎么跟用户说（不写用"故事调研"的说法）：别的任务（X 作者背景）用自己的话 */
+  wording?: { refused: ResearchWording; truncated: ResearchWording };
 }
+
+export interface ResearchWording {
+  message: string;
+  hint: string;
+}
+
+/** 故事调研的说法（默认） */
+const STORY_WORDING: { refused: ResearchWording; truncated: ResearchWording } = {
+  refused: { message: '模型拒绝调研这个页面', hint: '换一个页面，或者把要查的部分选中后再试' },
+  truncated: { message: '调研笔记写到一半被截断了', hint: '再试一次；或者在设置页把"故事调研"换成主模型' },
+};
 
 export interface LlmClient {
   provider: LlmProvider;
@@ -299,6 +316,7 @@ export function createAnthropicClient(cfg: LlmConfig): LlmClient {
       usage.webSearches = (usage.webSearches ?? 0) + (u?.server_tool_use?.web_search_requests ?? 0);
     };
     const billed = () => usage.inputTokens + usage.outputTokens + (usage.webSearches ?? 0) > 0;
+    const wording = req.wording ?? STORY_WORDING;
     try {
       const messages: Anthropic.Beta.Messages.BetaMessageParam[] = [{ role: 'user', content: wellFormed(req.user) }];
       const blocks: Anthropic.Beta.Messages.BetaContentBlock[] = [];
@@ -319,7 +337,7 @@ export function createAnthropicClient(cfg: LlmConfig): LlmClient {
                 betas: [ANTHROPIC_FALLBACK.beta],
                 fallbacks: ANTHROPIC_FALLBACK.fallbacks,
               },
-              { timeout: STORY.researchTimeoutMs },
+              { timeout: req.timeoutMs ?? STORY.researchTimeoutMs },
             ),
           // 服务方明确拒绝（没有计费）时重试这一次请求；接着做的那几次也一样，只重试被拒的那一次，不重复前面的
           () => true,
@@ -327,11 +345,11 @@ export function createAnthropicClient(cfg: LlmConfig): LlmClient {
         add(res.usage);
         blocks.push(...res.content);
         container = res.container?.id ?? container;
-        if (res.stop_reason === 'refusal') throw new AppError('llm', '模型拒绝调研这个页面', '换一个页面，或者把要查的部分选中后再试');
-        if (res.stop_reason === 'max_tokens') throw new AppError('llm', '调研笔记写到一半被截断了', '再试一次；或者在设置页把"故事调研"换成主模型');
+        if (res.stop_reason === 'refusal') throw new AppError('llm', wording.refused.message, wording.refused.hint);
+        if (res.stop_reason === 'max_tokens') throw new AppError('llm', wording.truncated.message, wording.truncated.hint);
         if (res.stop_reason !== 'pause_turn') break;
         // 服务方说这一轮还没做完（搜索循环到了上限）：把这一段原样交回去，让它接着做；最多接几次
-        if (turn >= STORY.maxContinuations) {
+        if (turn >= (req.maxContinuations ?? STORY.maxContinuations)) {
           paused = true;
           break;
         }
@@ -444,6 +462,7 @@ export function createOpenAIClient(cfg: LlmConfig): LlmClient {
   };
   const research = async (req: ResearchRequest): Promise<{ raw: ResearchRaw; usage: LlmUsage }> => {
     let usage: LlmUsage | undefined;
+    const wording = req.wording ?? STORY_WORDING;
     try {
       return await withOneRetry(async () => {
         const res = await client.responses.create(
@@ -459,12 +478,12 @@ export function createOpenAIClient(cfg: LlmConfig): LlmClient {
             ...(supportsReasoningEffort(cfg.model) ? { reasoning: { effort: req.effort } } : {}),
             store: false,
           },
-          { timeout: STORY.researchTimeoutMs },
+          { timeout: req.timeoutMs ?? STORY.researchTimeoutMs },
         );
         const raw = openaiResearchRaw(res.output ?? []);
         usage = { inputTokens: res.usage?.input_tokens ?? 0, outputTokens: res.usage?.output_tokens ?? 0, webSearches: raw.searches };
-        if (raw.refused) throw new AppError('llm', '模型拒绝调研这个页面', '换一个页面，或者把要查的部分选中后再试');
-        if (res.status === 'incomplete') throw new AppError('llm', `OpenAI 的调研没有做完（${res.incomplete_details?.reason ?? '未知原因'}）`, '再试一次；或者在设置页把"故事调研"换成主模型');
+        if (raw.refused) throw new AppError('llm', wording.refused.message, wording.refused.hint);
+        if (res.status === 'incomplete') throw new AppError('llm', `OpenAI 的调研没有做完（${res.incomplete_details?.reason ?? '未知原因'}）`, wording.truncated.hint);
         return { raw: raw.raw, usage };
       }, (e) => mapLlmError(e, 'openai', cfg.model, cfg.apiKey).kind !== 'llm_quota');
     } catch (e) {

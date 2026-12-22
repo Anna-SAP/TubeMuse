@@ -29,11 +29,12 @@ import { subtitles } from './parts/subtitles.mjs';
 import { suno } from './parts/suno.mjs';
 import { today } from './parts/today.mjs';
 import { voiceSwap } from './parts/voice-swap.mjs';
+import { xAuthor } from './parts/x-author.mjs';
 import { xContext } from './parts/x-context.mjs';
 import { xyz } from './parts/xyz.mjs';
 
 /** @type {Record<string, (t: import('./harness.mjs').Harness) => Promise<void>>} */
-const PARTS = { core, subtitles, clips, emails, muse, 'muse-chats': museChats, settings, xyz, dub, 'dub-full': dubFull, story, bili, suno, qqmusic, favorites, today, 'voice-swap': voiceSwap, 'x-context': xContext };
+const PARTS = { core, subtitles, clips, emails, muse, 'muse-chats': museChats, settings, xyz, dub, 'dub-full': dubFull, story, bili, suno, qqmusic, favorites, today, 'voice-swap': voiceSwap, 'x-context': xContext, 'x-author': xAuthor };
 /** @type {Record<string, string[]>} */
 const SHARDS = JSON.parse(readFileSync(new URL('./shards.json', import.meta.url), 'utf8'));
 

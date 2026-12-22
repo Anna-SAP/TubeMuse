@@ -795,13 +795,34 @@ try {
   await b.exec(`document.getElementById(arguments[0]).querySelector('[data-tubemuse="x-context"]').shadowRoot.querySelector('.row button').click(); return true;`, [X_TL.t2.el]);
   const xLines = /** @type {string[]} */ (
     await b.waitFor(
-      `const r = document.getElementById(arguments[0]).querySelector('[data-tubemuse="x-context"]').shadowRoot; const ps = [...r.querySelectorAll('.panel p[data-line]')].map((p) => p.textContent); return ps.length === 3 ? ps : false;`,
-      { args: [X_TL.t2.el], timeout: 20_000, what: '三行解读结果' },
+      `const r = document.getElementById(arguments[0]).querySelector('[data-tubemuse="x-context"]').shadowRoot; const ps = [...r.querySelectorAll('.panel p[data-line]')].map((p) => p.textContent); return ps.length === 4 && r.querySelector('.panel p[data-author="found"]') ? ps : false;`,
+      { args: [X_TL.t2.el], timeout: 20_000, what: '三行解读结果和第四项作者背景' },
     )
   );
   check(
     xLines[0]?.startsWith('在回应什么：') === true && xLines[1]?.startsWith('梗或背景是什么：') === true && xLines[2]?.startsWith('作者立场是什么：') === true && xLines[1].includes('串帖上文 1 条、下文 1 条'),
     `固定三行，串帖里同一作者相邻的两条一并带上了：${xLines[1]}`,
+  );
+  // 第四项「作者背景」（DECISIONS §124，默认开着）：三项出来之后联网查作者，只发显示名和 @用户名
+  const xAuthorReqs = requests.filter((r) => r.path === '/anthropic/v1/messages' && r.body.includes('X 作者背景核查员'));
+  const xAuthorBody = JSON.parse(xAuthorReqs[0]?.body ?? '{}');
+  check(
+    xLines[3]?.startsWith(`作者背景：@${X_TL.t2.user}——${X_TL.t2.name} 是 Example Lab 的研究员`) === true &&
+      xAuthorReqs.length === 1 &&
+      xAuthorBody.messages?.[0]?.content === `要核查的 X 账号（JSON）：\n${JSON.stringify({ handle: `@${X_TL.t2.user}`, displayName: X_TL.t2.name })}` &&
+      xAuthorBody.tools?.[0]?.max_uses === 3 &&
+      !xAuthorReqs[0]?.body.includes(String(X_TL.t2.text).slice(0, 8)),
+    `第四项"作者背景"：联网搜索（最多 3 次），发出去的只有显示名和 @用户名：${xLines[3]?.slice(0, 40)}…`,
+  );
+  const xAuthorUi = /** @type {{ links: number; rel: boolean; foots: string[] }} */ (
+    await b.exec(
+      `const r = document.getElementById(arguments[0]).querySelector('[data-tubemuse="x-context"]').shadowRoot; const as = [...r.querySelectorAll('.panel p.src a')]; return { links: as.length, rel: as.every((a) => a.target === '_blank' && a.rel === 'noopener noreferrer' && /^https:/.test(a.href)), foots: [...r.querySelectorAll('.panel p.foot')].map((p) => p.textContent) };`,
+      [X_TL.t2.el],
+    )
+  );
+  check(
+    xAuthorUi.links === 3 && xAuthorUi.rel && xAuthorUi.foots.length === 2 && xAuthorUi.foots[0]?.startsWith('以上三项：') === true && xAuthorUi.foots[0].includes('没有联网核实') && xAuthorUi.foots[1]?.startsWith('作者背景经联网搜索') === true,
+    `来源链接 3 条（新标签页打开），两行小字分开标注：${xAuthorUi.foots[1]}`,
   );
   const xLlm = requests.filter((r) => r.path === '/anthropic/v1/messages' && r.body.includes('X 帖子解读员'));
   check(xLlm.length === 1 && !xLlm[0]?.body.includes('/status/') && !xLlm[0]?.body.includes(X_TL.quote.text.slice(0, 20)), '点一次只发一个请求；不带帖子链接，时间线上别的帖子不发');

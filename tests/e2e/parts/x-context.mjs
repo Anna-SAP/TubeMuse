@@ -36,7 +36,13 @@ export async function xContext(t) {
   const xModelNote = (await options.getByTestId('xcontext-model').textContent()) ?? '';
   check(xModelNote.includes('claude-opus-5-6') && xModelNote.includes('medium') && xModelNote.includes('high'), `"25. X 上下文解读"写着现在用哪个模型、两档思考强度：${xModelNote.slice(0, 90)}`);
   const tight = (await options.getByTestId('llm-budget-tight').textContent()) ?? '';
-  check(tight.includes('X 帖子解读') && tight.includes('调高') && /\$1\.00/.test(tight) && tight.includes('Console'), `默认每日上限 $0.5 可能不够：设置页写明会怎样、可以调高到多少（${tight.slice(0, 60)}…）`);
+  check(tight.includes('X 帖子解读') && tight.includes('调高') && /\$1\.50/.test(tight) && tight.includes('Console'), `默认每日上限 $0.5 可能不够：设置页写明会怎样、可以调高到多少（${tight.slice(0, 60)}…）`);
+
+  console.log('\n[X 上下文解读：第四项「作者背景」（DECISIONS §124）默认开着，有自己的模型；这一节先关掉它测三项解读——关掉后回到三项、不联网。开着的见 x-author]');
+  check(await options.getByTestId('xcontext-author').isChecked(), '设置页"解读时联网查作者背景"默认勾着');
+  check((await options.getByTestId('tier-xAuthor').inputValue()) === 'dedicated' && (await options.getByTestId('task-model-xAuthor').inputValue()) === 'claude-sonnet-5-6', '"1. 大模型"里"X 作者背景"用专用模型，默认 claude-sonnet-5-6');
+  check((await options.getByTestId('task-model-xContext').inputValue()) === 'claude-opus-5-6', '三项解读用的模型没有跟着变');
+  await options.getByTestId('xcontext-author').uncheck();
 
   // ───────────────────────── 徽章 ─────────────────────────
   console.log('\n[X 上下文解读：打开首页时间线 → 每张卡片一个类型徽章，只凭结构判定]');
@@ -158,6 +164,7 @@ export async function xContext(t) {
   check((await line(X_TL.quote.el, 'respondingTo')).includes(`在回应 ${X_TL.quote.quote?.name}（@${X_TL.quote.quote?.user}） 的帖子：${X_TL.quote.quote?.text}`), `"在回应什么"：${await line(X_TL.quote.el, 'respondingTo')}`);
   check((await line(X_TL.quote.el, 'background')).includes('类型是引用') && (await line(X_TL.quote.el, 'stance')).includes('持质疑态度'), '"梗或背景是什么""作者立场是什么"各一行');
   check(!p1.includes('缺少上下文'), '上下文都读到了：不加"缺少上下文"的注');
+  check(!p1.includes('作者背景') && !p1.includes('以上三项') && llmReqs().every((r) => !r.body.includes('X 作者背景核查员')), '作者背景关着：只有三项，没有第四项，也没有发联网搜索的请求');
   check(p1.includes('没有联网核实') && /\$0\.\d+/.test(p1), `结果下面写着用的模型、花费，以及"没有联网核实"：${p1.slice(-80)}`);
   const first = lastBody();
   check(first.model === 'claude-opus-5-6' && first.output_config?.effort === 'medium', `第一次解读：${first.model}，思考强度 ${first.output_config?.effort}`);
@@ -201,7 +208,8 @@ export async function xContext(t) {
   console.log('\n[X 上下文解读：在设置里把这一项改用 Sonnet 5.6 → 下一次解读就用它；改回默认]');
   await options.bringToFront();
   await options.getByTestId('task-model-xContext').selectOption('claude-sonnet-5-6');
-  await options.waitForFunction(() => (document.querySelector('[data-testid="xcontext-model"]')?.textContent ?? '').includes('claude-sonnet-5-6'), null, { timeout: 5000 });
+  // 等"1. 大模型"那一行的小字跟着变（"25."那一段的说明里本来就写着 claude-sonnet-5-6 这个名字，不能拿它当"改好了"的信号）
+  await options.waitForFunction(() => (document.querySelector('[data-testid="tier-note-xContext"]')?.textContent ?? '').includes('claude-sonnet-5-6'), null, { timeout: 5000 });
   check(((await options.getByTestId('xcontext-model').textContent()) ?? '').includes('claude-sonnet-5-6') && ((await options.getByTestId('tier-note-xContext').textContent()) ?? '').includes('claude-sonnet-5-6'), '设置页两处都显示改成了 claude-sonnet-5-6');
   await page.bringToFront();
   await page.locator(`#${X_TL.quote.el} ${HOST} .panel .tools button`).click();
