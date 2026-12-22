@@ -1277,8 +1277,22 @@ export const X_CONTEXT = {
   author: {
     /** 一次最多搜几次（每次另收费，见 WEB_SEARCH_USD_PER_CALL）：先对上身份，再查身份和口碑 */
     maxSearches: 3,
-    /** 同一个 @用户名 多少天内直接用本机存着的结果 */
+    /**
+     * 作者背景的搜索直接调用，不走"动态过滤"（DECISIONS §125）：web_search_20260209 默认让大模型在代码执行里调搜索，
+     * 搜索结果先进代码、不直接进大模型的上下文——回答里带不上可以核对的引用，而"必须有引用"是这一项的底线。
+     * 直接调用时搜索结果原样进上下文，引用照文档"总是开着"；代价是进上下文的网页内容多一些
+     */
+    directSearch: true,
+    /** 同一个 @用户名 多少天内直接用本机存着的结果（只对"查到"的） */
     cacheDays: 7,
+    /**
+     * "公开资料不足"只在本机记这么多小时（DECISIONS §125，用户要求：不缓存或最多 1 天，免得一次误判锁死一周）：
+     * 这期间再点这位作者的帖子不重复花搜索的钱；结果下面有"重查作者背景"，随时可以不等
+     */
+    insufficientCacheHours: 24,
+    /** 诊断里每条搜索词最多留多少字、最多留几条（搜索词是大模型照显示名和 @用户名 拟的，不含帖子内容） */
+    diagQueryMaxChars: 80,
+    diagMaxQueries: 6,
     /** 结果下面最多列几条来源 */
     maxSources: 3,
     /** 提示词里要的长度（比前三项略长，但不是人物小传）；summaryMaxChars 是解析时的硬上限 */
@@ -1391,7 +1405,7 @@ export const LLM_TASKS = {
   // X 作者背景（DECISIONS §124）：解读时另外联网搜索作者是谁、口碑如何，最多搜 3 次；查过的作者 7 天内不再搜，所以按一天 3 位新作者估。
   // 输入里大半是搜到的网页内容（和故事调研同一个量级：一次搜索带回几千 token）；输出是一段约 200 字的话加上 medium 强度的思考。
   // 默认专用模型 Sonnet 5.6：照着搜到的网页写、不凭记忆写，贵在输入量；这样一次点击（解读 + 作者背景）典型约 $0.12
-  xAuthor: { label: 'X 作者背景（联网搜索）', tier: 'dedicated', maxOutputTokens: 6_000, typical: { inputTokens: 20_000, outputTokens: 1_500, perDay: 3, searches: 3 } },
+  xAuthor: { label: 'X 作者背景（联网搜索）', tier: 'dedicated', maxOutputTokens: 6_000, typical: { inputTokens: 30_000, outputTokens: 1_500, perDay: 3, searches: 2 } },
   ping: { label: '测试连接', tier: 'main', maxOutputTokens: 500, typical: { inputTokens: 40, outputTokens: 20, perDay: 0 } },
 } as const satisfies Record<string, { label: string; tier: LlmTier; maxOutputTokens: number; typical: { inputTokens: number; outputTokens: number; perDay: number; searches?: number } }>;
 

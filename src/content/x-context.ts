@@ -28,7 +28,7 @@
 
 import { DEFAULT_SETTINGS, X_CONTEXT } from '../config/defaults';
 import { X_PAGES } from '../config/endpoints';
-import { X_AUTHOR_LABEL, X_AUTHOR_MSG, sanitizeXAuthorReply, xAuthorKey, xAuthorNote, xAuthorWhyNote, type XAuthorReply } from '../core/x-author';
+import { X_AUTHOR_LABEL, X_AUTHOR_MSG, sanitizeXAuthorReply, xAuthorDiagNote, xAuthorKey, xAuthorNote, xAuthorTtlMs, xAuthorWhyNote, type XAuthorReply } from '../core/x-author';
 import {
   X_CONTEXT_MSG,
   X_INTERPRET_LINES,
@@ -767,20 +767,21 @@ function rememberAuthor(key: string, state: AuthorState): void {
  * 查这条帖子作者的背景：只在你点的这一条解读出来之后（或你点"重查作者背景"时），只把作者的显示名和 @用户名交给后台——帖子的内容不带。
  * 转发的帖子查的是原作者，引用的帖子查的是引用者（都是卡片作者栏里的那个人）。
  * 排在三项解读之后：每日预算不够两笔时先保住三项，三项没解读成也不白花搜索的钱。
- * 这位作者在这个标签页里正在查、查到过（没过缓存期）的不再问；上次没查成的，只在 retry 时再试。
+ * 这位作者在这个标签页里正在查、查过（还在有效期里：查到的 7 天，资料不足的 1 天）的不再问；上次没查成的，只在 retry 时再试。
+ * fresh = 你点了"重查作者背景"：不用本机存着的结果，重新搜索（DECISIONS §125）。
  */
-function lookupAuthor(author: XAuthor, postId: string, retry: boolean): void {
+function lookupAuthor(author: XAuthor, postId: string, retry: boolean, fresh = false): void {
   if (dead || !alive()) return;
   if (!settings.authorBackground || !author.handle) return;
   const key = xAuthorKey(author.handle);
   const known = authors.get(key);
   if (known?.status === 'pending') return;
-  if (known?.status === 'done' && Date.now() - known.at < X_CONTEXT.author.cacheDays * 86_400_000) return;
+  if (known?.status === 'done' && !fresh && Date.now() - (known.reply.checkedAt || known.at) < xAuthorTtlMs(known.reply.status)) return;
   if (known?.status === 'failed' && !retry) return;
   rememberAuthor(key, { status: 'pending' });
   schedule(0);
   chrome.runtime
-    .sendMessage({ type: X_AUTHOR_MSG.lookup, author: { handle: author.handle, name: author.name } })
+    .sendMessage({ type: X_AUTHOR_MSG.lookup, author: { handle: author.handle, name: author.name }, ...(fresh ? { fresh: true } : {}) })
     .then(
       (raw: unknown) => sanitizeXAuthorReply(raw),
       (): XAuthorReply => ({ ok: false, message: 'TubeMuse 刚更新或重新加载过', hint: '刷新这个页面后再点' }),
@@ -945,6 +946,25 @@ function authorParts(ui: Ui): HTMLElement[] {
   const foot = el('p', 'foot', xAuthorNote(r));
   foot.dataset.authorFoot = r.cached ? 'cached' : 'fresh';
   parts.push(foot);
+  if (r.status === 'insufficient') {
+    // 资料不足：一行诊断（卡在哪一道底线、搜了几次、返回几个网页、带了几处引用），和一个不用等缓存过期的"重查"
+    const diag = xAuthorDiagNote(r);
+    if (diag) {
+      const p = el('p', 'foot', diag);
+      p.dataset.authorDiag = r.why ?? 'model';
+      parts.push(p);
+    }
+    const tools = el('div', 'atools');
+    const id = ui.id ?? '';
+    tools.append(
+      toolButton(
+        '重查作者背景',
+        `不用本机记着的这次结果（资料不足只记 ${X_CONTEXT.author.insufficientCacheHours} 小时），再联网搜索一次 @${handle} 的公开资料（只发显示名和用户名；会再花一次搜索的钱）`,
+        () => lookupAuthor(ui.author, id, true, true),
+      ),
+    );
+    parts.push(tools);
+  }
   return parts;
 }
 

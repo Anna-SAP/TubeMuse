@@ -803,7 +803,7 @@ try {
     xLines[0]?.startsWith('在回应什么：') === true && xLines[1]?.startsWith('梗或背景是什么：') === true && xLines[2]?.startsWith('作者立场是什么：') === true && xLines[1].includes('串帖上文 1 条、下文 1 条'),
     `固定三行，串帖里同一作者相邻的两条一并带上了：${xLines[1]}`,
   );
-  // 第四项「作者背景」（DECISIONS §124，默认开着）：三项出来之后联网查作者，只发显示名和 @用户名
+  // 第四项「作者背景」（DECISIONS §124、§125，默认开着）：三项出来之后联网查作者，只发显示名和 @用户名
   const xAuthorReqs = requests.filter((r) => r.path === '/anthropic/v1/messages' && r.body.includes('X 作者背景核查员'));
   const xAuthorBody = JSON.parse(xAuthorReqs[0]?.body ?? '{}');
   check(
@@ -811,8 +811,9 @@ try {
       xAuthorReqs.length === 1 &&
       xAuthorBody.messages?.[0]?.content === `要核查的 X 账号（JSON）：\n${JSON.stringify({ handle: `@${X_TL.t2.user}`, displayName: X_TL.t2.name })}` &&
       xAuthorBody.tools?.[0]?.max_uses === 3 &&
+      xAuthorBody.tools?.[0]?.allowed_callers?.[0] === 'direct' &&
       !xAuthorReqs[0]?.body.includes(String(X_TL.t2.text).slice(0, 8)),
-    `第四项"作者背景"：联网搜索（最多 3 次），发出去的只有显示名和 @用户名：${xLines[3]?.slice(0, 40)}…`,
+    `第四项"作者背景"：联网搜索（最多 3 次，直接调用），发出去的只有显示名和 @用户名：${xLines[3]?.slice(0, 40)}…`,
   );
   const xAuthorUi = /** @type {{ links: number; rel: boolean; foots: string[] }} */ (
     await b.exec(

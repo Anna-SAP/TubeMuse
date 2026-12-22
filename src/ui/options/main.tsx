@@ -973,10 +973,10 @@ function App() {
         <p class="muted small" data-testid="xcontext-author-note">
           点「解读」时另外查这条帖子的作者：这个人是谁（公开的职业身份、所属机构或代表作）、在 X 上主要以什么出名、口碑如何（只写有出处的公开评价和有可靠报道的争议），作为第四项「作者背景」显示在三项解读下面，附最多 {X_CONTEXT.author.maxSources}{' '}
           条来源链接。转发的帖子查原作者，引用的帖子查引用者。这一项必须联网：由大模型用服务方自带的联网搜索去查（最多搜 {X_CONTEXT.author.maxSearches} 次，每次另收 ${WEB_SEARCH_USD_PER_CALL[settings.llm.provider].toFixed(2)}
-          ，搜到的网页内容按输入计费），发出去的只有作者的显示名和 @用户名——帖子的正文、链接、互动数据和你的账号都不发。搜到的网页里没有一条对得上这个 @用户名、或者没有可以核对的来源时，写"公开资料不足，无法确认其身份与口碑"，不猜。前三项仍然不联网，两处的小字分开标注。
+          ，搜到的网页内容按输入计费），发出去的只有作者的显示名和 @用户名——帖子的正文、链接、互动数据和你的账号都不发。搜到的、引用的网页里没有一条对得上这个 @用户名，或者整次回答里没有一处可以核对的引用时，写"公开资料不足，无法确认其身份与口碑"，不猜；下面附一行诊断（搜了几次和搜索词、返回几个网页、带了几处引用、卡在哪一道），旁边有"重查作者背景"。前三项仍然不联网，两处的小字分开标注。
         </p>
         <p class="muted small" data-testid="xcontext-author-model">
-          作者背景现在用的模型：<code>{taskModel(settings, 'xAuthor').model}</code>（在上面"1. 大模型"的"X 作者背景"那一项里改）。新查一位作者通常约 ${taskTypicalUsd(settings, 'xAuthor').toFixed(3)}，调用前按最坏情况（搜满 {X_CONTEXT.author.maxSearches}{' '}
+          作者背景现在用的模型：<code>{taskModel(settings, 'xAuthor').model}</code>（在上面"1. 大模型"的"X 作者背景"那一项里改）。新查一位作者通常约 ${taskTypicalUsd(settings, 'xAuthor').toFixed(3)}（多数账号搜两次；搜满 {X_CONTEXT.author.maxSearches} 次时更贵，实际花费写在每次结果下面），调用前按最坏情况（搜满 {X_CONTEXT.author.maxSearches}{' '}
           次、输出写满）预扣，预算不够时这一项不查并说明，前三项照常。
         </p>
         <label class="inline">
@@ -1205,7 +1205,7 @@ function xAuthorHoldUsd(settings: Settings): number {
   return worstCaseResearchUsd(provider, model, 'xAuthor', 'x'.repeat(2_000), '', X_CONTEXT.author.maxSearches);
 }
 
-/** 本机存着多少位作者的背景，和清除它们的按钮（DECISIONS §124） */
+/** 本机存着多少位作者的背景，和清除它们的按钮（DECISIONS §124、§125） */
 function XAuthorCache() {
   const state = useStore(stores.xAuthors);
   const [note, setNote] = useState<string>();
@@ -1224,7 +1224,7 @@ function XAuthorCache() {
       </button>
       <span class="muted small" data-testid="xcontext-author-cache">
         {note ??
-          `本机存着 ${n} 位作者的背景（按 @用户名，只有背景摘要、来源和检索日期，没有帖子内容）。同一位作者 ${X_CONTEXT.author.cacheDays} 天内再解读直接用，不再搜索、不再收费，结果下面注明是哪天的缓存；随"导出全部数据"和"清空"。`}
+          `本机存着 ${n} 位作者的背景（按 @用户名，只有背景摘要、来源、检索日期和那次检索的诊断，没有帖子内容）。查到的同一位作者 ${X_CONTEXT.author.cacheDays} 天内再解读直接用，不再搜索、不再收费，结果下面注明是哪天的缓存；"公开资料不足"的只记 ${X_CONTEXT.author.insufficientCacheHours} 小时，结果下面可以直接重查；随"导出全部数据"和"清空"。`}
       </span>
     </div>
   );

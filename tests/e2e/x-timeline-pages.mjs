@@ -393,11 +393,19 @@ export function xContextAnswer(user) {
 }
 
 /** 假搜索服务对这些 @用户名 的答法不同（别的一律"查到"）：e2e 据此核对"资料不足"和"对不上用户名"两种结局 */
-export const X_AUTHOR_CASES = { insufficient: 'replier', mismatch: 'answerer' };
+export const X_AUTHOR_CASES = { insufficient: 'replier', mismatch: 'answerer', lateCites: 'jxnlco' };
+
+/** "查不到的那一位"被查过几次：第一次答"资料不足"，重查时答一段不带任何引用的话（凭记忆写的那种） */
+let insufficientCalls = 0;
 
 /**
- * 假大模型对"X 作者背景"（带联网搜索工具，DECISIONS §124）的回答：照文档的响应结构回两次搜索、结论和带引用的正文。
+ * 假大模型对"X 作者背景"（带联网搜索工具，DECISIONS §124、§125）的回答：照文档的响应结构回搜索、带引用的正文和结论。
  * 把收到的 @用户名和显示名照实写进正文，e2e 据此核对发出去的内容；引用了 4 个网页（界面最多列 3 条）。
+ * 几种回答的形状：
+ * - 默认：§125 的新格式——"作者背景："后面是带引用的正文，最后一行"结论：查到"；
+ * - lateCites：实测 @AdamFard_ 的那种——引用挂在结论之前的文字段上，最后那一段不带引用（§124 的旧格式：结论在第一行）；
+ * - insufficient：第一次"结论：资料不足"；重查时写了内容却一处引用都没有；
+ * - mismatch：搜到、引用的全是同名的另一个人。
  * @param {string} user
  */
 export function xAuthorResearch(user) {
@@ -411,10 +419,21 @@ export function xAuthorResearch(user) {
     { type: 'server_tool_use', id, name: 'web_search', input: { query } },
     { type: 'web_search_tool_result', tool_use_id: id, content: results.map((r) => ({ type: 'web_search_result', url: r.url, title: r.title, encrypted_content: 'e', page_age: null })) },
   ];
+  const profile = { url: `https://x.com/${handle}`, title: `${name} (@${handle}) / X` };
+  const news = { url: `https://news.example.com/profile/${handle}?utm_source=x&utm_medium=social`, title: `Who is ${name}?` };
+  const org = { url: `https://lab.example.org/team/${handle}`, title: 'Example Lab — Team' };
+  const blog = { url: `https://blog.example.net/${handle}/about`, title: 'About' };
   if (handle === X_AUTHOR_CASES.insufficient) {
+    if (insufficientCalls++ === 0) {
+      return {
+        content: [...search('srvtoolu_a1', `@${handle}`, []), ...search('srvtoolu_a2', `${name} ${handle}`, []), ...search('srvtoolu_a3', `"${handle}" twitter`, []), text('结论：资料不足')],
+        usage: { input_tokens: 6000, output_tokens: 200, server_tool_use: { web_search_requests: 3 } },
+      };
+    }
+    // 重查：搜到了它的主页，写了一段话，但整次回答里一处引用都没有
     return {
-      content: [...search('srvtoolu_a1', `@${handle}`, []), ...search('srvtoolu_a2', `${name} ${handle}`, []), ...search('srvtoolu_a3', `"${handle}" twitter`, []), text('结论：资料不足')],
-      usage: { input_tokens: 6000, output_tokens: 200, server_tool_use: { web_search_requests: 3 } },
+      content: [...search('srvtoolu_b1', `@${handle}`, [profile, news]), ...search('srvtoolu_b2', `${name} ${handle}`, [org]), text(`作者背景：${name} 好像是一位凭印象写出来的工程师。\n结论：查到`)],
+      usage: { input_tokens: 9000, output_tokens: 400, server_tool_use: { web_search_requests: 2 } },
     };
   }
   if (handle === X_AUTHOR_CASES.mismatch) {
@@ -425,20 +444,30 @@ export function xAuthorResearch(user) {
       usage: { input_tokens: 8000, output_tokens: 600, server_tool_use: { web_search_requests: 1 } },
     };
   }
-  const profile = { url: `https://x.com/${handle}`, title: `${name} (@${handle}) / X` };
-  const news = { url: `https://news.example.com/profile/${handle}?utm_source=x&utm_medium=social`, title: `Who is ${name}?` };
-  const org = { url: `https://lab.example.org/team/${handle}`, title: 'Example Lab — Team' };
-  const blog = { url: `https://blog.example.net/${handle}/about`, title: 'About' };
+  if (handle === X_AUTHOR_CASES.lateCites) {
+    return {
+      content: [
+        ...search('srvtoolu_a1', `@${handle}`, [profile, news]),
+        text('搜索结果显示，'),
+        text(`${name} 的账号是 @${handle}。`, profile.url, profile.title),
+        ...search('srvtoolu_a2', `${name} ${handle}`, [org, blog]),
+        text('团队页上有 TA。', org.url, org.title),
+        text(`\n\n结论：查到\n${name} 是 Example Lab 的工程负责人（账号 @${handle}），在 X 上主要发产品更新；没有找到有出处的公开评价。`),
+      ],
+      usage: { input_tokens: 8000, output_tokens: 600, server_tool_use: { web_search_requests: 2 } },
+    };
+  }
   return {
     content: [
       text('我先确认这个账号的身份。'),
       ...search('srvtoolu_a1', `@${handle}`, [profile, news]),
       ...search('srvtoolu_a2', `${name} ${handle}`, [org, blog]),
-      text('结论：查到\n'),
+      text('作者背景：'),
       text(`${name} 是 Example Lab 的研究员（账号 @${handle}）。`, profile.url, profile.title),
       text('在 X 上主要因为发模型评测的长串帖而被关注；', news.url, news.title),
       text('据 Example Lab 官网的团队页，负责对齐评测；', org.url, org.title),
       text('没有找到有可靠报道的争议。', blog.url, blog.title),
+      text('\n结论：查到'),
     ],
     usage: { input_tokens: 8000, output_tokens: 600, server_tool_use: { web_search_requests: 2 } },
   };

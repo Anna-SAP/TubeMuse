@@ -52,6 +52,11 @@ export interface ResearchRequest {
   timeoutMs?: number;
   /** 服务方说"这一轮还没做完"（pause_turn）时最多接着做几次；不写用 STORY.maxContinuations */
   maxContinuations?: number;
+  /**
+   * 搜索由大模型直接调用，不经过代码执行里的"动态过滤"（只对 Anthropic 有意义）：搜索结果原样进上下文，回答里才带得上引用。
+   * 不写 = 照工具版本的默认（web_search_20260209 默认走动态过滤）。X 作者背景用，见 DECISIONS §125
+   */
+  directSearch?: boolean;
   /** 被拒绝、被截断时怎么跟用户说（不写用"故事调研"的说法）：别的任务（X 作者背景）用自己的话 */
   wording?: { refused: ResearchWording; truncated: ResearchWording };
 }
@@ -331,7 +336,7 @@ export function createAnthropicClient(cfg: LlmConfig): LlmClient {
                 max_tokens: req.maxOutputTokens,
                 system: wellFormed(req.system),
                 messages,
-                tools: [anthropicWebSearchTool(cfg.model, req.maxSearches)],
+                tools: [anthropicWebSearchTool(cfg.model, req.maxSearches, req.directSearch === true)],
                 output_config: { effort: req.effort },
                 ...(container ? { container } : {}),
                 betas: [ANTHROPIC_FALLBACK.beta],
@@ -375,16 +380,26 @@ export function createAnthropicClient(cfg: LlmConfig): LlmClient {
  * Anthropic 的联网搜索工具。Claude 4.6 及以后的模型用 web_search_20260209：大模型先写代码筛一遍搜索结果、只把有用的放进上下文，
  * 省 token（"dynamic filtering"，代码执行不另收费）；更早的模型只有基础版 web_search_20250305（2026-11-18 核实官方文档）。
  */
-export function anthropicWebSearchTool(model: string, maxUses: number): Anthropic.Beta.Messages.BetaWebSearchTool20260209 | Anthropic.Beta.Messages.BetaWebSearchTool20250305 {
+export function anthropicWebSearchTool(
+  model: string,
+  maxUses: number,
+  direct = false,
+): Anthropic.Beta.Messages.BetaWebSearchTool20260209 | Anthropic.Beta.Messages.BetaWebSearchTool20250305 {
   const legacy = /^claude-(?:3|(?:haiku|sonnet|opus)-4(?:-[0-5])?(?:-\d{8})?$|(?:haiku|sonnet|opus)-4-[0-5]-)/.test(model.trim());
-  return legacy ? { type: 'web_search_20250305', name: 'web_search', max_uses: maxUses } : { type: 'web_search_20260209', name: 'web_search', max_uses: maxUses };
+  if (legacy) return { type: 'web_search_20250305', name: 'web_search', max_uses: maxUses };
+  // web_search_20260209 起 allowed_callers 默认是代码执行（动态过滤）：搜索结果交给大模型写的代码，不直接进它的上下文。
+  // direct = 改回直接调用（官方文档 2026-12-23 核实："To call web search directly, without dynamic filtering, set allowed_callers: ["direct"]"）
+  return { type: 'web_search_20260209', name: 'web_search', max_uses: maxUses, ...(direct ? { allowed_callers: ['direct' as const] } : {}) };
 }
 
 /** 从 Anthropic 的回答里取出：文字段落和各自的引用、搜索结果、搜索词、搜索出错的错误码（不认识的块一律跳过） */
 export function anthropicResearchRaw(blocks: readonly unknown[]): ResearchRaw {
   const raw: ResearchRaw = { segments: [], results: [], queries: [], errors: [] };
+  // turn：到这一段文字为止已经有过几个工具块（搜索、代码执行和它们的结果）——最后一次搜索之后写的才是最终的回答
+  let turn = 0;
   for (const b of blocks) {
     const block = b as { type?: string; text?: unknown; citations?: unknown; name?: unknown; input?: { query?: unknown }; content?: unknown };
+    if (block.type !== 'text' && block.type !== 'thinking' && block.type !== 'redacted_thinking') turn++;
     if (block.type === 'text' && typeof block.text === 'string') {
       const cites = (Array.isArray(block.citations) ? block.citations : [])
         .filter((c: { type?: string; url?: unknown }) => c?.type === 'web_search_result_location' && typeof c.url === 'string')
@@ -393,7 +408,7 @@ export function anthropicResearchRaw(blocks: readonly unknown[]): ResearchRaw {
           ...(typeof c.title === 'string' ? { title: c.title } : {}),
           ...(typeof c.cited_text === 'string' ? { quote: c.cited_text } : {}),
         }));
-      raw.segments.push({ text: block.text, cites });
+      raw.segments.push({ text: block.text, cites, turn });
     } else if (block.type === 'server_tool_use' && block.name === 'web_search' && typeof block.input?.query === 'string') {
       raw.queries.push(block.input.query);
     } else if (block.type === 'web_search_tool_result') {

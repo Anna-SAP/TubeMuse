@@ -1,6 +1,7 @@
 // @ts-check
-// X 上下文解读的第四项「作者背景」（DECISIONS §124）：点「解读」→ 三项出来之后联网查这条帖子作者的公开背景，
-// 显示在三项下面，附来源链接和单独的一行小字；按 @用户名存本机 7 天，再遇到同一位作者不再搜索、不再收费。
+// X 上下文解读的第四项「作者背景」（DECISIONS §124、§125）：点「解读」→ 三项出来之后联网查这条帖子作者的公开背景，
+// 显示在三项下面，附来源链接和单独的一行小字；按 @用户名存本机（查到的 7 天，资料不足的 1 天），再遇到同一位作者不再搜索、不再收费。
+// §125：引用按整次回答算；资料不足时有一行诊断和"重查作者背景"；升级前存的资料不足作废。
 // 这一页的红线：只发作者的显示名和 @用户名；搜不到、对不上用户名时写"公开资料不足"；预算不够时说明是这一步的搜索费用。
 // 假搜索服务的答法见 tests/e2e/x-timeline-pages.mjs 的 xAuthorResearch。
 import { join } from 'node:path';
@@ -41,6 +42,7 @@ export async function xAuthor(t) {
   const note = (await options.getByTestId('xcontext-author-note').textContent()) ?? '';
   check(note.includes('只有作者的显示名和 @用户名') && note.includes('最多搜 3 次') && note.includes('$0.01') && note.includes('公开资料不足，无法确认其身份与口碑'), `说明写着发什么、搜几次、每次多少钱、查不到怎么写：${note.slice(0, 50)}…`);
   check(note.includes('转发的帖子查原作者，引用的帖子查引用者') && note.includes('前三项仍然不联网'), '写明转发查原作者、引用查引用者；前三项仍然不联网');
+  check(note.includes('整次回答里没有一处可以核对的引用') && note.includes('附一行诊断') && note.includes('重查作者背景'), '写明资料不足时附一行诊断、可以直接重查');
   await options.getByTestId('xcontext-author').check();
   const modelNote = (await options.getByTestId('xcontext-author-model').textContent()) ?? '';
   check(modelNote.includes('claude-sonnet-5-6') && /\$0\.0\d+/.test(modelNote), `写着作者背景现在用哪个模型、新查一位大约多少钱：${modelNote.slice(0, 70)}`);
@@ -80,7 +82,11 @@ export async function xAuthor(t) {
   check(!aText.includes('http') && !aText.includes(String(Q.quote?.user)), '正文里没有网址；被引用的那个人不查');
 
   const body = JSON.parse(aReqs().at(-1)?.body ?? '{}');
-  check(JSON.stringify(body.tools) === JSON.stringify([{ type: 'web_search_20260209', name: 'web_search', max_uses: 3 }]), `带着服务方自带的联网搜索工具，最多 3 次：${JSON.stringify(body.tools)}`);
+  check(
+    JSON.stringify(body.tools) === JSON.stringify([{ type: 'web_search_20260209', name: 'web_search', max_uses: 3, allowed_callers: ['direct'] }]),
+    `带着服务方自带的联网搜索工具，最多 3 次，直接调用（引用才带得上）：${JSON.stringify(body.tools)}`,
+  );
+  check(String(body.system).includes('用搜索工具自带的引用方式') && String(body.system).includes('先写"作者背景："'), '提示词：要求带引用，正文在前、结论在最后一行');
   check(body.model === 'claude-sonnet-5-6' && body.output_config?.effort === 'medium', `作者背景用自己的模型：${body.model}，思考强度 ${body.output_config?.effort}`);
   const sentUser = String(body.messages?.[0]?.content ?? '');
   check(sentUser === `要核查的 X 账号（JSON）：\n${JSON.stringify({ handle: `@${Q.user}`, displayName: Q.name })}`, `发出去的只有作者的 @用户名和显示名：${sentUser.replace(/\n/g, ' ')}`);
@@ -144,7 +150,30 @@ export async function xAuthor(t) {
   await waitAuthor(I.el, 'insufficient');
   const iText = (await panelOf(I.el).textContent()) ?? '';
   check(((await authorLine(I.el).textContent()) ?? '') === `作者背景：@${I.user}——公开资料不足，无法确认其身份与口碑`, `大模型搜了三次说资料不足：${await authorLine(I.el).textContent()}`);
-  check((await page.locator(`#${I.el} ${HOST} .panel p.src`).count()) === 0 && iText.includes('搜了 3 次') && !iText.includes('对得上'), '不列来源；小字写着搜了几次');
+  check((await page.locator(`#${I.el} ${HOST} .panel p.src`).count()) === 0 && iText.includes('搜了 3 次') && !iText.includes('没有采用'), '不列来源；小字写着搜了几次（大模型自己说查不到的，没有"没有采用"那句注）');
+  const iDiag = (await page.locator(`#${I.el} ${HOST} .panel p[data-author-diag="model"]`).textContent()) ?? '';
+  check(
+    iDiag.startsWith(`诊断：搜了 3 次（搜索词："@${I.user}"、`) && iDiag.includes(`返回 0 个网页，其中 0 个对得上 @${I.user}`) && iDiag.includes('回答里 0 处引用（0 个网页）') && iDiag.includes('输入 6000 / 输出 200 token') && iDiag.endsWith('两道底线都没走到：大模型自己判断资料不足'),
+    `资料不足时有一行诊断（搜了几次和搜索词、返回几个网页、几处引用、卡在哪）：${iDiag}`,
+  );
+
+  console.log('\n[X 作者背景：资料不足只记 1 天，旁边有"重查作者背景" → 不用本机记着的，重新搜索；这次大模型写了内容却一处引用都没有 → 仍然不采用，诊断写明卡在第一道底线]');
+  const recheck = page.locator(`#${I.el} ${HOST} .panel .atools button`);
+  check((await recheck.textContent()) === '重查作者背景' && ((await recheck.getAttribute('title')) ?? '').includes('24 小时'), '资料不足的结果下面有"重查作者背景"，写明这种结果只记 24 小时');
+  const aBeforeRecheck = aReqs().length;
+  const xBeforeRecheck = xReqs().length;
+  await recheck.click();
+  await page.locator(`#${I.el} ${HOST} .panel p[data-author-diag="no-sources"]`).waitFor({ timeout: 15000 });
+  check(aReqs().length === aBeforeRecheck + 1 && xReqs().length === xBeforeRecheck, '重查：只发作者背景那一个请求（没有用本机记着的"资料不足"），三项不重新解读');
+  const nText = (await panelOf(I.el).textContent()) ?? '';
+  check(nText.includes(`@${I.user}——公开资料不足，无法确认其身份与口碑`) && !nText.includes('凭印象写出来') && (await page.locator(`#${I.el} ${HOST} .panel p.src`).count()) === 0, '整次回答没有一处引用：大模型写的那段不显示、不列来源（搜到了它的主页也不拿来凑）');
+  check(nText.includes('注：大模型写了内容，但整次回答里没有一处可以核对的引用，没有采用'), '说明为什么不采用');
+  const nDiag = (await page.locator(`#${I.el} ${HOST} .panel p[data-author-diag="no-sources"]`).textContent()) ?? '';
+  check(
+    nDiag.includes('搜了 2 次') && nDiag.includes(`返回 3 个网页，其中 3 个对得上 @${I.user}`) && nDiag.includes('回答里 0 处引用（0 个网页）') && nDiag.endsWith('卡在第一道底线：回答里没有任何引用'),
+    `诊断看得出卡在哪一道：${nDiag}`,
+  );
+  check((await foot(I.el)).kind === 'fresh', '重查的结果是新查的，不是缓存');
 
   console.log('\n[X 作者背景：搜到的全是同名的另一个人（没有一个网页对得上这个 @用户名）→ 不采用，写"公开资料不足"并说明]');
   const M = X_TL.convReply;
@@ -154,15 +183,18 @@ export async function xAuthor(t) {
   const mText = (await panelOf(M.el).textContent()) ?? '';
   check(mText.includes(`@${M.user}——公开资料不足，无法确认其身份与口碑`) && !mText.includes('教授') && !mText.includes('people.example.edu'), '大模型写的那段（同名教授）没有显示，也不列它的来源');
   check(mText.includes(`没有一条对得上 @${M.user}`), `说明为什么不采用：${mText.slice(mText.indexOf('注：'), mText.indexOf('注：') + 60)}`);
+  const mDiag = (await page.locator(`#${M.el} ${HOST} .panel p[data-author-diag="no-match"]`).textContent()) ?? '';
+  check(mDiag.includes(`返回 1 个网页，其中 0 个对得上 @${M.user}`) && mDiag.includes('回答里 1 处引用（1 个网页）') && mDiag.endsWith(`卡在第二道底线：没有一个网页对得上 @${M.user}`), `诊断：有引用，但卡在第二道底线：${mDiag}`);
 
   console.log('\n[X 作者背景：本机只存作者背景（摘要、来源、检索日期），不存帖子内容；花费单独记账]');
   const cache = await stored('xAuthors');
   const handles = (cache?.items ?? []).map((/** @type {{ handle: string }} */ i) => i.handle).sort();
   check(JSON.stringify(handles) === JSON.stringify([Q.user, R.user, X_TL.t2.user, I.user, M.user].sort()), `按 @用户名存着这几位：${handles.join(' ')}`);
   const item = (cache?.items ?? []).find((/** @type {{ handle: string }} */ i) => i.handle === Q.user);
-  check(JSON.stringify(Object.keys(item ?? {}).sort()) === JSON.stringify(['checkedAt', 'date', 'estimatedPrice', 'handle', 'model', 'provider', 'searches', 'sources', 'status', 'summary', 'usd']), `每位只有背景摘要、来源、检索日期和这次的花费：${Object.keys(item ?? {}).join(',')}`);
+  check(JSON.stringify(Object.keys(item ?? {}).sort()) === JSON.stringify(['checkedAt', 'date', 'diag', 'estimatedPrice', 'handle', 'model', 'provider', 'searches', 'sources', 'status', 'summary', 'usd', 'v']), `每位只有背景摘要、来源、检索日期和这次的花费：${Object.keys(item ?? {}).join(',')}`);
   const all = await panel.evaluate(async () => JSON.stringify(await /** @type {any} */ (globalThis).chrome.storage.local.get(null)));
-  check([Q.text.slice(0, 20), '持质疑态度', X_TL.t2.text ?? '', '教授'].every((s) => !all.includes(s)), '帖子内容、三项解读的结果、没被采用的那段话都不在本机存储里');
+  check([Q.text.slice(0, 20), '持质疑态度', X_TL.t2.text ?? '', '教授', '凭印象写出来'].every((s) => !all.includes(s)), '帖子内容、三项解读的结果、没被采用的那段话都不在本机存储里');
+  check(JSON.stringify(Object.keys(item?.diag ?? {}).sort()) === JSON.stringify(['citedPages', 'cites', 'errors', 'inputTokens', 'matched', 'outputTokens', 'pages', 'queries']), '诊断里只有数目、搜索词和错误码');
   const day = await today();
   check(day?.byTask?.xAuthor?.calls === aReqs().length && day.byTask.xAuthor.usd > 0 && (day.holds ?? []).length === 0, `花费记在"AI $"的"X 作者背景"里：${day?.byTask?.xAuthor?.calls} 次、$${day?.byTask?.xAuthor?.usd}；预扣都结清了`);
   const side = await page.evaluate(() => ({ logs: /** @type {any} */ (window).__logs, clicks: /** @type {any} */ (window).__nativeClicks, opened: /** @type {any} */ (window).__opened, scrolls: /** @type {any} */ (window).__scrolls }));
@@ -201,6 +233,12 @@ export async function xAuthor(t) {
   await waitAuthor(S.el, 'found');
   check(aReqs().length === aBeforeBudget + 1 && xReqs().length === xBeforeRetry, '调高上限后点"重查作者背景"：只发作者背景那一个请求，三项不重新解读');
   check(((await authorLine(S.el).textContent()) ?? '').startsWith(`作者背景：@${S.user}——${S.name}`), '这次查到了');
+  // 这一位的回答是实测 @AdamFard_ 的那种形状：引用挂在结论之前的文字段上，最后那一段不带引用（§125 之前会被判成"没有来源"）
+  check(S.user === X_AUTHOR_CASES.lateCites, '（准备）这张卡片的作者是假搜索服务把引用写在结论之前的那一位');
+  const sText = (await authorLine(S.el).textContent()) ?? '';
+  const sLinks = await page.locator(`#${S.el} ${HOST} .panel p.src a`).evaluateAll((as) => as.map((a) => /** @type {HTMLAnchorElement} */ (a).href));
+  check(sText === `作者背景：@${S.user}——${S.name} 是 Example Lab 的工程负责人（账号 @${S.user}），在 X 上主要发产品更新；没有找到有出处的公开评价。`, `引用按整次回答算：结论之后那一段没带引用，照样显示：${sText.slice(0, 60)}`);
+  check(JSON.stringify(sLinks) === JSON.stringify([`https://x.com/${S.user}`, `https://lab.example.org/team/${S.user}`]), `来源是整次回答里引用过的网页（搜到没引用的不列）：${sLinks.join(' ')}`);
 
   // ───────────────────────── 开关 ─────────────────────────
   console.log('\n[X 作者背景：在设置里关掉 → 回到三项解读、不联网；再打开不自动补查，留一个"查作者背景"的按钮]');
@@ -235,6 +273,7 @@ export async function xAuthor(t) {
   await options.bringToFront();
   const n = ((await stored('xAuthors'))?.items ?? []).length;
   const cacheNote = (await options.getByTestId('xcontext-author-cache').textContent()) ?? '';
+  check(cacheNote.includes('"公开资料不足"的只记 24 小时'), '设置页写明"公开资料不足"只记 24 小时');
   check(n === 7 && cacheNote.includes(`本机存着 ${n} 位作者的背景`) && cacheNote.includes('没有帖子内容') && cacheNote.includes('7 天内'), `设置页写着存了几位、存的是什么：${cacheNote.slice(0, 50)}…`);
   await options.getByTestId('xcontext-author-clear').click();
   await options.waitForFunction(() => document.querySelector('[data-testid=xcontext-author-cache]')?.textContent?.includes('已清除'), null, { timeout: 5000 });
@@ -246,6 +285,27 @@ export async function xAuthor(t) {
   await go(Q.el).click();
   await waitAuthor(Q.el, 'found');
   check(aReqs().length === aBeforeClear + 1 && (await foot(Q.el)).kind === 'fresh', '清除之后再解读：重新联网搜索了一次');
+
+  console.log('\n[X 作者背景：升级前存下的"公开资料不足"（旧解析判的，没有版本号）作废 → 再点这位作者会重新搜索；"查到"的照旧用]');
+  await panel.evaluate(
+    async ({ user, keep }) => {
+      const c = /** @type {any} */ (globalThis).chrome;
+      const { xAuthors } = await c.storage.local.get('xAuthors');
+      const kept = (xAuthors?.items ?? []).filter((/** @type {{ handle: string }} */ i) => i.handle === keep);
+      const old = { handle: user, status: 'insufficient', why: 'no-sources', summary: '公开资料不足，无法确认其身份与口碑', sources: [], checkedAt: Date.now() - 60_000, date: '2026-12-22', provider: 'anthropic', model: 'claude-sonnet-5-6', searches: 3, usd: 0.143, estimatedPrice: false };
+      await c.storage.local.set({ xAuthors: { items: [old, ...kept] } });
+    },
+    { user: R.user, keep: Q.user },
+  );
+  await page.reload();
+  await go(R.el).waitFor({ timeout: 8000 });
+  const aBeforeOld = aReqs().length;
+  await go(R.el).click();
+  await waitAuthor(R.el, 'found');
+  check(aReqs().length === aBeforeOld + 1 && (await foot(R.el)).kind === 'fresh', '旧版本存的"资料不足"没有被当成结果：重新搜索了一次，这次查到了');
+  await go(Q.el).click();
+  await waitAuthor(Q.el, 'found');
+  check(aReqs().length === aBeforeOld + 1 && (await foot(Q.el)).kind === 'cached', '刚才查到的那位照旧用缓存');
 
   console.log('\n[X 作者背景：红线 —— 来源链接只是链接，没有替你打开；页面上没有多出别的东西；没有发往别处的请求]');
   const end = await page.evaluate(() => ({
