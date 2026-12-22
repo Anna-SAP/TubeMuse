@@ -10,10 +10,13 @@ import {
   X_KIND_LABEL,
   X_THREAD_MIDDLE_HINT,
   classifyXCard,
+  connectorParts,
   connectorSide,
   isXTimelineUrl,
   parseXInterpretation,
   pickThreadContext,
+  reconcileXConnectors,
+  xLinked,
   sanitizeXDiagReport,
   sanitizeXInterpretInput,
   sanitizeXInterpretReply,
@@ -40,7 +43,18 @@ import { interpretXPost } from '../../src/services/x-context-service';
 import { fakeSecret } from './fake-secrets';
 import { NOW } from './helpers';
 
-const NONE: XCardSignals = { repostContext: false, replyRow: false, quoteCard: false, connectorAbove: false, connectorBelow: false, permalink: true, strayContext: false };
+const NONE: XCardSignals = {
+  repostContext: false,
+  replyRow: false,
+  quoteCard: false,
+  connectorAbove: false,
+  connectorBelow: false,
+  borrowedAbove: false,
+  borrowedBelow: false,
+  connectorDoubt: '',
+  permalink: true,
+  strayContext: false,
+};
 const sig = (over: Partial<XCardSignals>): XCardSignals => ({ ...NONE, ...over });
 const X = ['https://x.com/'];
 
@@ -70,7 +84,7 @@ describe('类型徽章：只凭 DOM 结构信号判定', () => {
   });
 
   it('抓到了卡片但信号不够：未知（没找到头像 / 没有帖子链接）；有正面信号时照样判定', () => {
-    const noAvatar = classifyXCard(sig({ connectorAbove: null, connectorBelow: null }));
+    const noAvatar = classifyXCard(sig({ connectorAbove: null, connectorBelow: null, connectorDoubt: 'avatar' }));
     expect(noAvatar.kind).toBe('unknown');
     expect(noAvatar.basis.join()).toContain('没找到头像');
     const ad = classifyXCard(sig({ permalink: false }));
@@ -92,7 +106,7 @@ describe('类型徽章：只凭 DOM 结构信号判定', () => {
   });
 
   it('信号里没有任何来自正文的东西；每种类型都有标签，悬停提示写明"只看页面结构"', () => {
-    expect(Object.keys(NONE).sort()).toEqual(['connectorAbove', 'connectorBelow', 'permalink', 'quoteCard', 'replyRow', 'repostContext', 'strayContext']);
+    expect(Object.keys(NONE).sort()).toEqual(['borrowedAbove', 'borrowedBelow', 'connectorAbove', 'connectorBelow', 'connectorDoubt', 'permalink', 'quoteCard', 'replyRow', 'repostContext', 'strayContext']);
     expect(X_KIND_LABEL).toEqual({ standalone: '独立帖', reply: '回复', quote: '引用', repost: '转发', 'thread-middle': '串帖中段', unknown: '未知' });
     expect(X_THREAD_MIDDLE_HINT).toBe('这是串帖中间一条');
     expect(xBadgeTitle(classifyXCard(sig({ quoteCard: true })))).toBe('TubeMuse：引用。只看页面结构，不看正文——有内嵌的引用卡片');
@@ -147,6 +161,107 @@ describe('网址', () => {
   });
 });
 
+// 2026-12-22 用户在真实页面上看到的：父帖和它下面紧挨着的回复之间有连接线，回复却标成了「独立帖」（DECISIONS §122）
+describe('连接线从头像后面穿过去的、相邻卡片互相补足的', () => {
+  const avatar = { left: 16, top: 100, right: 56, bottom: 140 };
+  it('一条线在头像上面、下面各有没有一段：整条穿过头像的两边都算，露出来太短的不算', () => {
+    expect(connectorParts({ left: 35, top: 88, right: 37, bottom: 96 }, avatar)).toEqual({ above: true, below: false });
+    expect(connectorParts({ left: 35, top: 144, right: 37, bottom: 300 }, avatar)).toEqual({ above: false, below: true });
+    // 从卡片顶一直画到卡片底（伪元素、边线、背景画的线）
+    expect(connectorParts({ left: 35, top: 88, right: 37, bottom: 300 }, avatar)).toEqual({ above: true, below: true });
+    // 只从头像中间往下
+    expect(connectorParts({ left: 35, top: 120, right: 37, bottom: 300 }, avatar)).toEqual({ above: false, below: true });
+    // 藏在头像后面、上下只露出一个像素：不算
+    expect(connectorParts({ left: 35, top: 99, right: 37, bottom: 141 }, avatar)).toEqual({ above: false, below: false });
+    // 头像外面套的一圈边框（左右两条边线各比头像高出 4 像素）：不是连接线
+    expect(connectorParts({ left: 16, top: 96, right: 18, bottom: 144 }, avatar)).toEqual({ above: false, below: false });
+    expect(connectorParts({ left: 35, top: 94, right: 37, bottom: 146 }, avatar)).toEqual({ above: true, below: true });
+    // 太宽的不是线；看"认不出的东西"时宽度放宽
+    expect(connectorParts({ left: 30, top: 144, right: 40, bottom: 300 }, avatar)).toEqual({ above: false, below: false });
+    expect(connectorParts({ left: 30, top: 144, right: 40, bottom: 300 }, avatar, 12)).toEqual({ above: false, below: true });
+    expect(connectorParts({ left: 200, top: 144, right: 202, bottom: 300 }, avatar)).toEqual({ above: false, below: false });
+  });
+
+  const p = (above: boolean | null, below: boolean | null, adjacentToPrev = true, aboveDoubt: 'avatar' | 'suspect' | '' = above === null ? 'avatar' : '') => ({ above, below, aboveDoubt, adjacentToPrev });
+  const kind = (v: { above: boolean | null; below: boolean | null; borrowedAbove: boolean; borrowedBelow: boolean; doubt: 'avatar' | 'suspect' | 'neighbor' | '' }, over: Partial<XCardSignals> = {}) =>
+    classifyXCard(sig({ connectorAbove: v.above, connectorBelow: v.below, borrowedAbove: v.borrowedAbove, borrowedBelow: v.borrowedBelow, connectorDoubt: v.doubt, ...over }));
+
+  it('截图里的那一对：父帖头像下方有线，紧挨着的回复自己什么都没测到 → 回复（依据里写明是对出来的）；父帖仍是独立帖', () => {
+    const [parent, reply] = reconcileXConnectors([p(false, true, false), p(false, false)]);
+    expect(parent).toEqual({ above: false, below: true, borrowedAbove: false, borrowedBelow: false, doubt: '' });
+    expect(reply).toEqual({ above: true, below: false, borrowedAbove: true, borrowedBelow: false, doubt: '' });
+    expect(kind(parent!).kind).toBe('standalone');
+    const verdict = kind(reply!);
+    expect(verdict.kind).toBe('reply');
+    expect(verdict.basis.join()).toContain('紧挨着的上一张卡片头像下方有连接线');
+    // 反过来：线只在回复这一边测到 → 父帖的下方也算有
+    const [parent2, reply2] = reconcileXConnectors([p(false, false, false), p(true, false)]);
+    expect(parent2).toMatchObject({ below: true, borrowedBelow: true });
+    expect(reply2).toMatchObject({ above: true, borrowedAbove: false });
+    expect(kind(parent2!).basis.join()).toContain('紧挨着的下一张卡片头像上方有连接线');
+  });
+
+  it('串帖：线只画在每张的头像下方 → 第一条独立帖、中间的串帖中段、最后一条回复；补出来的不再往下传', () => {
+    const views = reconcileXConnectors([p(false, true, false), p(false, true), p(false, false), p(false, false)]);
+    expect(views.map((v) => kind(v).kind)).toEqual(['standalone', 'thread-middle', 'reply', 'standalone']);
+    expect(views[1]).toMatchObject({ above: true, below: true, borrowedAbove: true, borrowedBelow: false });
+    expect(kind(views[1]!).basis.join()).toContain('上方那一段是从上一张卡片的连接线对出来的');
+    // 第三张的上方是对出来的：不拿它再去补第二张的下方以外的东西，第四张不受影响
+    expect(views[3]).toMatchObject({ above: false, below: false, borrowedAbove: false });
+  });
+
+  it('不紧挨着就不借：中间隔着"显示更多"、或上一张没渲染', () => {
+    const [, far] = reconcileXConnectors([p(false, true, false), p(false, false, false)]);
+    expect(far).toEqual({ above: false, below: false, borrowedAbove: false, borrowedBelow: false, doubt: '' });
+    expect(kind(far!).kind).toBe('standalone');
+    expect(reconcileXConnectors([p(false, false, true)])[0]).toMatchObject({ above: false, below: false });
+    expect(reconcileXConnectors([])).toEqual([]);
+  });
+
+  it('看不出来和确实没有分开：上一张看不出有没有往下连的线 → 这一张标未知，不标独立帖', () => {
+    // 上一张没找到头像
+    const [, a] = reconcileXConnectors([p(null, null, false), p(false, false)]);
+    expect(a).toMatchObject({ above: null, doubt: 'neighbor' });
+    const va = kind(a!);
+    expect(va.kind).toBe('unknown');
+    expect(va.basis.join()).toContain('紧挨着的上一张卡片看不出有没有往下连的线');
+    // 上一张头像下方有认不出的东西（它自己的上方没问题：它自己还是独立帖）
+    const [prev, b] = reconcileXConnectors([p(false, null, false), p(false, false)]);
+    expect(kind(prev!).kind).toBe('standalone');
+    expect(kind(b!).kind).toBe('unknown');
+    // 这一张自己的头像上方有认不出的东西
+    const [c] = reconcileXConnectors([p(null, false, false, 'suspect')]);
+    expect(c).toMatchObject({ above: null, doubt: 'suspect' });
+    expect(kind(c!).basis.join()).toContain('认不出是不是连接线');
+    // 看到了就是看到了：自己测到线、或上一张测到线，不因为别的看不出来就变未知
+    expect(kind(reconcileXConnectors([p(null, null, false), p(true, false)])[1]!).kind).toBe('reply');
+    expect(kind(reconcileXConnectors([p(false, true, false), p(null, null)])[1]!).kind).toBe('reply');
+    // 不紧挨着的上一张看不出来：不影响这一张
+    expect(kind(reconcileXConnectors([p(null, null, false), p(false, false, false)])[1]!).kind).toBe('standalone');
+    // 有别的正面信号时照样判定
+    expect(kind(a!, { quoteCard: true }).kind).toBe('quote');
+    expect(kind(a!, { replyRow: true }).kind).toBe('reply');
+  });
+
+  it('普通的独立帖一张接一张：都还是独立帖；头像下方看不出来不影响"是不是独立帖"', () => {
+    const views = reconcileXConnectors([p(false, false, false), p(false, false), p(false, false)]);
+    expect(views.map((v) => kind(v).kind)).toEqual(['standalone', 'standalone', 'standalone']);
+    expect(classifyXCard(sig({ connectorBelow: null })).kind).toBe('standalone');
+    // 下一张看不出上方有没有线：这一张的下方也看不出来，但它自己还是独立帖
+    const [first] = reconcileXConnectors([p(false, false, false), p(null, null)]);
+    expect(first).toMatchObject({ above: false, below: null });
+    expect(kind(first!).kind).toBe('standalone');
+  });
+
+  it('引用、转发不受影响：对出来的线只在没有更强的信号时才决定类型', () => {
+    const [, second] = reconcileXConnectors([p(false, true, false), p(false, false)]);
+    expect(kind(second!, { repostContext: true }).kind).toBe('repost');
+    // 接在别人下面、又带着引用卡片：是回复（和自己测到上方的线时一样）
+    expect(kind(second!, { quoteCard: true }).kind).toBe('reply');
+    expect(classifyXCard(sig({ quoteCard: true })).kind).toBe('quote');
+  });
+});
+
 describe('解读时带上哪几条：只取已经在页面上、用连接线连着的', () => {
   const c = (handle: string, above: boolean, below: boolean, adjacentToPrev = true): XThreadCard => ({ handle, connectorAbove: above, connectorBelow: below, adjacentToPrev });
 
@@ -170,8 +285,24 @@ describe('解读时带上哪几条：只取已经在页面上、用连接线连�
     const gap = [c('a', false, true, false), c('b', true, true, false)];
     expect(pickThreadContext(gap, 1)).toEqual({ before: [], after: [], parentMissing: true, nextMissing: true });
     expect(pickThreadContext([c('a', true, false, false)], 0).parentMissing).toBe(true);
-    // 紧挨着但上一条下面没有连接线：也不算连着
-    expect(pickThreadContext([c('a', false, false, false), c('a', true, false)], 1).parentMissing).toBe(true);
+    // 紧挨着、两头都没有连接线：不算连着
+    expect(pickThreadContext([c('a', false, false, false), c('a', false, false)], 1)).toEqual({ before: [], after: [], parentMissing: false, nextMissing: false });
+  });
+
+  it('一头测到连接线就算连着（DECISIONS §122）：父帖下方有线、回复自己上方没测到，解读回复时照样带上父帖', () => {
+    // 页面脚本交过来的是对过账的：回复的上方已经算有（截图里的 Jaysen → Tibo）
+    const pair = [c('jaysen', false, true, false), c('tibo', true, false)];
+    expect(pickThreadContext(pair, 1)).toEqual({ parent: 0, before: [], after: [], parentMissing: false, nextMissing: false });
+    // 只有一头为真也连着：只有上面那张的下方 / 只有下面那张的上方
+    expect(xLinked(c('a', false, true, false), c('b', false, false))).toBe(true);
+    expect(xLinked(c('a', false, false, false), c('b', true, false))).toBe(true);
+    expect(xLinked(c('a', false, false, false), c('b', false, false))).toBe(false);
+    // 不紧挨着的不算，哪怕两头都有线
+    expect(xLinked(c('a', false, true, false), c('b', true, false, false))).toBe(false);
+    expect(xLinked(undefined, c('b', true, false))).toBe(false);
+    // 串帖：线只测到每张的下方，对过账后中间那张带得上前后
+    const thread = [c('me', false, true, false), c('me', true, true), c('me', true, false)];
+    expect(pickThreadContext(thread, 1)).toEqual({ parent: 0, before: [], after: [2], parentMissing: false, nextMissing: false });
   });
 
   it('每边最多带几条；没有连接线的什么都不带；越界不出错', () => {
@@ -278,7 +409,7 @@ describe('提示词：缺的上下文明确写出来，只发该发的', () => {
     expect(d.type).toBe('独立帖');
   });
 
-  it('写深（DECISIONS §122）：每项约 120–180 字；背景讲机制，立场分三层，没上下文时说在参与哪场讨论；不复述、不空话对冲', () => {
+  it('写深（DECISIONS §123）：每项约 120–180 字；背景讲机制，立场分三层，没上下文时说在参与哪场讨论；不复述、不空话对冲', () => {
     const { system } = buildXContextPrompt(input(), []);
     expect(system).toContain(`约 ${X_CONTEXT.targetChars.min}–${X_CONTEXT.targetChars.max} 字`);
     expect(X_CONTEXT.targetChars).toEqual({ min: 120, max: 180 });
@@ -393,7 +524,7 @@ describe('设置与任务', () => {
     expect(mergeSettings({ llm: { provider: 'openai' } }).xContext.enabled).toBe(true);
     expect(mergeSettings({ xContext: { enabled: false } }).xContext.enabled).toBe(false);
   });
-  it('"X 帖子解读"是一类单独记账的大模型调用；默认不走省钱档，用自己的专用模型 claude-opus-5-6（DECISIONS §122）', () => {
+  it('"X 帖子解读"是一类单独记账的大模型调用；默认不走省钱档，用自己的专用模型 claude-opus-5-6（DECISIONS §123）', () => {
     expect(LLM_TASKS.xContext.label).toBe('X 帖子解读');
     expect(LLM_TASKS.xContext.tier).toBe('dedicated');
     expect(DEFAULT_SETTINGS.llm.taskModels.xContext).toEqual({ anthropic: 'claude-opus-5-6', openai: '' });
@@ -470,7 +601,7 @@ describe('解读服务：你点一次，只调一次大模型', () => {
     expect(all).not.toContain('How the heck');
   });
 
-  it('默认用 claude-opus-5-6、思考强度 medium；「重新解读」是深挖：同一个模型，强度升到 high（DECISIONS §122）', async () => {
+  it('默认用 claude-opus-5-6、思考强度 medium；「重新解读」是深挖：同一个模型，强度升到 high（DECISIONS §123）', async () => {
     const { ctx, calls, init } = makeCtx();
     await init();
     const first = await interpretXPost(ctx, QUOTE_POST);
@@ -574,6 +705,7 @@ describe('X 上下文解读：检查 X 页面', () => {
     noAvatar: 0,
     noText: 0,
     signals: { repost: 1, reply: 1, quote: 1, above: 2, below: 2, stray: 0 },
+    connectors: { adjacent: 7, borrowedAbove: 1, borrowedBelow: 0, doubt: { avatar: 0, suspect: 0, neighbor: 0 }, drawn: { block: 2, border: 0, gradient: 0, pseudo: 0, outside: 0 } },
     placeErrors: 0,
     lastError: '',
     sample: '── 第 1 张：读出来了\n<article role="none">\n «12字»\n',
@@ -618,6 +750,7 @@ describe('X 上下文解读：检查 X 页面', () => {
       noAvatar: 1,
       noText: 2.9,
       signals: { repost: 3, quote: '2', stray: -1 },
+      connectors: { adjacent: 5.5, borrowedAbove: '2', borrowedBelow: 1, doubt: { suspect: 2, bogus: 1 }, drawn: 'x', extra: 4 },
       placeErrors: 3,
       lastError: `NotFoundError:\n  ${'x'.repeat(400)}`,
       sample: 'a'.repeat(X_CONTEXT.diagSampleChars + 500),
@@ -637,12 +770,15 @@ describe('X 上下文解读：检查 X 页面', () => {
       noAvatar: 1,
       noText: 2,
       signals: { repost: 3, reply: 0, quote: 0, above: 0, below: 0, stray: 0 },
+      connectors: { adjacent: 5, borrowedAbove: 0, borrowedBelow: 1, doubt: { avatar: 0, suspect: 2, neighbor: 0 }, drawn: { block: 0, border: 0, gradient: 0, pseudo: 0, outside: 0 } },
       placeErrors: 3,
       lastError: `NotFoundError: ${'x'.repeat(200 - 'NotFoundError: '.length)}`,
       sample: 'a'.repeat(X_CONTEXT.diagSampleChars),
     });
     expect(sanitizeXDiagReport({ enabled: false, timeline: false })?.sample).toBe('');
     expect(sanitizeXDiagReport({ enabled: false, timeline: false })?.signals).toEqual({ repost: 0, reply: 0, quote: 0, above: 0, below: 0, stray: 0 });
+    // 旧版页面脚本的结果里没有连接线明细：全按 0
+    expect(sanitizeXDiagReport({ enabled: true, timeline: true })?.connectors).toEqual({ adjacent: 0, borrowedAbove: 0, borrowedBelow: 0, doubt: { avatar: 0, suspect: 0, neighbor: 0 }, drawn: { block: 0, border: 0, gradient: 0, pseudo: 0, outside: 0 } });
   });
 
   it('一句结论说清卡在哪一步', () => {
@@ -692,7 +828,10 @@ describe('X 上下文解读：检查 X 页面', () => {
     expect(lines).toContain('读出骨架的：8 张；读不出的：1 张（认不出作者 0、找不到放徽章的位置 1、读的时候出错 0）');
     expect(lines).toContain('作者怎么认的：X 的作者栏标记 7 张，帖子链接 1 张');
     expect(lines).toContain('徽章放在哪儿：操作栏上方 6 张，靠按钮认出的操作栏上方 1 张，卡片内容末尾 1 张');
-    expect(lines).toContain('类型：独立帖 4、回复 1、引用 1、转发 1、串帖中段 1、未知 0；没找到头像的 2 张，没找到正文的 0 张');
+    expect(lines).toContain('类型：独立帖 4、回复 1、引用 1、转发 1、串帖中段 1、未知 0；看不出头像上方有没有连接线的 2 张，没找到正文的 0 张');
+    // 连接线的明细（DECISIONS §122）：有几张是靠相邻卡片对出来的、看不出来是为什么、线是怎么画的
+    expect(lines).toContain('连接线：和上一张卡片紧挨着的 7 张；上方的连接靠上一张卡片对出来的 1 张，下方的连接靠下一张对出来的 0 张；看不出来的原因：没找到头像 0 张、那个位置上有认不出的东西 0 张、上一张看不出来 0 张');
+    expect(lines).toContain('连接线怎么画的：卡片里的细块 2 张、块的边线 0 张、渐变背景 0 张、伪元素 0 张、画在卡片外面 0 张');
     expect(lines).toContain('结构信号：转发提示行 1 张、回复对象行 1 张、引用卡片 1 张、头像上方连接线 2 张、下方连接线 2 张、认不出的提示行 0 张');
     expect(lines).toContain('页面上现有的徽章：8 个；放徽章时出错 0 次');
     const text = xDiagText(d, '0.1.0.104');

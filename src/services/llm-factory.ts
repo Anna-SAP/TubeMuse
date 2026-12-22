@@ -75,7 +75,7 @@ export interface LlmBudgetOutlook {
 }
 
 /**
- * 每日上限够不够（设置页说明用，DECISIONS §122）：调用前要按最坏情况预扣，所以"典型的一天花的钱 + 最大的一笔预扣"
+ * 每日上限够不够（设置页说明用，DECISIONS §123）：调用前要按最坏情况预扣，所以"典型的一天花的钱 + 最大的一笔预扣"
  * 超过上限时，一天里靠后的几次调用会被拦下（界面会明说，不会偷偷换模型）。只是估算，不改任何设置。
  */
 export function llmBudgetOutlook(settings: Settings): LlmBudgetOutlook {

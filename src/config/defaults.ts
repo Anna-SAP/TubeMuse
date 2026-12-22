@@ -45,7 +45,7 @@ export const DEFAULT_SETTINGS = {
     /** 省钱模型：LLM_TASKS 里 tier 为 economy 的任务默认用它；留空 = 跟随上面的主模型 */
     economyModels: { anthropic: 'claude-haiku-5-5', openai: 'gpt-6-luna' },
     /**
-     * 专用模型（DECISIONS §122）：LLM_TASKS 里 tier 为 dedicated 的任务用这里写的模型，不跟主模型、省钱模型走；
+     * 专用模型（DECISIONS §123）：LLM_TASKS 里 tier 为 dedicated 的任务用这里写的模型，不跟主模型、省钱模型走；
      * 留空 = 跟随主模型。只有这里列出的任务在设置页有"专用模型"这一档。
      * X 帖子解读：手动点、低频、要深度，默认直接用 Opus 5.6（OpenAI 没有另选，跟随主模型）。
      */
@@ -1253,7 +1253,7 @@ export const X_CONTEXT = {
   /** 串帖里同一作者相邻的帖子，上下各最多带几条 */
   maxThreadEachSide: 3,
   /**
-   * 解读结果每一项写多长（DECISIONS §122）：提示词里要的是 targetChars 这个范围；lineMaxChars 是解析时的硬上限，
+   * 解读结果每一项写多长（DECISIONS §123）：提示词里要的是 targetChars 这个范围；lineMaxChars 是解析时的硬上限，
    * 留足余量（模型会略微写超，中英文夹着时字数也多），不把写深的内容截掉
    */
   targetChars: { min: 120, max: 180 },
@@ -1267,14 +1267,29 @@ export const X_CONTEXT = {
   timeoutMs: 180_000,
   /** 设置页"专用模型"那一栏给的现成选项（第一个是默认值）；别的模型名可以手动填 */
   modelChoices: { anthropic: ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5'], openai: [] as string[] },
-  /** 串帖连接线怎么认：头像正上方 / 正下方的一条竖着的细线（宽不超过 maxWidthPx，高至少 minHeightPx；和头像之间允许差 slackPx） */
-  connector: { maxWidthPx: 4, minHeightPx: 2, slackPx: 3 },
+  /**
+   * 串帖连接线怎么认：头像正上方 / 正下方的一条竖着的细线（宽不超过 maxWidthPx，高至少 minHeightPx；和头像之间允许差 slackPx）。
+   * 同一个位置上有画出来的、又窄又高（宽不超过 suspectMaxWidthPx、高至少是宽的两倍）但认不出是不是线的东西（图标画的线、只有阴影的块）时，
+   * 算"看不出来"，不算"没有"（DECISIONS §122）。从头像后面穿过去的线，露在头像上面 / 下面的那一段至少 spanMinPx 才算那一边有
+   * （头像外面套的一圈边框、头像角上的小圆点只比头像大出一点，不是连接线）
+   */
+  connector: { maxWidthPx: 4, minHeightPx: 2, slackPx: 3, suspectMaxWidthPx: 12, spanMinPx: 6 },
+  /** 两张卡片算不算紧挨着：两张之间的空当（像素）不超过这么多；中间隔着的块得是空的（没有文字、链接、按钮、图） */
+  adjacentGapMaxPx: 32,
+  /** 找卡片"那一格"（只包着这一张卡片的最外层，连接线可能画在这一层上）时最多往外走几层 */
+  cellClimbMax: 8,
+  /** 读到新卡片、或卡片的大小位置变了之后，隔多久再看一遍（毫秒）：连接线可能比卡片晚一步画出来 */
+  settleMs: 1500,
   /** 解读过的结果在那个标签页的内存里最多留多少条（时间线往回滚、卡片重新出现时不用再花钱；刷新页面就没了） */
   maxCachedResults: 200,
-  /** 「检查 X 页面」里的卡片结构摘要：最多给几张（读不出来的、结构不一样的优先）、每张最多写多少个元素、一共多少字 */
-  diagSamples: 5,
+  /** 「检查 X 页面」里的卡片结构摘要：最多给几张（读不出来的、结构不一样的、屏幕上看得见的优先）、每张最多写多少个元素、一共多少字 */
+  diagSamples: 8,
+  /** 其中至少留几张给屏幕上看得见的卡片（标错的那几张多半就在眼前） */
+  diagScreenSamples: 3,
   diagSampleNodes: 180,
-  diagSampleChars: 40_000,
+  /** 每张卡片外面（那一格的包装层、和上一张之间隔着的块）最多写多少个元素 */
+  diagOuterNodes: 40,
+  diagSampleChars: 80_000,
   /** 头像栏里的方块算不算头像：至少这么大（像素），长宽最多差这么多 */
   avatarBox: { minPx: 24, maxSkewPx: 2 },
   /** 图片至少这么大（像素）才算帖子带的图（头像、表情、认证标记都比它小） */
@@ -1334,7 +1349,7 @@ export const LLM_TASKS = {
   // 故事（DECISIONS §88）：调研这一步带着联网搜索，typical.searches 是典型的搜索次数（另收费）；输入里大半是搜到的网页内容
   storyResearch: { label: '故事调研（联网搜索）', tier: 'economy', maxOutputTokens: 8_000, typical: { inputTokens: 30_000, outputTokens: 2_500, perDay: 1, searches: 4 } },
   storyBrief: { label: '故事整理', tier: 'economy', maxOutputTokens: 6_000, typical: { inputTokens: 6_000, outputTokens: 2_000, perDay: 1 } },
-  // X 上下文解读（DECISIONS §118、§122）：只在你点某一条帖子的「解读」时调一次，输入是那一条和页面上读得到的上下文。
+  // X 上下文解读（DECISIONS §118、§123）：只在你点某一条帖子的「解读」时调一次，输入是那一条和页面上读得到的上下文。
   // 手动点、低频、要深度：不走省钱档，用专用模型（默认 Opus 5.6）。典型用量按写深后的量级：提示词加帖子约 2,000 输入，
   // 三项各 120–180 字加上 medium 强度的思考约 1,300 输出；输出上限按「重新解读」（high 强度）的思考留余量。
   xContext: { label: 'X 帖子解读', tier: 'dedicated', maxOutputTokens: 8_000, typical: { inputTokens: 2_000, outputTokens: 1_300, perDay: 5 } },
@@ -1343,7 +1358,7 @@ export const LLM_TASKS = {
 
 export type LlmTask = keyof typeof LLM_TASKS;
 
-/** 设置页"每日上限够不够"的估算（DECISIONS §122）：建议的上限 =（典型的一天 + 最大的一笔预扣）× headroom，向上取整到 suggestStepUsd */
+/** 设置页"每日上限够不够"的估算（DECISIONS §123）：建议的上限 =（典型的一天 + 最大的一笔预扣）× headroom，向上取整到 suggestStepUsd */
 export const LLM_BUDGET_OUTLOOK = { headroom: 1.5, suggestStepUsd: 0.5 } as const;
 
 export const LLM_LIMITS = {

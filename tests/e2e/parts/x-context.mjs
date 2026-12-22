@@ -3,7 +3,7 @@
 // 以及这一页的红线（只读：不点 X 的任何东西、不滚动、不往控制台写；不点「解读」就一个字都不发；抓不到结构时什么都不显示）。
 import { join } from 'node:path';
 import { check, FAKE_KEY, MOCK, shots } from '../harness.mjs';
-import { X_TL, X_TL_ALT, X_TL_ALT_PATH, X_TL_APPENDED, X_TL_BARE, X_TL_BARE_PATH, X_TL_PATH } from '../x-timeline-pages.mjs';
+import { X_TL, X_TL_ALT, X_TL_ALT_PATH, X_TL_APPENDED, X_TL_BARE, X_TL_BARE_PATH, X_TL_CONV, X_TL_CONV_PATH, X_TL_CONV_REUSED, X_TL_PATH } from '../x-timeline-pages.mjs';
 
 /** @param {import('../harness.mjs').Harness} t */
 export async function xContext(t) {
@@ -28,7 +28,7 @@ export async function xContext(t) {
   check(((await options.getByTestId('egress-xcontext-script').textContent()) ?? '').includes('不发任何网络请求'), '"网络出口"写明 X 时间线上的脚本自己不发任何网络请求');
   check(!/https:\/\/(x|twitter)\.com/.test(egress.replace(/api\.(x|twitter)\.com/g, '')), '"网络出口"里没有 x.com 网页（只有 X 官方 API）');
 
-  console.log('\n[X 上下文解读（DECISIONS §122）：这一项有自己的模型——默认 claude-opus-5-6，设置页看得出、改得了；每日上限可能不够时写明可以调高]');
+  console.log('\n[X 上下文解读（DECISIONS §123）：这一项有自己的模型——默认 claude-opus-5-6，设置页看得出、改得了；每日上限可能不够时写明可以调高]');
   check((await options.getByTestId('tier-xContext').inputValue()) === 'dedicated' && (await options.getByTestId('task-model-xContext').inputValue()) === 'claude-opus-5-6', '"1. 大模型"里"X 帖子解读"用专用模型，默认 claude-opus-5-6');
   const xChoices = await options.getByTestId('task-model-xContext').locator('option').allTextContents();
   check(xChoices.some((o) => o.startsWith('claude-sonnet-5-6')) && xChoices.some((o) => o.startsWith('claude-haiku-5-5')) && xChoices.some((o) => o.startsWith('跟随主模型')), `留着改回 Sonnet 5.6 / Haiku / 跟随主模型的入口：${xChoices.join(' | ')}`);
@@ -370,11 +370,11 @@ export async function xContext(t) {
     d1.text.includes(`页面上的帖子卡片（<article>）：${shown} 张，其中带 X 的卡片标记的 ${shown} 张`) && d1.text.includes(`读出骨架的：${shown - 1} 张`) && d1.text.includes('认不出作者 1、找不到放徽章的位置 0、读的时候出错 0'),
     '明细：卡片数、读出骨架的张数、读不出的原因',
   );
-  check(d1.text.includes(`X 的作者栏标记 ${shown - 1} 张，帖子链接 0 张`) && d1.text.includes(`操作栏上方 ${shown - 1} 张，靠按钮认出的操作栏上方 0 张，卡片内容末尾 0 张`) && d1.text.includes('没找到头像的 1 张'), '明细：作者和操作栏都是按 X 的标记认出来的');
+  check(d1.text.includes(`X 的作者栏标记 ${shown - 1} 张，帖子链接 0 张`) && d1.text.includes(`操作栏上方 ${shown - 1} 张，靠按钮认出的操作栏上方 0 张，卡片内容末尾 0 张`) && d1.text.includes('看不出头像上方有没有连接线的 1 张'), '明细：作者和操作栏都是按 X 的标记认出来的');
   const firstSample = d1.text.slice(d1.text.indexOf('卡片的结构摘要：'));
   check(/^卡片的结构摘要：\n── 第 \d+ 张：读不出骨架（认不出作者）/.test(firstSample) && firstSample.includes('data-testid="UserName-v2"') && d1.text.includes('<article data-testid="tweet"'), '结构摘要先给读不出来的那一张，看得出它的作者栏换了标记');
   const sampleCount = (/** @type {string} */ t) => (t.match(/^── 第 \d+ 张：/gm) ?? []).length;
-  check(sampleCount(d1.text) > 1 && sampleCount(d1.text) <= 5 && d1.text.includes('读出来了，判为「') && d1.text.includes('结构信号：转发提示行 1 张、回复对象行 1 张'), `另外挑几张结构不一样的（一共 ${sampleCount(d1.text)} 张，最多 5 张），每张写着判成了什么、依据是什么`);
+  check(sampleCount(d1.text) > 1 && sampleCount(d1.text) <= 8 && d1.text.includes('读出来了，判为「') && d1.text.includes('结构信号：转发提示行 1 张、回复对象行 1 张'), `另外挑几张结构不一样的（一共 ${sampleCount(d1.text)} 张，最多 8 张），每张写着判成了什么、依据是什么`);
   const leaks = [X_TL.broken.text.slice(0, 8), X_TL.broken.name, X_TL.broken.user, X_TL.standalone.user, '/status/', '/xpage/', X_TL.broken.id];
   check(
     leaks.every((x) => !d1.text.includes(x)) && /«\d+字»/.test(d1.text) && d1.text.includes('href=«主页»'),
@@ -539,14 +539,159 @@ export async function xContext(t) {
     d4.text.includes(`页面上的帖子卡片（<article>）：${bareTotal} 张，其中带 X 的卡片标记的 0 张`) &&
       d4.text.includes(`作者怎么认的：X 的作者栏标记 0 张，帖子链接 ${bareTotal - 1} 张`) &&
       d4.text.includes(`操作栏上方 ${bareTotal - 1} 张`) &&
-      d4.text.includes('没找到头像的 0 张，没找到正文的 2 张') &&
+      d4.text.includes('看不出头像上方有没有连接线的 0 张，没找到正文的 2 张') &&
       d4.text.includes('结构信号：转发提示行 2 张、回复对象行 1 张、引用卡片 4 张、头像上方连接线 2 张、下方连接线 2 张、认不出的提示行 1 张'),
     '明细：作者全靠帖子链接认，各样结构信号各出现在几张上',
   );
-  check(sampleCount(d4.text) === 5 && d4.text.includes('读不出骨架（认不出作者）') && d4.text.includes('（空 40×40）') && /（空 2×\d+ 有底色）/.test(d4.text) && d4.text.includes('帖子链接指向 2 条'), `结构摘要给了 5 张长得不一样的卡片（读不出来的那张在最前面），头像方块和连接线写着大小、有没有底色：${(d4.text.match(/^── 第 \d+ 张/gm) ?? []).join(' ')}`);
+  check(sampleCount(d4.text) === 8 && d4.text.includes('读不出骨架（认不出作者）') && d4.text.includes('（空 40×40 有渐变）') && /（空 2×\d+ 有底色）/.test(d4.text) && d4.text.includes('帖子链接指向 2 条'), `结构摘要给了 8 张卡片（读不出来的那张在最前面），头像方块和连接线写着大小、有没有底色：${(d4.text.match(/^── 第 \d+ 张/gm) ?? []).join(' ')}`);
   const bareLeaks = Object.values(B).flatMap((c) => [c.user, c.name, ...(c.id ? [c.id] : []), ...('text' in c && c.text ? [c.text.slice(0, 6)] : [])]);
   check(bareLeaks.concat(['/status/', '/xpage/', '已转帖', '55分钟']).every((x) => !d4.text.includes(x)), '检查结果里没有帖子的文字、名字、用户名、链接和帖子 ID');
   await bare.close();
+
+  // ───────────────────────── 分组对话：回复不再标成独立帖 ─────────────────────────
+  console.log('\n[X 上下文解读（DECISIONS §122）：父帖在上、回复紧挨在下，连接线只在父帖那一边——回复标「回复」，不标「独立帖」]');
+  const V = X_TL_CONV;
+  const conv = await open(`${MOCK}${X_TL_CONV_PATH}`);
+  await conv.setViewportSize({ width: 900, height: 1000 });
+  const convTotal = Object.keys(V).length;
+  await conv.waitForFunction((n) => document.querySelectorAll('[data-tubemuse="x-context"]').length === n, convTotal, { timeout: 8000 });
+  const convRead = () =>
+    conv.evaluate(() =>
+      Object.fromEntries(
+        [...document.querySelectorAll('article')].map((a) => {
+          const host = /** @type {HTMLElement | null} */ (a.querySelector('[data-tubemuse="x-context"]'));
+          const badge = /** @type {HTMLElement | null} */ (host?.shadowRoot?.querySelector('.badge') ?? null);
+          const hint = /** @type {HTMLElement | null} */ (host?.shadowRoot?.querySelector('.hint') ?? null);
+          return [a.id, { badge: badge?.textContent ?? '', title: badge?.title ?? '', hint: !!hint && !hint.hidden, state: host?.dataset.state ?? '' }];
+        }),
+      ),
+    );
+  const v1 = await convRead();
+  const convKinds = {
+    [V.parent.el]: '独立帖',
+    [V.reply.el]: '回复',
+    [V.soloA.el]: '独立帖',
+    [V.soloB.el]: '独立帖',
+    [V.pseudoParent.el]: '独立帖',
+    [V.pseudoReply.el]: '回复',
+    [V.flowParent.el]: '独立帖',
+    [V.flowReply.el]: '回复',
+    [V.borderParent.el]: '独立帖',
+    [V.borderReply.el]: '回复',
+    [V.gradientParent.el]: '独立帖',
+    [V.gradientReply.el]: '回复',
+    [V.filledParent.el]: '独立帖',
+    [V.filledReply.el]: '回复',
+    [V.spanTop.el]: '独立帖',
+    [V.spanMiddle.el]: '串帖中段',
+    [V.spanBottom.el]: '回复',
+    [V.wrapperParent.el]: '独立帖',
+    [V.wrapperReply.el]: '回复',
+    [V.gapParent.el]: '独立帖',
+    [V.gapReply.el]: '回复',
+    // 连接线还没画出来
+    [V.lateParent.el]: '独立帖',
+    [V.lateReply.el]: '独立帖',
+    [V.svgParent.el]: '独立帖',
+    [V.svgReply.el]: '未知',
+    [V.svgAbove.el]: '未知',
+    [V.upParent.el]: '独立帖',
+    [V.upReply.el]: '回复',
+    [V.thr1.el]: '独立帖',
+    [V.thr2.el]: '串帖中段',
+    [V.thr3.el]: '回复',
+    [V.farParent.el]: '独立帖',
+    [V.farReply.el]: '独立帖',
+    [V.noFaceParent.el]: '未知',
+    [V.noFaceReply.el]: '未知',
+    [V.tail.el]: '独立帖',
+    [V.ring.el]: '独立帖',
+  };
+  for (const [el, want] of Object.entries(convKinds)) check(v1[el]?.badge === want, `${el}：${want}${v1[el]?.badge === want ? '' : `，实际是"${v1[el]?.badge ?? '（没有徽章）'}"`}`);
+  check(
+    v1[V.reply.el]?.title.includes('紧挨着的上一张卡片头像下方有连接线') === true && v1[V.reply.el].title.includes('这一张自己的头像上方没测到') && v1[V.parent.el]?.title.includes('头像下方有连接线') === true,
+    `截图里的那一对：回复自己的 <article> 里没有线、也没有"回复 @某某"那一行，靠紧挨着的父帖对出来（${v1[V.reply.el]?.title}）`,
+  );
+  check(
+    [V.pseudoReply, V.flowReply, V.borderReply, V.gradientReply, V.filledReply, V.wrapperReply].every((c) => v1[c.el]?.title.includes('紧挨着的上一张卡片头像下方有连接线')),
+    '父帖的连接线换几种画法都认得出：伪元素（绝对定位的、跟着排版的）、块的边线、渐变背景、不是空的细块、画在 <article> 外面那一格的包装层上',
+  );
+  check(v1[V.gapReply.el]?.title.includes('头像上方有连接线（接在上一条下面）') === true && v1[V.gapParent.el]?.title.includes('头像下方有连接线') === true, '线画在两张卡片之间一个单独的空块里：上下两张都算测到了');
+  check(v1[V.spanMiddle.el]?.title.includes('头像上下都有串帖连接线') === true && v1[V.spanMiddle.el].hint, '一条从头像后面穿过去的整线：上下各算一段 → 串帖中段，带"这是串帖中间一条"的提示');
+  check(v1[V.thr2.el]?.title.includes('上方那一段是从上一张卡片的连接线对出来的') === true && v1[V.thr2.el].hint && !v1[V.thr3.el]?.hint, '串帖里线只画在每张的头像下方：中间那张仍是串帖中段（上方是对出来的），最后一张是回复');
+  check(v1[V.upParent.el]?.title.includes('紧挨着的下一张卡片头像上方有连接线') === true, '线只画在回复的头像上方：父帖的"下面还连着帖子"也对得出来（它自己仍是独立帖）');
+  check(v1[V.soloA.el]?.title.includes('头像上方也没有连接线') === true && v1[V.soloB.el]?.title.includes('头像上方也没有连接线') === true && v1[V.tail.el]?.badge === '独立帖', '普通的独立帖一张接一张：都还是「独立帖」，不因为挨着就变成别的');
+  check(v1[V.farReply.el]?.title.includes('头像上方也没有连接线') === true, '父帖有线，但下一张隔着"显示更多回复"：不算紧挨着，不借这条线');
+  check(v1[V.ring.el]?.title.includes('头像上方也没有连接线') === true && !v1[V.ring.el].title.includes('头像下方有连接线'), '头像外面套着一圈渐变色的边、角上有个小圆点：不当成连接线，仍是「独立帖」');
+  check(
+    v1[V.svgReply.el]?.title.includes('紧挨着的上一张卡片看不出有没有往下连的线') === true && v1[V.noFaceReply.el]?.title.includes('看不出有没有往下连的线') === true,
+    '看不出来和确实没有分开：上一张的头像下方有认不出是不是线的东西（<svg> 画的）、或上一张没有头像 → 这一张标「未知」，不标「独立帖」',
+  );
+  check(v1[V.svgAbove.el]?.title.includes('头像上方有画出来的东西，认不出是不是连接线') === true, '这一张自己的头像上方有认不出的东西：标「未知」并写明原因');
+  check((await conv.evaluate(() => /** @type {any} */ (window).__scrolls)) === 0, '贴徽章时不滚动页面');
+  await conv.screenshot({ path: join(shots, 'x-context-06-conversation.png'), fullPage: true });
+
+  console.log('\n[X 上下文解读（DECISIONS §122）：解读回复时带上父帖；一头测到连接线就算连着]');
+  const convGo = async (/** @type {string} */ el) => {
+    const before = xReqs().length;
+    await conv.locator(`#${el} ${HOST} .row button`).click();
+    await conv.locator(`#${el} ${HOST}[data-state="done"]`).waitFor({ timeout: 10000 });
+    check(xReqs().length === before + 1, `${el}：点一次只发一个请求`);
+    return lastUser();
+  };
+  const who = (/** @type {{ name: string; user: string }} */ c) => `${c.name}（@${c.user}）`;
+  const vr = await convGo(V.reply.el);
+  check(vr.type === '回复' && typeof vr.replyTo === 'object' && vr.replyTo.post?.author === who(V.parent) && String(vr.replyTo.post?.text).startsWith(V.parent.text), `截图里的那一对：解读回复时带上了父帖（作者、正文）：${vr.replyTo?.post?.author}`);
+  const vp = await convGo(V.pseudoReply.el);
+  check(vp.type === '回复' && vp.replyTo?.post?.author === who(V.pseudoParent), '连接线是伪元素画的那一对：同样带上父帖');
+  const vw = await convGo(V.wrapperReply.el);
+  check(vw.type === '回复' && vw.replyTo?.post?.author === who(V.wrapperParent), '连接线画在 <article> 外面的那一对：同样带上父帖');
+  const vu = await convGo(V.upReply.el);
+  check(vu.type === '回复' && vu.replyTo?.post?.author === who(V.upParent), '线只在回复这一边的那一对：同样带上父帖');
+  const vt = await convGo(V.thr2.el);
+  check(vt.type === '串帖中段' && typeof vt.thread === 'object' && vt.thread.before[0]?.startsWith(V.thr1.text) && vt.thread.after[0]?.startsWith(V.thr3.text), '串帖中段（线只画在下方）：上面、下面紧挨着的同一作者的帖子带上了');
+  const vf = await convGo(V.farReply.el);
+  check(vf.type === '独立帖' && typeof vf.replyTo !== 'object' && typeof vf.thread !== 'object' && !JSON.stringify(vf).includes(V.farParent.text), `隔着"显示更多回复"的那一张：不带上面那条（${JSON.stringify({ replyTo: vf.replyTo, thread: vf.thread })}）`);
+  const vs = await convGo(V.svgReply.el);
+  check(vs.type === '未知' && !JSON.stringify(vs).includes(V.svgParent.text), '标「未知」的那一张：不把上一张当成它回复的对象（没测到连着）');
+
+  console.log('\n[X 上下文解读（DECISIONS §122）：「检查 X 页面」看得出哪些是靠相邻卡片对出来的、线是怎么画的]');
+  const d5 = await diag();
+  check(d5.verdict.startsWith(`正常：这一页有 ${convTotal} 个徽章`), `分组对话的时间线：${d5.verdict}`);
+  check(
+    d5.text.includes('上方的连接靠上一张卡片对出来的 10 张，下方的连接靠下一张对出来的 1 张') && d5.text.includes('看不出来的原因：没找到头像 1 张、那个位置上有认不出的东西 1 张、上一张看不出来 2 张') && d5.text.includes('看不出头像上方有没有连接线的 4 张'),
+    `明细：有几张是靠跨卡片对账救回来的、看不出来各是什么原因（${d5.text.split('\n').find((l) => l.startsWith('连接线：'))}）`,
+  );
+  check(d5.text.includes('连接线怎么画的：卡片里的细块 7 张、块的边线 1 张、渐变背景 1 张、伪元素 3 张、画在卡片外面 3 张'), `明细：连接线各是怎么画的（${d5.text.split('\n').find((l) => l.startsWith('连接线怎么画的'))}）`);
+  check(
+    d5.text.includes('连接线：头像上方有（靠上一张卡片对出来的）') && /和上一张卡片紧挨着（两张之间空 \d+ px/.test(d5.text) && /头像在卡片里 x=\d+ y=\d+、40×40/.test(d5.text) && /卡片里的伪元素 2×\d+，相对头像 x=19 y=\d+/.test(d5.text),
+    '结构摘要里每张卡片写了位置（卡片和头像的大小、和上一张隔多远）、上下的连接线是自己测到的还是对出来的、认出的线相对头像在哪儿',
+  );
+  check(
+    /（::after 2×\d+ 绝对定位 相对这个块 x=19 y=56 有底色）/.test(d5.text) && d5.text.includes('这张卡片外面的包装层：') && d5.text.includes('<article>（这张卡片，结构见上）') && d5.text.includes('和上一张卡片之间隔着的块：'),
+    '结构摘要覆盖伪元素的相对位置、卡片外面的包装层、两张卡片之间隔着的块',
+  );
+  const convLeaks = Object.values(V).flatMap((c) => [c.user, c.name, c.id, c.text.slice(0, 6)]);
+  check(convLeaks.concat(['/status/', '/xpage/', '显示更多回复']).every((x) => !d5.text.includes(x)), '检查结果里没有帖子的文字、名字、用户名、链接和帖子 ID');
+
+  console.log('\n[X 上下文解读（DECISIONS §122）：连接线后到、被拿掉、元素换了帖子——不沿用已经过时的判定]');
+  await conv.bringToFront();
+  await conv.evaluate(() => /** @type {any} */ (window).__drawLate());
+  await conv.waitForFunction((el) => document.querySelector(`#${el} [data-tubemuse="x-context"]`)?.shadowRoot?.querySelector('.badge')?.textContent === '回复', V.lateReply.el, { timeout: 8000 });
+  const v2 = await convRead();
+  check(v2[V.lateReply.el]?.badge === '回复' && v2[V.lateParent.el]?.title.includes('头像下方有连接线') === true, '连接线后画出来（画在 <article> 外面，只换了包装层的 class，<article> 里的 DOM 没动）：下面那张从「独立帖」改成「回复」');
+  await conv.evaluate((el) => /** @type {any} */ (window).__eraseLine(el), V.parent.el);
+  await conv.waitForFunction((el) => document.querySelector(`#${el} [data-tubemuse="x-context"]`)?.shadowRoot?.querySelector('.badge')?.textContent === '独立帖', V.reply.el, { timeout: 8000 });
+  check((await convRead())[V.reply.el]?.title.includes('头像上方也没有连接线') === true, '连接线没了（只改了那条线的 style，没有增删元素）：下面那张改回「独立帖」，不沿用原来的「回复」');
+  // 元素换了帖子：先解读过的那一张，换成另一条之后不留着上一条的解读结果
+  check((await convRead())[V.farReply.el]?.state === 'done', '（准备）这张卡片上有上一条的解读结果');
+  await conv.evaluate(([el, user, id, text]) => /** @type {any} */ (window).__reuse(el, user, id, text), [V.farReply.el, X_TL_CONV_REUSED.user, X_TL_CONV_REUSED.id, X_TL_CONV_REUSED.text]);
+  await conv.waitForFunction((el) => /** @type {HTMLElement | null} */ (document.querySelector(`#${el} [data-tubemuse="x-context"]`))?.dataset.state !== 'done', V.farReply.el, { timeout: 8000 });
+  const vx = await convGo(V.farReply.el);
+  check(vx.post.author.endsWith(`（@${X_TL_CONV_REUSED.user}）`) && vx.post.text.startsWith(X_TL_CONV_REUSED.text), 'X 复用同一个元素装了另一条帖子（只改了链接和文字）：重读，上一条的解读结果不留在这张卡片上，再点解读的是新的这一条');
+  const convSide = await conv.evaluate(() => ({ logs: /** @type {any} */ (window).__logs, clicks: /** @type {any} */ (window).__nativeClicks, opened: /** @type {any} */ (window).__opened }));
+  check(convSide.logs === 0 && convSide.clicks === 0 && convSide.opened === 0, `不往控制台写东西、不点页面上的东西、点「解读」不会打开帖子：${JSON.stringify(convSide)}`);
+  await conv.close();
 
   const d3 = await diag();
   check(d3.verdict.includes('没有哪个标签页里的 TubeMuse 页面脚本应答') && d3.verdict.includes('刷新一次') && d3.verdict.includes('网站访问权限') && d3.text === '', '没有开着 X 的标签页（或页面是扩展更新前打开的）：照实说，并写明怎么办');

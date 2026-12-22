@@ -233,7 +233,7 @@ describe('大模型调用经过账本', () => {
     expect(taskModel(d, 'emailScore').model).toBe('claude-haiku-5-5');
   });
 
-  it('专用模型（DECISIONS §122）：X 帖子解读默认用自己的 claude-opus-5-6，不跟主模型、省钱模型走；别的任务没有这一档', () => {
+  it('专用模型（DECISIONS §123）：X 帖子解读默认用自己的 claude-opus-5-6，不跟主模型、省钱模型走；别的任务没有这一档', () => {
     const d = mergeSettings(undefined);
     expect(taskTier(d, 'xContext')).toBe('dedicated');
     expect(taskModel(d, 'xContext').model).toBe('claude-opus-5-6');

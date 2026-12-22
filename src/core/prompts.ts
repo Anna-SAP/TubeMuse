@@ -765,7 +765,7 @@ function xPostForPrompt(p: XPostText): Record<string, unknown> {
  * 回复对象行里的用户名、它上面连着的那一条（作者、正文）、同一作者相邻的帖子（正文）。DOM 里没有的那一项明确写"无"并说明原因，
  * 再附上"页面上缺了什么"的清单。不发帖子链接和 ID、互动数据、图片和视频、时间线上别的帖子、你的账号、Cookie、Key、兴趣画像。
  * 帖子内容是不可信数据。
- * 2026-12-22（DECISIONS §122）：三项的结构不变，每项放宽到约 120–180 字——背景要讲清术语和机制，立场分主张、证据、未经核实三层，
+ * 2026-12-22（DECISIONS §123）：三项的结构不变，每项放宽到约 120–180 字——背景要讲清术语和机制，立场分主张、证据、未经核实三层，
  * 没有上下文时说明它在参与哪场讨论；不许复述正文，不许空话式的对冲。发送的内容没有变。
  */
 export function buildXContextPrompt(input: XInterpretInput, gaps: readonly string[]): { system: string; user: string } {
