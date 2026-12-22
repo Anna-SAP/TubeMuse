@@ -16,7 +16,7 @@ import { FIREFOX_E2E_ADDON_ID, firefoxRedirectUrl } from '../../../scripts/firef
 import { E2E_CLIENT_SECRET, PORT, dubTranscribes, startMockServer } from '../mock-server.mjs';
 import { SUNO_SONGS } from '../suno-pages.mjs';
 import { QQ_MUSIC_SONGS, qqMusicSongPath } from '../qqmusic-pages.mjs';
-import { X_TL, X_TL_ALT, X_TL_ALT_PATH, X_TL_BARE, X_TL_BARE_PATH, X_TL_PATH } from '../x-timeline-pages.mjs';
+import { X_TL, X_TL_ALT, X_TL_ALT_PATH, X_TL_BARE, X_TL_BARE_PATH, X_TL_CONV, X_TL_CONV_PATH, X_TL_PATH } from '../x-timeline-pages.mjs';
 import { MUSE_APP_PATH, MUSE_MAIN_LAST, MUSE_THREADS, MUSE_VISIBLE, museThreadPath } from '../muse-pages.mjs';
 import { findFirefox } from './find-firefox.mjs';
 import { Browser, Marionette, launchFirefox } from './marionette.mjs';
@@ -859,6 +859,29 @@ try {
   check([BK.quoteAnchor.el, BK.quoteRole.el, BK.quotePlain.el, BK.quoteNoText.el].every((k) => bareBadges[k] === '引用'), '引用卡片的四种写法都认得出');
   check(bareBadges[BK.stray.el] === '未知' && bareBadges[BK.promoted.el] === '', '作者栏上面有认不出的提示行的标「未知」；没有帖子链接的没有徽章');
   await closeTab(xBare);
+
+  console.log('\n[X 上下文解读（DECISIONS §122）：分组对话——父帖在上、回复紧挨在下，连接线只在父帖那一边，回复不标成独立帖]');
+  const xConv = await openActiveTab(`${MOCK}${X_TL_CONV_PATH}`);
+  await b.switchTo(xConv);
+  const convBadges = /** @type {Record<string, string>} */ (
+    await b.waitFor(
+      `const out = {}; for (const a of document.querySelectorAll('article')) out[a.id] = a.querySelector('[data-tubemuse="x-context"]')?.shadowRoot?.querySelector('.badge')?.textContent ?? ''; return Object.values(out).filter(Boolean).length === arguments[0] ? out : false;`,
+      { args: [Object.keys(X_TL_CONV).length], timeout: 15_000, what: '分组对话的时间线上的徽章' },
+    )
+  );
+  const CV = X_TL_CONV;
+  check(convBadges[CV.parent.el] === '独立帖' && convBadges[CV.reply.el] === '回复', `截图里的那一对：父帖「${convBadges[CV.parent.el]}」、紧挨着的回复「${convBadges[CV.reply.el]}」（回复自己的卡片里没有线，靠父帖对出来）`);
+  check(
+    [CV.pseudoReply, CV.flowReply, CV.borderReply, CV.gradientReply, CV.filledReply, CV.wrapperReply, CV.gapReply, CV.upReply].every((c) => convBadges[c.el] === '回复'),
+    `Firefox 里连接线的几种画法都认得出（伪元素、边线、渐变背景、不空的细块、画在卡片外面、两张之间）：${[CV.pseudoReply, CV.flowReply, CV.borderReply, CV.gradientReply, CV.filledReply, CV.wrapperReply, CV.gapReply, CV.upReply].map((c) => convBadges[c.el]).join(' / ')}`,
+  );
+  check(convBadges[CV.spanMiddle.el] === '串帖中段' && convBadges[CV.thr1.el] === '独立帖' && convBadges[CV.thr2.el] === '串帖中段' && convBadges[CV.thr3.el] === '回复', '串帖（线只画在头像下方 / 整条从头像后面穿过去）：中间的仍是串帖中段');
+  check(convBadges[CV.soloA.el] === '独立帖' && convBadges[CV.soloB.el] === '独立帖' && convBadges[CV.farReply.el] === '独立帖' && convBadges[CV.tail.el] === '独立帖' && convBadges[CV.ring.el] === '独立帖', '普通的独立帖、隔着"显示更多回复"的那一张、头像外面套着一圈渐变色的边的：仍是独立帖');
+  check(convBadges[CV.svgReply.el] === '未知' && convBadges[CV.svgAbove.el] === '未知' && convBadges[CV.noFaceReply.el] === '未知', '看不出有没有连接线的（认不出的画法、上一张没有头像）：标「未知」，不标「独立帖」');
+  await b.exec(`window.__drawLate(); return true;`);
+  await b.waitFor(`return document.getElementById(arguments[0]).querySelector('[data-tubemuse="x-context"]')?.shadowRoot?.querySelector('.badge')?.textContent === '回复';`, { args: [CV.lateReply.el], timeout: 15_000, what: '连接线后画出来之后改成「回复」' });
+  check(true, '连接线后画出来（画在卡片外面）：下面那张从「独立帖」改成「回复」');
+  await closeTab(xConv);
 
   console.log('\n[自动字幕：设置页按 Firefox 写——浏览器识别只在本机、没有云端；本地翻译 Firefox 没有]');
   const OPENAI_KEY = 'e2e-openai-test-key-not-real';

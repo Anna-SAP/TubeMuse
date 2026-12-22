@@ -1243,14 +1243,29 @@ export const X_CONTEXT = {
   maxThreadEachSide: 3,
   /** 解读结果每一行最多多少字 */
   lineMaxChars: 200,
-  /** 串帖连接线怎么认：头像正上方 / 正下方的一条竖着的细线（宽不超过 maxWidthPx，高至少 minHeightPx；和头像之间允许差 slackPx） */
-  connector: { maxWidthPx: 4, minHeightPx: 2, slackPx: 3 },
+  /**
+   * 串帖连接线怎么认：头像正上方 / 正下方的一条竖着的细线（宽不超过 maxWidthPx，高至少 minHeightPx；和头像之间允许差 slackPx）。
+   * 同一个位置上有画出来的、又窄又高（宽不超过 suspectMaxWidthPx、高至少是宽的两倍）但认不出是不是线的东西（图标画的线、只有阴影的块）时，
+   * 算"看不出来"，不算"没有"（DECISIONS §122）。从头像后面穿过去的线，露在头像上面 / 下面的那一段至少 spanMinPx 才算那一边有
+   * （头像外面套的一圈边框、头像角上的小圆点只比头像大出一点，不是连接线）
+   */
+  connector: { maxWidthPx: 4, minHeightPx: 2, slackPx: 3, suspectMaxWidthPx: 12, spanMinPx: 6 },
+  /** 两张卡片算不算紧挨着：两张之间的空当（像素）不超过这么多；中间隔着的块得是空的（没有文字、链接、按钮、图） */
+  adjacentGapMaxPx: 32,
+  /** 找卡片"那一格"（只包着这一张卡片的最外层，连接线可能画在这一层上）时最多往外走几层 */
+  cellClimbMax: 8,
+  /** 读到新卡片、或卡片的大小位置变了之后，隔多久再看一遍（毫秒）：连接线可能比卡片晚一步画出来 */
+  settleMs: 1500,
   /** 解读过的结果在那个标签页的内存里最多留多少条（时间线往回滚、卡片重新出现时不用再花钱；刷新页面就没了） */
   maxCachedResults: 200,
-  /** 「检查 X 页面」里的卡片结构摘要：最多给几张（读不出来的、结构不一样的优先）、每张最多写多少个元素、一共多少字 */
-  diagSamples: 5,
+  /** 「检查 X 页面」里的卡片结构摘要：最多给几张（读不出来的、结构不一样的、屏幕上看得见的优先）、每张最多写多少个元素、一共多少字 */
+  diagSamples: 8,
+  /** 其中至少留几张给屏幕上看得见的卡片（标错的那几张多半就在眼前） */
+  diagScreenSamples: 3,
   diagSampleNodes: 180,
-  diagSampleChars: 40_000,
+  /** 每张卡片外面（那一格的包装层、和上一张之间隔着的块）最多写多少个元素 */
+  diagOuterNodes: 40,
+  diagSampleChars: 80_000,
   /** 头像栏里的方块算不算头像：至少这么大（像素），长宽最多差这么多 */
   avatarBox: { minPx: 24, maxSkewPx: 2 },
   /** 图片至少这么大（像素）才算帖子带的图（头像、表情、认证标记都比它小） */
