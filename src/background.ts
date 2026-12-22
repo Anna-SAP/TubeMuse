@@ -265,10 +265,10 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: Au
     return true;
   }
   // X 作者背景（DECISIONS §124）：解读的第四项。页面脚本只交来这条帖子作者的显示名和 @用户名（帖子内容不经过这里）；本机 7 天内查过就直接用，
-  // 没查过才让大模型用服务方自带的联网搜索去查。只认注入 X 网页版的脚本发来的；不向 X 发任何请求
+  // 没查过才让大模型用服务方自带的联网搜索去查（fresh = 你点了"重查作者背景"，不看本机存着的）。只认注入 X 网页版的脚本发来的；不向 X 发任何请求
   if (m?.type === X_AUTHOR_MSG.lookup) {
     if (!fromXPage(sender)) return false;
-    keepAlive(() => lookupXAuthor(ctx, (m as { author?: unknown }).author)).then(sendResponse, () => sendResponse({ ok: false, message: '查作者背景时出了意外错误', hint: '再点一次试试' }));
+    keepAlive(() => lookupXAuthor(ctx, (m as { author?: unknown }).author, (m as { fresh?: unknown }).fresh === true)).then(sendResponse, () => sendResponse({ ok: false, message: '查作者背景时出了意外错误', hint: '再点一次试试' }));
     return true;
   }
   // 小宇宙：收听记录（累计值，可重复上报）

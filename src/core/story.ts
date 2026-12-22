@@ -237,8 +237,11 @@ export function storyKey(page: StoryPage): string {
 
 /** 服务方交回来的联网调研结果（与服务方无关的形状；services/llm.ts 负责从各家的响应里取出） */
 export interface ResearchRaw {
-  /** 回答的文字，按顺序；每一段带着它引用的网页 */
-  segments: { text: string; cites: { url: string; title?: string; quote?: string }[] }[];
+  /**
+   * 回答的文字，按顺序；每一段带着它引用的网页。
+   * turn = 这一段前面已经有过几次工具调用 / 结果（最后一次搜索之后写的那些段 turn 最大；服务方不分的一律不写）
+   */
+  segments: { text: string; cites: { url: string; title?: string; quote?: string }[]; turn?: number }[];
   /** 搜索返回过的网页 */
   results: { url: string; title?: string; date?: string }[];
   /** 搜了什么 */
