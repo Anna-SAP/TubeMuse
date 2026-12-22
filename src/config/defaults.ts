@@ -39,11 +39,17 @@ export const DEFAULT_SETTINGS = {
   llm: {
     provider: 'anthropic' as 'anthropic' | 'openai',
     models: {
-      anthropic: 'claude-opus-5-5',
+      anthropic: 'claude-opus-5-6',
       openai: 'gpt-6.1-sol',
     },
     /** 省钱模型：LLM_TASKS 里 tier 为 economy 的任务默认用它；留空 = 跟随上面的主模型 */
     economyModels: { anthropic: 'claude-haiku-5-5', openai: 'gpt-6-luna' },
+    /**
+     * 专用模型（DECISIONS §122）：LLM_TASKS 里 tier 为 dedicated 的任务用这里写的模型，不跟主模型、省钱模型走；
+     * 留空 = 跟随主模型。只有这里列出的任务在设置页有"专用模型"这一档。
+     * X 帖子解读：手动点、低频、要深度，默认直接用 Opus 5.6（OpenAI 没有另选，跟随主模型）。
+     */
+    taskModels: { xContext: { anthropic: 'claude-opus-5-6', openai: '' } } as Partial<Record<LlmTask, Record<'anthropic' | 'openai', string>>>,
     /** 你把某个任务改成别的档位时记在这里（没写的按 LLM_TASKS 的默认档） */
     taskTiers: {} as Partial<Record<LlmTask, LlmTier>>,
     /** 每日大模型花费上限（美元，按本地日计；不含自动字幕，字幕有自己的预算） */
@@ -526,10 +532,15 @@ export const ASR_PRICES_PER_MINUTE: Record<string, number> = {
 };
 export const ASR_UNKNOWN_PRICE_PER_MINUTE = 0.017;
 
-/** 文本模型单价（美元/百万 token，输入/输出；2026-11 官方定价页）。没列出的模型按最贵的一档保守估算。 */
+/**
+ * 文本模型单价（美元/百万 token，输入/输出；2026-11 官方定价页，Claude 5.6 两个型号 2026-12-22 核实）。
+ * 没列出的模型按最贵的一档保守估算。
+ */
 export const LLM_PRICES_PER_MTOK: Record<string, { input: number; output: number }> = {
   'claude-fable-5-1': { input: 10, output: 50 },
+  'claude-opus-5-6': { input: 4, output: 20 },
   'claude-opus-5-5': { input: 4, output: 20 },
+  'claude-sonnet-5-6': { input: 2, output: 10 },
   'claude-sonnet-5-5': { input: 2, output: 10 },
   'claude-haiku-5-5': { input: 0.1, output: 0.5 },
   'gpt-6-astra': { input: 10, output: 50 },
@@ -1241,8 +1252,21 @@ export const X_CONTEXT = {
   maxReplyHandles: 6,
   /** 串帖里同一作者相邻的帖子，上下各最多带几条 */
   maxThreadEachSide: 3,
-  /** 解读结果每一行最多多少字 */
-  lineMaxChars: 200,
+  /**
+   * 解读结果每一项写多长（DECISIONS §122）：提示词里要的是 targetChars 这个范围；lineMaxChars 是解析时的硬上限，
+   * 留足余量（模型会略微写超，中英文夹着时字数也多），不把写深的内容截掉
+   */
+  targetChars: { min: 120, max: 180 },
+  lineMaxChars: 600,
+  /** 思考强度：第一次点「解读」用 first；点「重新解读」是深挖，同一个模型用 deep */
+  effort: { first: 'medium', deep: 'high' },
+  /**
+   * 一次解读最长等多久（比 LLM_LIMITS.timeoutMs 宽）：思考算在输出里，high 强度写满 8,000 token 可能要两分多钟；
+   * 超时不重发（可能已经计费），所以宁可多等
+   */
+  timeoutMs: 180_000,
+  /** 设置页"专用模型"那一栏给的现成选项（第一个是默认值）；别的模型名可以手动填 */
+  modelChoices: { anthropic: ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5'], openai: [] as string[] },
   /** 串帖连接线怎么认：头像正上方 / 正下方的一条竖着的细线（宽不超过 maxWidthPx，高至少 minHeightPx；和头像之间允许差 slackPx） */
   connector: { maxWidthPx: 4, minHeightPx: 2, slackPx: 3 },
   /** 解读过的结果在那个标签页的内存里最多留多少条（时间线往回滚、卡片重新出现时不用再花钱；刷新页面就没了） */
@@ -1291,12 +1315,12 @@ export const STORY = {
   menuId: 'tubemuse-story',
 } as const;
 
-/** 大模型任务的档位：economy 用省钱模型，main 用主模型 */
-export type LlmTier = 'economy' | 'main';
+/** 大模型任务的档位：economy 用省钱模型，main 用主模型，dedicated 用这个任务自己的专用模型（DEFAULT_SETTINGS.llm.taskModels） */
+export type LlmTier = 'economy' | 'main' | 'dedicated';
 
 /**
  * 每类大模型调用：默认档位、输出上限、典型用量（设置页估算用）。
- * 输出上限同时是花费的硬边界：调用前按它预扣预算，所以留够余量（Opus 5.5、Haiku 5.5 的思考也算输出），不会把正常结果截断。
+ * 输出上限同时是花费的硬边界：调用前按它预扣预算，所以留够余量（Claude 5.5 / 5.6 的思考也算输出），不会把正常结果截断。
  * main 档只留给决定后续一切的两步：理解口令、归纳兴趣簇。切换档位在设置页。
  */
 export const LLM_TASKS = {
@@ -1310,12 +1334,17 @@ export const LLM_TASKS = {
   // 故事（DECISIONS §88）：调研这一步带着联网搜索，typical.searches 是典型的搜索次数（另收费）；输入里大半是搜到的网页内容
   storyResearch: { label: '故事调研（联网搜索）', tier: 'economy', maxOutputTokens: 8_000, typical: { inputTokens: 30_000, outputTokens: 2_500, perDay: 1, searches: 4 } },
   storyBrief: { label: '故事整理', tier: 'economy', maxOutputTokens: 6_000, typical: { inputTokens: 6_000, outputTokens: 2_000, perDay: 1 } },
-  // X 上下文解读（DECISIONS §118）：只在你点某一条帖子的「解读」时调一次，输入是那一条和页面上读得到的上下文
-  xContext: { label: 'X 帖子解读', tier: 'economy', maxOutputTokens: 2_000, typical: { inputTokens: 900, outputTokens: 250, perDay: 5 } },
+  // X 上下文解读（DECISIONS §118、§122）：只在你点某一条帖子的「解读」时调一次，输入是那一条和页面上读得到的上下文。
+  // 手动点、低频、要深度：不走省钱档，用专用模型（默认 Opus 5.6）。典型用量按写深后的量级：提示词加帖子约 2,000 输入，
+  // 三项各 120–180 字加上 medium 强度的思考约 1,300 输出；输出上限按「重新解读」（high 强度）的思考留余量。
+  xContext: { label: 'X 帖子解读', tier: 'dedicated', maxOutputTokens: 8_000, typical: { inputTokens: 2_000, outputTokens: 1_300, perDay: 5 } },
   ping: { label: '测试连接', tier: 'main', maxOutputTokens: 500, typical: { inputTokens: 40, outputTokens: 20, perDay: 0 } },
 } as const satisfies Record<string, { label: string; tier: LlmTier; maxOutputTokens: number; typical: { inputTokens: number; outputTokens: number; perDay: number; searches?: number } }>;
 
 export type LlmTask = keyof typeof LLM_TASKS;
+
+/** 设置页"每日上限够不够"的估算（DECISIONS §122）：建议的上限 =（典型的一天 + 最大的一笔预扣）× headroom，向上取整到 suggestStepUsd */
+export const LLM_BUDGET_OUTLOOK = { headroom: 1.5, suggestStepUsd: 0.5 } as const;
 
 export const LLM_LIMITS = {
   timeoutMs: 90_000,

@@ -1,7 +1,7 @@
 // 所有大模型调用的唯一入口：按任务选模型、调用前预扣每日预算、调用后按实际用量结算。
 // 字幕翻译有自己的预算和账本（subtitle-service.ts），不走这里。
 
-import { LLM_LIMITS, LLM_TASKS, STORY, type LlmTask } from '../config/defaults';
+import { DEFAULT_SETTINGS, LLM_BUDGET_OUTLOOK, LLM_LIMITS, LLM_TASKS, STORY, type LlmTask, type LlmTier } from '../config/defaults';
 import { abandonLlmHold, estimateInputTokens, llmCostUsd, llmHoldFits, llmSnapshot, openLlmHold, releaseLlmHold, settleLlmHold, webSearchUsd, worstCaseLlmUsd, type LlmSnapshot } from '../core/spend';
 import type { ResearchRaw } from '../core/story';
 import { dayKey, nextMidnight } from '../core/time';
@@ -18,20 +18,31 @@ export async function llmSpend(ctx: AppContext): Promise<LlmSnapshot> {
   return llmSnapshot(ledger, settings.llm.dailyBudgetUsd, settings.quota.warnRatio, dayKey(now, ctx.timeZone), nextMidnight(now, ctx.timeZone));
 }
 
-/** 这个任务现在用哪个模型：设置里的档位优先，省钱模型留空时跟随主模型 */
+/** 这个任务现在走哪一档：你在设置里选过的优先，没选过按 LLM_TASKS 的默认档 */
+export function taskTier(settings: Settings, task: LlmTask): LlmTier {
+  return settings.llm.taskTiers[task] ?? LLM_TASKS[task].tier;
+}
+
+/** 这个任务有没有"专用模型"这一档（只有 DEFAULT_SETTINGS.llm.taskModels 里列出的任务有） */
+export function hasDedicatedModel(task: LlmTask): boolean {
+  return task in DEFAULT_SETTINGS.llm.taskModels;
+}
+
+/** 这个任务现在用哪个模型：设置里的档位优先；省钱模型、专用模型留空时跟随主模型 */
 export function taskModel(settings: Settings, task: LlmTask): { provider: LlmProvider; model: string } {
   const provider = settings.llm.provider;
-  const tier = settings.llm.taskTiers[task] ?? LLM_TASKS[task].tier;
+  const tier = taskTier(settings, task);
   const main = settings.llm.models[provider].trim();
   const economy = settings.llm.economyModels[provider].trim();
-  return { provider, model: tier === 'economy' && economy ? economy : main };
+  const own = (settings.llm.taskModels[task]?.[provider] ?? '').trim();
+  return { provider, model: tier === 'dedicated' && own ? own : tier === 'economy' && economy ? economy : main };
 }
 
 function budgetError(snap: LlmSnapshot, needUsd: number): AppError {
   return new AppError(
     'llm_budget',
     `今天的大模型预算不够这次调用：最多可能花 $${needUsd.toFixed(3)}，还剩 $${snap.remainingUsd.toFixed(3)}（上限 $${snap.budgetUsd.toFixed(2)}），已停止调用`,
-    '可以在设置页「1. 大模型」调高每日上限，或把这一步改用省钱模型；本地时间 0 点自动恢复',
+    '可以在设置页「1. 大模型」调高每日上限，或把这一步改用更便宜的模型；本地时间 0 点自动恢复',
   );
 }
 
@@ -45,6 +56,43 @@ export function taskTypicalUsd(settings: Settings, task: LlmTask): number {
 /** 按典型用量估算这个任务每月花多少（设置页显示）：是估算，不是账单 */
 export function taskMonthlyUsd(settings: Settings, task: LlmTask): number {
   return taskTypicalUsd(settings, task) * LLM_TASKS[task].typical.perDay * 30;
+}
+
+/** 这个任务调用一次之前最多预扣多少（典型大小的输入、输出写满上限；联网搜索的另算，这里不含） */
+export function taskHoldUsd(settings: Settings, task: LlmTask): number {
+  return worstCaseLlmUsd(taskModel(settings, task).model, LLM_TASKS[task].typical.inputTokens, LLM_TASKS[task].maxOutputTokens);
+}
+
+export interface LlmBudgetOutlook {
+  /** 按典型用量一天花多少 */
+  dailyTypicalUsd: number;
+  /** 天天会用的任务里，调用前预扣最多的那一个 */
+  biggest: { task: LlmTask; holdUsd: number; typicalUsd: number };
+  /** 典型的一天加上那一笔预扣，超过了每日上限：用到后面几次会被上限拦下 */
+  tight: boolean;
+  /** 够用的上限（取整到 $0.5） */
+  suggestUsd: number;
+}
+
+/**
+ * 每日上限够不够（设置页说明用，DECISIONS §122）：调用前要按最坏情况预扣，所以"典型的一天花的钱 + 最大的一笔预扣"
+ * 超过上限时，一天里靠后的几次调用会被拦下（界面会明说，不会偷偷换模型）。只是估算，不改任何设置。
+ */
+export function llmBudgetOutlook(settings: Settings): LlmBudgetOutlook {
+  const tasks = (Object.keys(LLM_TASKS) as LlmTask[]).filter((t) => t !== 'ping');
+  const dailyTypicalUsd = tasks.reduce((sum, t) => sum + taskTypicalUsd(settings, t) * LLM_TASKS[t].typical.perDay, 0);
+  const daily = tasks.filter((t) => LLM_TASKS[t].typical.perDay >= 1);
+  const biggest = daily
+    .map((task) => ({ task, holdUsd: taskHoldUsd(settings, task), typicalUsd: taskTypicalUsd(settings, task) }))
+    .reduce((a, b) => (b.holdUsd > a.holdUsd ? b : a));
+  const need = dailyTypicalUsd + biggest.holdUsd;
+  const step = LLM_BUDGET_OUTLOOK.suggestStepUsd;
+  return {
+    dailyTypicalUsd,
+    biggest,
+    tight: need > settings.llm.dailyBudgetUsd,
+    suggestUsd: Math.ceil((need * LLM_BUDGET_OUTLOOK.headroom) / step) * step,
+  };
 }
 
 export type TaskRequest = Omit<JsonRequest, 'maxOutputTokens'>;

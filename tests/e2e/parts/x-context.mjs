@@ -28,6 +28,16 @@ export async function xContext(t) {
   check(((await options.getByTestId('egress-xcontext-script').textContent()) ?? '').includes('不发任何网络请求'), '"网络出口"写明 X 时间线上的脚本自己不发任何网络请求');
   check(!/https:\/\/(x|twitter)\.com/.test(egress.replace(/api\.(x|twitter)\.com/g, '')), '"网络出口"里没有 x.com 网页（只有 X 官方 API）');
 
+  console.log('\n[X 上下文解读（DECISIONS §122）：这一项有自己的模型——默认 claude-opus-5-6，设置页看得出、改得了；每日上限可能不够时写明可以调高]');
+  check((await options.getByTestId('tier-xContext').inputValue()) === 'dedicated' && (await options.getByTestId('task-model-xContext').inputValue()) === 'claude-opus-5-6', '"1. 大模型"里"X 帖子解读"用专用模型，默认 claude-opus-5-6');
+  const xChoices = await options.getByTestId('task-model-xContext').locator('option').allTextContents();
+  check(xChoices.some((o) => o.startsWith('claude-sonnet-5-6')) && xChoices.some((o) => o.startsWith('claude-haiku-5-5')) && xChoices.some((o) => o.startsWith('跟随主模型')), `留着改回 Sonnet 5.6 / Haiku / 跟随主模型的入口：${xChoices.join(' | ')}`);
+  check((await options.getByTestId('model-economy').inputValue()) === 'claude-haiku-5-5' && ((await options.getByTestId('tier-note-emailScore').textContent()) ?? '').includes('claude-haiku-5-5'), '省钱模型没有跟着换：别的任务照旧用 claude-haiku-5-5');
+  const xModelNote = (await options.getByTestId('xcontext-model').textContent()) ?? '';
+  check(xModelNote.includes('claude-opus-5-6') && xModelNote.includes('medium') && xModelNote.includes('high'), `"25. X 上下文解读"写着现在用哪个模型、两档思考强度：${xModelNote.slice(0, 90)}`);
+  const tight = (await options.getByTestId('llm-budget-tight').textContent()) ?? '';
+  check(tight.includes('X 帖子解读') && tight.includes('调高') && /\$1\.00/.test(tight) && tight.includes('Console'), `默认每日上限 $0.5 可能不够：设置页写明会怎样、可以调高到多少（${tight.slice(0, 60)}…）`);
+
   // ───────────────────────── 徽章 ─────────────────────────
   console.log('\n[X 上下文解读：打开首页时间线 → 每张卡片一个类型徽章，只凭结构判定]');
   const llmStart = llmReqs().length;
@@ -149,6 +159,10 @@ export async function xContext(t) {
   check((await line(X_TL.quote.el, 'background')).includes('类型是引用') && (await line(X_TL.quote.el, 'stance')).includes('持质疑态度'), '"梗或背景是什么""作者立场是什么"各一行');
   check(!p1.includes('缺少上下文'), '上下文都读到了：不加"缺少上下文"的注');
   check(p1.includes('没有联网核实') && /\$0\.\d+/.test(p1), `结果下面写着用的模型、花费，以及"没有联网核实"：${p1.slice(-80)}`);
+  const first = lastBody();
+  check(first.model === 'claude-opus-5-6' && first.output_config?.effort === 'medium', `第一次解读：${first.model}，思考强度 ${first.output_config?.effort}`);
+  check(p1.includes('claude-opus-5-6 · $') && !p1.includes('深挖（思考强度'), '页脚写的是这个模型；第一次不标深挖');
+  check(String(first.system).includes('不要复述正文') && String(first.system).includes('未经核实') && first.max_tokens >= 4000, `提示词要求写深（讲清机制、分开主张 / 证据 / 未经核实），输出上限放宽到 ${first.max_tokens}`);
   const where = await page.evaluate((el) => {
     const a = /** @type {HTMLElement} */ (document.getElementById(el));
     const host = /** @type {HTMLElement} */ (a.querySelector('[data-tubemuse="x-context"]'));
@@ -177,7 +191,28 @@ export async function xContext(t) {
   await page.locator(`#${X_TL.quote.el} ${HOST} .panel .tools button`).click();
   for (let i = 0; i < 50 && xReqs().length < 2; i++) await page.waitForTimeout(100);
   await done(X_TL.quote.el);
-  check(xReqs().length === 2, '点"重新解读"才再发一次');
+  check(xReqs().length === 2, '点"重新解读（深挖）"才再发一次');
+  const deep = lastBody();
+  check(deep.model === first.model && deep.output_config?.effort === 'high', `深挖：还是 ${deep.model}，思考强度升到 ${deep.output_config?.effort}`);
+  check(deep.system === first.system && JSON.stringify(deep.messages) === JSON.stringify(first.messages) && deep.max_tokens === first.max_tokens, '深挖发出去的内容和第一次一样（只是思考强度不同），不多发任何东西');
+  const pDeep = (await panelOf(X_TL.quote.el).textContent()) ?? '';
+  check(pDeep.includes('深挖（思考强度 high）') && pDeep.includes('没有联网核实'), `页脚注明这一次是深挖：${pDeep.slice(-90)}`);
+
+  console.log('\n[X 上下文解读：在设置里把这一项改用 Sonnet 5.6 → 下一次解读就用它；改回默认]');
+  await options.bringToFront();
+  await options.getByTestId('task-model-xContext').selectOption('claude-sonnet-5-6');
+  await options.waitForFunction(() => (document.querySelector('[data-testid="xcontext-model"]')?.textContent ?? '').includes('claude-sonnet-5-6'), null, { timeout: 5000 });
+  check(((await options.getByTestId('xcontext-model').textContent()) ?? '').includes('claude-sonnet-5-6') && ((await options.getByTestId('tier-note-xContext').textContent()) ?? '').includes('claude-sonnet-5-6'), '设置页两处都显示改成了 claude-sonnet-5-6');
+  await page.bringToFront();
+  await page.locator(`#${X_TL.quote.el} ${HOST} .panel .tools button`).click();
+  for (let i = 0; i < 50 && xReqs().length < 3; i++) await page.waitForTimeout(100);
+  await done(X_TL.quote.el);
+  check(xReqs().length === 3 && lastBody().model === 'claude-sonnet-5-6' && lastBody().output_config?.effort === 'high', `改完后的解读用 ${lastBody().model}`);
+  check(((await panelOf(X_TL.quote.el).textContent()) ?? '').includes('claude-sonnet-5-6'), '页脚跟着写 claude-sonnet-5-6');
+  await options.bringToFront();
+  await options.getByTestId('task-model-xContext').selectOption('claude-opus-5-6');
+  await options.waitForFunction(() => (document.querySelector('[data-testid="xcontext-model"]')?.textContent ?? '').includes('claude-opus-5-6'), null, { timeout: 5000 });
+  await page.bringToFront();
 
   console.log('\n[X 上下文解读：回复 —— 页面上只有回复对象的用户名、没有那条帖子：降级为只解读这一条，注明缺了什么]');
   await go(X_TL.reply.el).click();

@@ -380,9 +380,9 @@ export function parseXInterpretation(value: unknown): XInterpretation | undefine
   return respondingTo && background && stance ? { respondingTo, background, stance } : undefined;
 }
 
-/** 后台给页面脚本的回答 */
+/** 后台给页面脚本的回答。deep = 这一次是「重新解读」（深挖：同一个模型，思考强度更高） */
 export type XInterpretReply =
-  | { ok: true; lines: XInterpretation; gaps: string[]; model: string; usd: number; estimatedPrice: boolean }
+  | { ok: true; lines: XInterpretation; gaps: string[]; model: string; deep: boolean; usd: number; estimatedPrice: boolean }
   | { ok: false; message: string; hint?: string };
 
 /** 校验后台的回答（页面脚本用：扩展刚更新时可能收到别的形状） */
@@ -396,6 +396,7 @@ export function sanitizeXInterpretReply(raw: unknown): XInterpretReply {
         lines,
         gaps: (Array.isArray(r.gaps) ? r.gaps : []).filter((g): g is string => typeof g === 'string').slice(0, 12),
         model: oneLine(r.model, 80),
+        deep: r.deep === true,
         usd: typeof r.usd === 'number' && Number.isFinite(r.usd) && r.usd >= 0 ? r.usd : 0,
         estimatedPrice: r.estimatedPrice === true,
       };
@@ -406,10 +407,10 @@ export function sanitizeXInterpretReply(raw: unknown): XInterpretReply {
   return { ok: false, message, ...(hint ? { hint } : {}) };
 }
 
-/** 解读结果下面那行小字：用的模型和花费 */
-export function xCostNote(r: { model: string; usd: number; estimatedPrice: boolean }): string {
+/** 解读结果下面那行小字：用的模型（深挖的注明）、花费、没有联网核实 */
+export function xCostNote(r: { model: string; usd: number; estimatedPrice: boolean; deep?: boolean }): string {
   const usd = r.usd < 0.01 ? `$${r.usd.toFixed(4)}` : `$${r.usd.toFixed(3)}`;
-  return `${r.model || '大模型'} · ${r.estimatedPrice ? '约 ' : ''}${usd}${r.estimatedPrice ? '（模型不在价格表里，按最贵一档估）' : ''} · 只凭上面读到的文字，没有联网核实`;
+  return `${r.model || '大模型'}${r.deep ? ' · 深挖（思考强度 high）' : ''} · ${r.estimatedPrice ? '约 ' : ''}${usd}${r.estimatedPrice ? '（模型不在价格表里，按最贵一档估）' : ''} · 只凭上面读到的文字，没有联网核实`;
 }
 
 // ── 检查 X 页面（2026-12-22 新增，见 DECISIONS §120）──

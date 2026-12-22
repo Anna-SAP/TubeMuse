@@ -805,6 +805,8 @@ try {
   );
   const xLlm = requests.filter((r) => r.path === '/anthropic/v1/messages' && r.body.includes('X 帖子解读员'));
   check(xLlm.length === 1 && !xLlm[0]?.body.includes('/status/') && !xLlm[0]?.body.includes(X_TL.quote.text.slice(0, 20)), '点一次只发一个请求；不带帖子链接，时间线上别的帖子不发');
+  const xBody = JSON.parse(xLlm[0]?.body ?? '{}');
+  check(xBody.model === 'claude-opus-5-6' && xBody.output_config?.effort === 'medium', `这一项用自己的模型（DECISIONS §122）：${xBody.model}，第一次思考强度 ${xBody.output_config?.effort}`);
   check(
     (await b.exec(`return window.__nativeClicks === 0 && window.__opened === 0 && window.__logs === 0 && document.querySelectorAll('[data-tubemuse]:not([data-tubemuse="x-context"])').length === 0;`)) === true,
     'X 页面上没点任何原生的东西、没有打开帖子、没往控制台写',

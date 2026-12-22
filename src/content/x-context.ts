@@ -457,7 +457,7 @@ function buildInput(cards: readonly CardRead[], index: number): XInterpretInput 
 
 // ── 解读的状态（只在这个标签页的内存里；刷新页面就没了）──
 
-type RunState = { status: 'pending' } | { status: 'done'; reply: Extract<XInterpretReply, { ok: true }>; open: boolean } | { status: 'failed'; message: string; hint?: string };
+type RunState = { status: 'pending'; deep?: boolean } | { status: 'done'; reply: Extract<XInterpretReply, { ok: true }>; open: boolean } | { status: 'failed'; message: string; hint?: string };
 
 /** 帖子 ID → 状态。时间线往回滚、卡片重新出现时接着显示，不用再花钱 */
 const runs = new Map<string, RunState>();
@@ -558,7 +558,7 @@ function toolButton(label: string, title: string, onClick: () => void): HTMLButt
 
 function paintPanel(ui: Ui, state: RunState | undefined): void {
   const parts: HTMLElement[] = [];
-  if (state?.status === 'pending') parts.push(el('p', 'foot', '正在解读这一条…（只发了这一条和页面上读得到的上下文）'));
+  if (state?.status === 'pending') parts.push(el('p', 'foot', `${state.deep ? '正在深挖这一条（同一个模型，思考强度调高，会慢一些）…' : '正在解读这一条…'}（只发了这一条和页面上读得到的上下文）`));
   else if (state?.status === 'failed') {
     const err = el('p', 'err', `没解读成：${state.message}${state.hint ? `。${state.hint}` : ''}`);
     err.setAttribute('role', 'alert');
@@ -573,7 +573,7 @@ function paintPanel(ui: Ui, state: RunState | undefined): void {
     for (const gap of state.reply.gaps) parts.push(el('p', 'gap', `注：缺少上下文——${gap}`));
     parts.push(el('p', 'foot', xCostNote(state.reply)));
     const tools = el('div', 'tools');
-    tools.append(toolButton('重新解读', '再问一次大模型（会再花一次钱）', () => run(ui, true)));
+    tools.append(toolButton('重新解读（深挖）', '用同一个模型、更高的思考强度（high）再解读一遍：比第一次慢一些、贵一些（会再花一次钱）', () => run(ui, true)));
     parts.push(tools);
   }
   ui.panel.replaceChildren(...parts);
@@ -616,7 +616,7 @@ function onGo(ui: Ui): void {
   run(ui, false);
 }
 
-/** 解读 ui 所在的那一条：只这一条，只这一次 */
+/** 解读 ui 所在的那一条：只这一条，只这一次。again = 点的是「重新解读」，后台按深挖处理（同一个模型，思考强度更高） */
 function run(ui: Ui, again: boolean): void {
   if (dead || !alive()) return teardown();
   const id = ui.id;
@@ -635,10 +635,10 @@ function run(ui: Ui, again: boolean): void {
     remember(id, { status: 'failed', message: '没读到这条帖子的内容', hint: '刷新 X 页面后再点一次' });
     return schedule(0);
   }
-  remember(id, { status: 'pending' });
+  remember(id, again ? { status: 'pending', deep: true } : { status: 'pending' });
   schedule(0);
   chrome.runtime
-    .sendMessage({ type: X_CONTEXT_MSG.interpret, input })
+    .sendMessage({ type: X_CONTEXT_MSG.interpret, input, deep: again })
     .then(
       (raw: unknown) => sanitizeXInterpretReply(raw),
       (): XInterpretReply => ({ ok: false, message: 'TubeMuse 刚更新或重新加载过', hint: '刷新这个页面后再点' }),

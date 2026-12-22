@@ -4,7 +4,7 @@ import { requestedOrigins } from '../shared/host-access';
 import { render } from 'preact';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { BROWSER_SPEECH_LANGS, DEFAULT_SETTINGS, GOOGLE_OAUTH, GOOGLE_OAUTH_SCOPE, LLM_TASKS, MULTI_CC, MULTI_CC_LANGS, SUBTITLE_LANGS, XHS, XYZ_FOLLOW, type BrowserSpeechLang, type LlmTask, type LlmTier, type SubtitleLang } from '../../config/defaults';
+import { BROWSER_SPEECH_LANGS, DEFAULT_SETTINGS, GOOGLE_OAUTH, GOOGLE_OAUTH_SCOPE, LLM_TASKS, MULTI_CC, MULTI_CC_LANGS, SUBTITLE_LANGS, XHS, XYZ_FOLLOW, X_CONTEXT, type BrowserSpeechLang, type LlmTask, type LlmTier, type SubtitleLang } from '../../config/defaults';
 import { ORIGINAL } from '../../core/multi-captions';
 import { asrPrice, formatUsd, hourlyEstimateUsd, llmPrice, localPreparePairs } from '../../core/subtitles';
 import { estimateXyzUsd } from '../../core/xyz';
@@ -18,7 +18,7 @@ import { attemptView } from '../../services/auth-service';
 import { clearAll, exportAll } from '../../services/data-service';
 import type { AppError } from '../../services/errors';
 import { isAnthropicWorkspaceId } from '../../services/llm';
-import { pingLlm, taskModel, taskMonthlyUsd } from '../../services/llm-factory';
+import { hasDedicatedModel, llmBudgetOutlook, pingLlm, taskHoldUsd, taskModel, taskMonthlyUsd, taskTier, taskTypicalUsd } from '../../services/llm-factory';
 import { mutedDaysLeft, reminderActions } from '../../services/reminder-service';
 import { reclassifyRecords } from '../../services/watch-service';
 import { stores, type Secrets, type Settings } from '../../services/repo';
@@ -956,7 +956,10 @@ function App() {
       <Section title="25. X 上下文解读" id="xcontext">
         <p class="muted small">
           在 X 网页版（x.com）的首页时间线上：每张帖子卡片的操作栏上方贴一个类型徽章——独立帖 / 回复 / 引用 / 转发 / 串帖中段，判定只看页面结构（转发提示行、回复对象行、内嵌的引用卡片、头像上下的串帖连接线），不看正文；结构信号不够时标"未知"，页面结构认不出来时什么都不显示。
-          徽章旁边有一个「解读」按钮：只有你点某一条时，才把那一条的正文、作者，和页面上读得到的引用原帖、回复对象、同一作者相邻的帖子发给上面选的大模型（花费记在"AI $"里，受每日预算约束），在那条帖子下面显示三行：在回应什么、梗或背景是什么、作者立场是什么。页面上没有的上下文会注明缺了什么。不随滚动自动解读，不批量解读。
+          徽章旁边有一个「解读」按钮：只有你点某一条时，才把那一条的正文、作者，和页面上读得到的引用原帖、回复对象、同一作者相邻的帖子发给大模型（花费记在"AI $"里，受每日预算约束），在那条帖子下面显示三项：在回应什么、梗或背景是什么（术语和机制讲清楚）、作者立场是什么（分主张、证据、未经核实的部分）。页面上没有的上下文会注明缺了什么。不随滚动自动解读，不批量解读。
+        </p>
+        <p class="muted small" data-testid="xcontext-model">
+          解读现在用的模型：<code>{taskModel(settings, 'xContext').model}</code>（在上面"1. 大模型"的"X 帖子解读"那一项里改，可以换成 claude-sonnet-5-6 或 claude-haiku-5-5）。第一次点「解读」思考强度 {X_CONTEXT.effort.first}；结果下面的「重新解读」是深挖：同一个模型、思考强度升到 {X_CONTEXT.effort.deep}，慢一些、贵一些。都不联网核实，结果下面会注明。
         </p>
         <p class="muted small">
           页面上的脚本不发任何网络请求，不点击 X 的任何按钮（不点赞、不关注、不发帖、不点"显示更多"、不展开串帖），不滚动页面，不碰登录状态。帖子链接、互动数据、图片和视频不发给大模型；解读结果只留在那个标签页的内存里，刷新就没了，不存本机。
@@ -1173,13 +1176,17 @@ function LocalSpeechPack({ lang }: { lang: string }) {
   );
 }
 
-/** 每日上限、省钱模型、每个任务用哪一档 */
+/** 每日上限、省钱模型、每个任务用哪一档（有专用模型的任务另有一栏选模型） */
 function LlmCostSection({ settings, update }: { settings: Settings; update: (fn: (s: Settings) => Settings) => void }) {
   const spend = useLlmSpend();
   const provider = settings.llm.provider;
+  const providerName = provider === 'anthropic' ? 'Anthropic' : 'OpenAI';
   const tasks = (Object.keys(LLM_TASKS) as LlmTask[]).filter((t) => t !== 'ping');
   const setTier = (task: LlmTask, tier: LlmTier) => update((s) => ({ ...s, llm: { ...s.llm, taskTiers: { ...s.llm.taskTiers, [task]: tier } } }));
+  const setTaskModel = (task: LlmTask, model: string) =>
+    update((s) => ({ ...s, llm: { ...s.llm, taskModels: { ...s.llm.taskModels, [task]: { anthropic: '', openai: '', ...s.llm.taskModels[task], [provider]: model } } } }));
   const monthly = tasks.reduce((sum, t) => sum + taskMonthlyUsd(settings, t), 0);
+  const outlook = llmBudgetOutlook(settings);
   return (
     <>
       <h3>花费</h3>
@@ -1194,8 +1201,13 @@ function LlmCostSection({ settings, update }: { settings: Settings; update: (fn:
           onChange={(v) => update((s) => ({ ...s, llm: { ...s.llm, dailyBudgetUsd: v } }))}
         />
       </div>
+      {outlook.tight && (
+        <p class="warn-text small" data-testid="llm-budget-tight">
+          每日上限可能不够用：按典型用量一天约 ${outlook.dailyTypicalUsd.toFixed(2)}，而「{LLM_TASKS[outlook.biggest.task].label}」每次调用前要按最坏情况预扣 ${outlook.biggest.holdUsd.toFixed(2)}（实际通常约 ${outlook.biggest.typicalUsd.toFixed(3)}，多扣的调用完就退回）。照现在的上限 ${settings.llm.dailyBudgetUsd.toFixed(2)}，一天里靠后的几次调用会被拦下——那时会在原处明说"预算不够"、停止调用，不会悄悄换模型或跳过。想放开用，把上面的上限调高（比如 ${outlook.suggestUsd.toFixed(2)}）。这只是 TubeMuse 自己的上限；账户层面的总闸在服务方的控制台（Anthropic Console 的 spend limit）。
+        </p>
+      )}
       <label class="field">
-        <span>省钱模型（{provider === 'anthropic' ? 'Anthropic' : 'OpenAI'}，留空 = 全部用上面的主模型）</span>
+        <span>省钱模型（{providerName}，留空 = 全部用上面的主模型）</span>
         <input
           class="input"
           data-testid="model-economy"
@@ -1207,21 +1219,53 @@ function LlmCostSection({ settings, update }: { settings: Settings; update: (fn:
         />
       </label>
       <div class="grid">
-        {tasks.map((task) => (
-          <label class="field">
-            <span>{LLM_TASKS[task].label}</span>
-            <select class="input" data-testid={`tier-${task}`} value={settings.llm.taskTiers[task] ?? LLM_TASKS[task].tier} onChange={(e) => setTier(task, e.currentTarget.value as LlmTier)}>
-              <option value="economy">省钱模型</option>
-              <option value="main">主模型</option>
-            </select>
-            <span class="muted small">
-              {taskModel(settings, task).model}，每月约 ${taskMonthlyUsd(settings, task).toFixed(2)}
-            </span>
-          </label>
-        ))}
+        {tasks.flatMap((task) => {
+          const tier = taskTier(settings, task);
+          const own = hasDedicatedModel(task);
+          const tierField = (
+            <label class="field">
+              <span>{LLM_TASKS[task].label}</span>
+              <select class="input" data-testid={`tier-${task}`} value={tier} onChange={(e) => setTier(task, e.currentTarget.value as LlmTier)}>
+                {own && <option value="dedicated">专用模型（在旁边选）</option>}
+                <option value="economy">省钱模型</option>
+                <option value="main">主模型</option>
+              </select>
+              <span class="muted small" data-testid={`tier-note-${task}`}>
+                {taskModel(settings, task).model}，每月约 ${taskMonthlyUsd(settings, task).toFixed(2)}
+              </span>
+            </label>
+          );
+          if (!own || tier !== 'dedicated') return [tierField];
+          const current = (settings.llm.taskModels[task]?.[provider] ?? '').trim();
+          const choices: readonly string[] = task === 'xContext' ? X_CONTEXT.modelChoices[provider] : [];
+          const fallback = DEFAULT_SETTINGS.llm.taskModels[task]?.[provider] ?? '';
+          return [
+            tierField,
+            <label class="field">
+              <span>
+                {LLM_TASKS[task].label}的专用模型（{providerName}）
+              </span>
+              <select class="input" data-testid={`task-model-${task}`} value={current} onChange={(e) => setTaskModel(task, e.currentTarget.value)}>
+                {choices.map((m) => (
+                  <option value={m}>
+                    {m}
+                    {m === fallback ? '（默认）' : ''}
+                  </option>
+                ))}
+                {current && !choices.includes(current) && <option value={current}>{current}</option>}
+                <option value="">跟随主模型（{settings.llm.models[provider]}）</option>
+              </select>
+              <span class="muted small">
+                {task === 'xContext'
+                  ? `只有这一项用它，不影响别的任务。第一次点「解读」思考强度 ${X_CONTEXT.effort.first}；「重新解读」是深挖，同一个模型升到 ${X_CONTEXT.effort.deep}，不换更贵的模型。一次通常约 $${taskTypicalUsd(settings, task).toFixed(3)}，调用前最多预扣 $${taskHoldUsd(settings, task).toFixed(2)}。`
+                  : '只有这一项用它，不影响别的任务。'}
+              </span>
+            </label>,
+          ];
+        })}
       </div>
       <p class="muted small" data-testid="llm-monthly">
-        按典型用量估算，这些任务每月约 ${monthly.toFixed(2)}（一天理解 5 句口令、写 1 份总结、整理 1 次热点、评 1 封 15 篇的邮件；实际花费看侧边栏顶部"AI $"）。每次调用前先按最坏情况预扣，超过上限就不发请求并告诉你。
+        按典型用量估算，这些任务每月约 ${monthly.toFixed(2)}（一天理解 5 句口令、写 1 份总结、整理 1 次热点、评 1 封 15 篇的邮件、调研 1 个故事、解读 5 条 X 帖子；实际花费看侧边栏顶部"AI $"）。每次调用前先按最坏情况预扣，超过上限就不发请求并告诉你。
       </p>
     </>
   );
