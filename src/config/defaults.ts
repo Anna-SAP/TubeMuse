@@ -951,6 +951,12 @@ export const CLIPS = {
    * 默认间隔（第一次打开时选中的那一档）在 DEFAULT_SETTINGS.clips.jumpSec
    */
   jump: { presetSeconds: [5, 10, 15, 30], presetMinutes: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], customMinSec: 1, customMaxSec: 36_000, edgeSlackSec: 0.5 },
+  /**
+   * 「录制片段」卡片里的播放 / 暂停（DECISIONS §129）。
+   * confirmMs：叫视频播放之后最多等这么久看它放没放起来，还没有就当"在缓冲"照实说；
+   * settleMs：放起来 / 停下之后再等这么久看一眼——有的网站的播放器会马上改回去，那样不算成功
+   */
+  playback: { confirmMs: 1500, settleMs: 250 },
   /** 编码格式，按优先级：MP4 通用性最好，浏览器不支持时退回 WebM */
   formats: [
     { mimeType: 'video/mp4;codecs=avc1.640028,mp4a.40.2', ext: 'mp4', label: 'MP4（H.264 + AAC）' },

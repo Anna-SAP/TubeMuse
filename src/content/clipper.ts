@@ -47,6 +47,9 @@
 // 8. 快进 / 后退（用户 2026-12-17 要求，见 DECISIONS §110）：只在你点「录制片段」卡片里的快进 / 后退、又没在录的时候，
 //    把正在看的这个视频的播放位置往前 / 往后改这么多秒（只改 currentTime，和你拖进度条一样）。不暂停、不播放、不点击、不模拟按键；
 //    广告期间（认得出的那些）不跳，不替你跳过广告。
+// 9. 播放 / 暂停（用户 2026-12-24 要求，见 DECISIONS §129）：只在你点「录制片段」卡片里的「⏸ 暂停 / ▶ 播放」时，
+//    对正在看的这个视频调 pause() / play()。不点击、不模拟按键；播放器另外放的广告（优酷的贴片广告、腾讯视频）不碰，那时也不叫正片播放。
+//    平时只读它放没放着，告诉侧边栏按钮该写什么。
 // 受版权保护（DRM）的视频浏览器不允许录制或截图，本脚本不绕过。
 
 import { CLIPS, DEFAULT_SETTINGS, DUB, MUSE } from '../config/defaults';
@@ -63,6 +66,7 @@ import {
   checkCapture,
   checkClipStart,
   checkJump,
+  checkPlayback,
   clipJumpTarget,
   clipFileName,
   clipUnavailable,
@@ -80,6 +84,7 @@ import {
   isKubbAd,
   isKubbPage,
   isQqPage,
+  isVideoPlaying,
   isXHomeUrl,
   isXPage,
   isYoukuPage,
@@ -100,6 +105,7 @@ import {
   pickFeedVideo,
   pickQqVideo,
   pickXVideo,
+  setVideoPlayback,
   titleFromDocumentTitle,
   videoBitrate,
   visibleArea,
@@ -111,6 +117,7 @@ import {
   type ClipFormat,
   type ClipJumpReply,
   type ClipMode,
+  type ClipPlaybackReply,
   type ClipRecord,
   type ClipSite,
   type ClipStartRequest,
@@ -526,7 +533,11 @@ function youkuVideoEl(): HTMLVideoElement | null {
  * 只看这两样在不在，不读广告的内容。暂停时弹出的图片广告在别的层里，不算：暂停下来照样能截图。
  */
 function youkuAdShowing(): boolean {
-  if (document.querySelector('#ykPlayer #youku-advertise > *')) return true;
+  return !!document.querySelector('#ykPlayer #youku-advertise > *') || youkuPrerollShowing();
+}
+
+/** 其中的贴片广告：另用一个 <video> 放，正片停着等 */
+function youkuPrerollShowing(): boolean {
   return [...document.querySelectorAll<HTMLVideoElement>('#ykPlayer .advertise-layer video')].some((v) => {
     const r = v.getBoundingClientRect();
     return r.width > 0 && r.height > 0;
@@ -649,6 +660,11 @@ function adShowing(): boolean {
   }
   const p = playerEl();
   return !!p && (p.classList.contains('ad-showing') || p.classList.contains('ad-interrupting'));
+}
+
+/** 正在放的广告是播放器另用一个 <video> 放的、正片停着等（优酷的贴片广告、腾讯视频）；别的站的广告和正片是同一个 <video> */
+function adInOtherVideo(): boolean {
+  return SITE === 'youku' ? youkuPrerollShowing() : SITE === 'qq' && qqAdShowing();
 }
 
 /**
@@ -1350,6 +1366,29 @@ function jump(by: number | undefined): ClipJumpReply {
   return { ok: true, from, to: target.to, ...(target.clamped ? { clamped: target.clamped } : {}) };
 }
 
+// ── 播放 / 暂停（用户 2026-12-24 要求，见 DECISIONS §129）──
+
+/**
+ * 你在「录制片段」卡片里点了「⏸ 暂停 / ▶ 播放」：对正在看的这个 <video>（录制中是正在录的那个）调 pause() / play()，和你自己在播放器上点一样。
+ * 不动录制的暂停（userPaused）：录制中视频停了，下一轮由 decideClip 判成"视频已暂停"等着，继续放时接着录。做不成时说原因，不假装做了
+ */
+async function playback(play: unknown): Promise<ClipPlaybackReply> {
+  if (typeof play !== 'boolean') return { ok: false, message: '没认出要播放还是暂停' };
+  const video = rec?.video ?? videoEl();
+  const problem = checkPlayback(play, {
+    site: SITE,
+    feed: onFeed(),
+    enabled: settings.enabled,
+    videoId: currentIds().videoId,
+    hasVideo: !!video,
+    recording: !!rec,
+    adElsewhere: adInOtherVideo(),
+    hasSource: !!video && video.networkState !== HTMLMediaElement.NETWORK_EMPTY && video.networkState !== HTMLMediaElement.NETWORK_NO_SOURCE,
+  });
+  if (problem || !video) return { ok: false, message: problem ?? '没找到播放器里的视频' };
+  return setVideoPlayback(video, play, (ms) => new Promise((done) => setTimeout(done, ms)));
+}
+
 // ── 「问 muse」──
 
 /**
@@ -1518,6 +1557,7 @@ function tabState(precise = false): ClipTabState {
     position: precise ? Math.round(t * 10) / 10 : Math.floor(t),
     // 爱奇艺的广告和正片用同一个 <video>：广告时读到的时长是广告的，不报给侧边栏（它会拿去量你填的时间段，说"起点超出了视频时长"）
     duration: video && Number.isFinite(video.duration) && !(SITE === 'iqiyi' && adShowing()) ? Math.floor(video.duration) : 0,
+    ...(video && (r || !unavailable) ? { playing: isVideoPlaying(video) } : {}),
     phase: r ? (r.stopping ? 'finishing' : 'recording') : 'idle',
     ...(r ? { mode: r.mode } : {}),
     ...(r?.mode === 'range' ? { range: { start: r.start!, end: r.end! } } : {}),
@@ -1586,7 +1626,7 @@ function num(v: unknown): number | undefined {
 
 chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id) return false;
-  const msg = raw as { type?: string; mode?: unknown; start?: unknown; end?: unknown; precise?: unknown; id?: unknown; index?: unknown; by?: unknown } | undefined;
+  const msg = raw as { type?: string; mode?: unknown; start?: unknown; end?: unknown; precise?: unknown; id?: unknown; index?: unknown; by?: unknown; play?: unknown } | undefined;
   const reply = () => sendResponse(tabState(msg?.precise === true));
   switch (msg?.type) {
     case CLIP_MSG.getState:
@@ -1645,6 +1685,9 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
     case CLIP_MSG.jump:
       sendResponse(jump(parseClipJump(msg.by)));
       return false;
+    case CLIP_MSG.playback:
+      void playback(msg.play).then(sendResponse, (e: unknown) => sendResponse({ ok: false, message: `没能控制这个视频：${e instanceof Error ? e.message : String(e)}` } satisfies ClipPlaybackReply));
+      return true;
     case MUSE_MSG.snapshot:
       sendResponse(museSnapshot());
       return false;

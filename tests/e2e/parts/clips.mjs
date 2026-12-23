@@ -97,6 +97,27 @@ export async function clips(t) {
   const clipStatus = panel.getByTestId('clip-status');
   const recordedSec = async () => parseTimecodeText((await panel.getByTestId('clip-recorded').textContent()) ?? '');
   const parseTimecodeText = (/** @type {string} */ t) => t.split(':').reduce((a, x) => a * 60 + Number(x), 0);
+  const playButton = panel.getByTestId('clip-play');
+  /**
+   * 「⏸ 暂停 / ▶ 播放」（DECISIONS §129）在这个站上真的控制得了正在看的那个视频：点两下（先变成另一种，再变回来），
+   * 每一下都等页面上的 <video> 变了、按钮上的字也跟着变。做完放回原来的位置，不影响后面的检查。
+   * expr：页面里取这个 <video> 的式子
+   */
+  const playPauseWorks = async (/** @type {import('playwright').Page} */ page, /** @type {string} */ expr, /** @type {string} */ site) => {
+    const read = () => /** @type {Promise<{ paused: boolean, t: number }>} */ (page.evaluate(`(() => { const v = ${expr}; return { paused: v.paused, t: v.currentTime }; })()`));
+    const before = await read();
+    for (const pause of before.paused ? [false, true] : [true, false]) {
+      await playButton.filter({ hasText: pause ? '暂停' : '播放' }).click();
+      await page.waitForFunction(`(${expr}).paused === ${pause}`, null, { timeout: 5000 });
+      await playButton.filter({ hasText: pause ? '播放' : '暂停' }).waitFor({ timeout: 5000 });
+    }
+    // 等上一下做完（按钮重新可用）再放回原处
+    await playReady();
+    await page.evaluate(`(() => { (${expr}).currentTime = ${before.t}; })()`);
+    check((await read()).paused === before.paused && (await panel.locator('.clips [role=alert]').count()) === 0, `${site}：侧边栏的播放 / 暂停控制得了正在看的这个视频，按钮跟着它变`);
+  };
+  /** 上一次点击已经有了回话，按钮重新可用 */
+  const playReady = () => panel.waitForFunction(() => /** @type {HTMLButtonElement | null} */ (document.querySelector('[data-testid=clip-play]'))?.disabled === false, null, { timeout: 5000 });
 
   console.log('\n[片段录制：自由录制 → 暂停 / 广告时自动暂停 → 停止并保存 → 浏览器存进下载文件夹 → 记一笔]');
   await panel.bringToFront();
@@ -399,8 +420,15 @@ export async function clips(t) {
     return { before, after, wall };
   };
   const jumpSetting = () => panel.evaluate(() => /** @type {any} */ (globalThis).chrome.storage.local.get('settings').then((/** @type {any} */ r) => r.settings?.clips?.jumpSec));
-  const waitJumpSetting = (/** @type {number} */ want) =>
-    panel.waitForFunction((want) => /** @type {any} */ (globalThis).chrome.storage.local.get('settings').then((/** @type {any} */ r) => r.settings?.clips?.jumpSec === want), want, { timeout: 5000 });
+  /** 等存储里的值真的变成 want：waitForFunction 不等异步判断的结果（Promise 本身就算真），所以在这边轮询 */
+  const waitStored = async (/** @type {() => Promise<unknown>} */ read, /** @type {unknown} */ want) => {
+    const until = Date.now() + 5000;
+    while ((await read()) !== want) {
+      if (Date.now() > until) throw new Error(`等了 5 秒，设置里还不是 ${String(want)}（现在是 ${String(await read())}）`);
+      await panel.waitForTimeout(50);
+    }
+  };
+  const waitJumpSetting = (/** @type {number} */ want) => waitStored(jumpSetting, want);
   const jumpAlert = () => panel.locator('.clips [role=alert]').first();
   const jumpPlayerBefore = await clipPlayerHtml();
   const jumpRequestsBefore = requests.length;
@@ -413,7 +441,7 @@ export async function clips(t) {
       e instanceof HTMLSelectElement ? `[${e.selectedOptions[0]?.textContent ?? ''} ▾]` : (e.textContent ?? '').trim(),
     ),
   );
-  check(JSON.stringify(idleRow) === JSON.stringify(['● 开始录制', 'Capture', '« 后退', '[1 分钟 ▾]', '前进 »']), `快进 / 后退在 Capture 右边：${idleRow.join(' | ')}`);
+  check(JSON.stringify(idleRow) === JSON.stringify(['● 开始录制', 'Capture', '« 后退', '\u25B6\uFE0E 播放', '[1 分钟 ▾]', '前进 »']), `快进 / 后退在 Capture 右边，播放 / 暂停在后退和间隔之间：${idleRow.join(' | ')}`);
   const jumpOptions = (await panel.getByTestId('clip-jump-step').locator('option').allTextContents()).map((s) => s.trim());
   check(
     JSON.stringify(jumpOptions) === JSON.stringify(['5 秒', '10 秒', '15 秒', '30 秒', '1 分钟', '2 分钟', '3 分钟', '4 分钟', '5 分钟', '6 分钟', '7 分钟', '8 分钟', '9 分钟', '10 分钟', '自定义…']),
@@ -425,14 +453,14 @@ export async function clips(t) {
     '后退、前进和 Capture 是同一种次要按钮',
   );
   // 面板宽时这一组排在 Capture 右边；面板窄（侧边栏默认三四百像素）时整组一起换到下一行，不拆开。
-  const [captureBox, ...jumpBoxes] = await Promise.all(['clip-capture', 'clip-jump-back', 'clip-jump-step', 'clip-jump-forward'].map(async (id) => /** @type {{ x: number; y: number; width: number; height: number }} */ (await panel.getByTestId(id).boundingBox())));
+  const [captureBox, ...jumpBoxes] = await Promise.all(['clip-capture', 'clip-jump-back', 'clip-play', 'clip-jump-step', 'clip-jump-forward'].map(async (id) => /** @type {{ x: number; y: number; width: number; height: number }} */ (await panel.getByTestId(id).boundingBox())));
   const centerY = (/** @type {{ y: number; height: number }} */ b) => b.y + b.height / 2;
   const jumpSameRow = jumpBoxes.every((b) => Math.abs(centerY(b) - centerY(jumpBoxes[0])) <= 1.5);
   const jumpBesideCapture = Math.abs(centerY(jumpBoxes[0]) - centerY(captureBox)) <= 1.5 && jumpBoxes[0].x > captureBox.x + captureBox.width;
   const jumpBelowCapture = jumpBoxes[0].y >= captureBox.y + captureBox.height;
   check(
     jumpSameRow && (jumpBesideCapture || jumpBelowCapture) && [captureBox, ...jumpBoxes].every((b) => Math.abs(b.height - captureBox.height) <= 3),
-    `后退、间隔、前进排在一行、不拆开，${jumpBesideCapture ? '就在 Capture 右边' : '面板窄，整组换到 Capture 下一行'}；和 Capture 一样高（${[captureBox, ...jumpBoxes].map((b) => `${Math.round(b.height)}px`).join(' / ')}）`,
+    `后退、播放 / 暂停、间隔、前进排在一行、不拆开，${jumpBesideCapture ? '就在 Capture 右边' : '面板窄，整组换到 Capture 下一行'}；和 Capture 一样高（${[captureBox, ...jumpBoxes].map((b) => `${Math.round(b.height)}px`).join(' / ')}）`,
   );
   check((await jumpSetting()) === undefined || (await jumpSetting()) === 60, '默认间隔 1 分钟');
 
@@ -485,8 +513,8 @@ export async function clips(t) {
   const unitOptions = (await unitSelect.locator('option').allTextContents()).map((s) => s.trim());
   const customRow = await panel.getByTestId('clip-jump').evaluate((g) => [...g.querySelectorAll('button, select, input')].map((e) => e.getAttribute('data-testid')));
   check(
-    (await unitSelect.inputValue()) === 'min' && JSON.stringify(unitOptions) === JSON.stringify(['秒', '分钟']) && JSON.stringify(customRow) === JSON.stringify(['clip-jump-back', 'clip-jump-step', 'clip-jump-custom', 'clip-jump-unit', 'clip-jump-forward']),
-    `输入框后面是单位，可以换（${unitOptions.join(' / ')}），默认"分钟"；顺序：后退、间隔、输入框、单位、前进`,
+    (await unitSelect.inputValue()) === 'min' && JSON.stringify(unitOptions) === JSON.stringify(['秒', '分钟']) && JSON.stringify(customRow) === JSON.stringify(['clip-jump-back', 'clip-play', 'clip-jump-step', 'clip-jump-custom', 'clip-jump-unit', 'clip-jump-forward']),
+    `输入框后面是单位，可以换（${unitOptions.join(' / ')}），默认"分钟"；顺序：后退、播放 / 暂停、间隔、输入框、单位、前进`,
   );
   check(
     (await customInput.getAttribute('placeholder')) === '分钟数，如 2.5' && ((await customInput.getAttribute('title')) ?? '').startsWith('现在按分钟填，如 15、2.5') && (await customInput.getAttribute('aria-label')) === '自定义间隔（分钟）',
@@ -527,8 +555,7 @@ export async function clips(t) {
 
   // 单位换成"秒"（用户 2026-12-23 要求，DECISIONS §126）：间隔不变、数换成秒数；之后填 45 就是 45 秒；选的单位记进设置
   const jumpUnitSetting = () => panel.evaluate(() => /** @type {any} */ (globalThis).chrome.storage.local.get('settings').then((/** @type {any} */ r) => r.settings?.clips?.jumpUnit));
-  const waitJumpUnitSetting = (/** @type {string} */ want) =>
-    panel.waitForFunction((want) => /** @type {any} */ (globalThis).chrome.storage.local.get('settings').then((/** @type {any} */ r) => r.settings?.clips?.jumpUnit === want), want, { timeout: 5000 });
+  const waitJumpUnitSetting = (/** @type {'sec' | 'min'} */ want) => waitStored(jumpUnitSetting, want);
   check((await jumpUnitSetting()) === undefined || (await jumpUnitSetting()) === 'min', '没换过单位时设置里是"分钟"（或还没存）');
   await unitSelect.selectOption('sec');
   await waitJumpUnitSetting('sec');
@@ -689,6 +716,160 @@ export async function clips(t) {
   await clipPage.evaluate(() => /** @type {HTMLVideoElement} */ (document.querySelector('video')).pause());
   await panel.getByTestId('clip-jump-step').selectOption('60');
   await waitJumpSetting(60);
+
+  // 2026-12-24 用户要求（DECISIONS §129）：在「片段」页直接播放 / 暂停当前视频
+  console.log('\n[片段录制：播放 / 暂停 → 在后退和间隔之间；跟着视频的真实状态变（在播放器上直接操作也变）；做不成时说原因；录制中视频停了走原来的等待，和录制的暂停是两回事]');
+  const playHtmlBefore = await clipPlayerHtml();
+  const playRequestsBefore = requests.length;
+  const playAlert = panel.locator('.clips [role=alert]');
+  const playText = async () => ((await playButton.textContent()) ?? '').replace(/\uFE0E/g, '').trim();
+  const waitPlaying = (/** @type {boolean} */ on) =>
+    clipPage.waitForFunction(
+      (on) => {
+        const v = /** @type {HTMLVideoElement} */ (document.querySelector('video'));
+        return (!v.paused && !v.ended) === on;
+      },
+      on,
+      { timeout: 5000 },
+    );
+  /** 在播放器上直接操作（不经过侧边栏） */
+  const onPlayer = (/** @type {'play' | 'pause'} */ what) => clipPage.evaluate((what) => /** @type {HTMLVideoElement} */ (document.querySelector('video'))[what](), what);
+  await setJumpVideoTime(100);
+  await playButton.filter({ hasText: '播放' }).waitFor({ timeout: 5000 });
+  check((await playText()) === '▶ 播放' && (await playButton.isEnabled()) && (await playButton.getAttribute('title')) === '播放正在看的视频', '视频停着：按钮写着"▶ 播放"');
+  const playWidth = (await playButton.boundingBox())?.width ?? 0;
+  await playButton.click();
+  await waitPlaying(true);
+  await playButton.filter({ hasText: '暂停' }).waitFor({ timeout: 5000 });
+  await clipPage.waitForTimeout(500);
+  const playedOn = await jumpVideo();
+  check((await playText()) === '⏸ 暂停' && !playedOn.paused && playedOn.t > 100, `点"播放"：视频从 1:40 往下放（${playedOn.t.toFixed(1)} 秒），按钮变成"⏸ 暂停"`);
+  check(Math.abs(((await playButton.boundingBox())?.width ?? 0) - playWidth) <= 1.5, '换字时按钮宽度不变，右边的间隔、前进不挪位置');
+  await playButton.click();
+  await waitPlaying(false);
+  await playButton.filter({ hasText: '播放' }).waitFor({ timeout: 5000 });
+  check((await playAlert.count()) === 0, '点"暂停"：视频停下，按钮变回"▶ 播放"，没有报错');
+
+  // 你在播放器上直接操作：按钮跟着变
+  await onPlayer('play');
+  await playButton.filter({ hasText: '暂停' }).waitFor({ timeout: 3000 });
+  await onPlayer('pause');
+  await playButton.filter({ hasText: '播放' }).waitFor({ timeout: 3000 });
+  check(true, '在播放器上直接播放、暂停：按钮跟着变');
+  await setJumpVideoTime(1499.3);
+  await onPlayer('play');
+  await clipPage.waitForFunction(() => /** @type {HTMLVideoElement} */ (document.querySelector('video')).ended, null, { timeout: 10000 });
+  await playButton.filter({ hasText: '播放' }).waitFor({ timeout: 3000 });
+  await playButton.click();
+  await waitPlaying(true);
+  check((await jumpVideo()).t < 10, '放完了：按钮写"▶ 播放"，点了从头放');
+  await playReady();
+  await onPlayer('pause');
+  await playButton.filter({ hasText: '播放' }).waitFor({ timeout: 3000 });
+
+  // 网站的播放器马上改回去：不假装成功
+  await clipPage.evaluate(() => {
+    const w = /** @type {any} */ (window);
+    w.__v = document.querySelector('video');
+    w.__stop = () => w.__v.pause();
+    w.__go = () => void w.__v.play();
+    w.__v.addEventListener('play', w.__stop);
+  });
+  await playButton.click();
+  await playAlert.filter({ hasText: '没放起来：网站的播放器马上又把它停下了' }).waitFor({ timeout: 5000 });
+  await panel.waitForTimeout(1200);
+  check((await playText()) === '▶ 播放' && (await jumpVideo()).paused && (await playAlert.count()) === 1, '网站马上又暂停：写明没放起来，按钮仍是"▶ 播放"');
+  await clipPage.evaluate(() => {
+    const w = /** @type {any} */ (window);
+    w.__v.removeEventListener('play', w.__stop);
+    return w.__v.play();
+  });
+  await playButton.filter({ hasText: '暂停' }).waitFor({ timeout: 3000 });
+  await playAlert.waitFor({ state: 'detached', timeout: 3000 });
+  check(true, '之后在播放器上放起来了：那句说明自己收起');
+  await clipPage.evaluate(() => /** @type {any} */ (window).__v.addEventListener('pause', /** @type {any} */ (window).__go));
+  await playButton.click();
+  await playAlert.filter({ hasText: '没停住：网站的播放器马上又接着放了' }).waitFor({ timeout: 5000 });
+  check(!(await jumpVideo()).paused, '网站马上又接着放：写明没停住');
+  await clipPage.evaluate(() => /** @type {any} */ (window).__v.removeEventListener('pause', /** @type {any} */ (window).__go));
+
+  // 录制中：暂停的是视频，录制按原来的"视频已暂停"等着；录制自己的"暂停"不动视频
+  await playButton.filter({ hasText: '暂停' }).waitFor({ timeout: 3000 });
+  await panel.getByTestId('clip-start').click();
+  await clipStatus.filter({ hasText: '正在录制' }).waitFor({ timeout: 10000 });
+  check(
+    (await playText()) === '⏸ 暂停视频' && (await playButton.count()) === 1 && JSON.stringify(await liveButtons()) === JSON.stringify(['暂停', '■ 停止并保存', 'Capture', '取消']),
+    '录制中：录制自己的那一行没变，下面另有"⏸ 暂停视频"',
+  );
+  await clipPage.waitForTimeout(1500);
+  await playButton.click();
+  await clipStatus.filter({ hasText: '视频已暂停；继续播放时接着录' }).waitFor({ timeout: 5000 });
+  await playButton.filter({ hasText: '播放视频' }).waitFor({ timeout: 3000 });
+  const playRecAt = await recordedSec();
+  await clipPage.waitForTimeout(1500);
+  check(
+    (await jumpVideo()).paused && (await recordedSec()) === playRecAt && (await liveButtons())[0] === '暂停',
+    `录制中点"暂停视频"：视频停下，录制等着不计时（停在 ${playRecAt} 秒），没有被当成你按了录制的"暂停"`,
+  );
+  await panel.screenshot({ path: join(shots, '24e-clip-play-recording.png'), fullPage: true });
+  await playButton.click();
+  await clipStatus.filter({ hasText: '正在录制' }).waitFor({ timeout: 5000 });
+  check(!(await jumpVideo()).paused, '点"播放视频"：视频接着放，录制接着录');
+  await panel.getByTestId('clip-live').getByRole('button', { name: '暂停', exact: true }).click();
+  await clipStatus.filter({ hasText: '已暂停：点"继续"接着录' }).waitFor({ timeout: 5000 });
+  check(!(await jumpVideo()).paused && (await playText()) === '⏸ 暂停视频', '录制自己的"暂停"照旧只停录制，视频接着放');
+  await panel.getByTestId('clip-cancel').click();
+  await panel.getByTestId('clip-live').waitFor({ state: 'detached', timeout: 5000 });
+
+  // 广告和正片是同一个 <video>（YouTube）：能暂停、能接着放，不跳过广告
+  await clipPage.evaluate(() => /** @type {HTMLElement} */ (document.getElementById('movie_player')).classList.add('ad-showing'));
+  await playPauseWorks(clipPage, `document.querySelector('video')`, 'YouTube 播放页（广告期间）');
+  await clipPage.evaluate(() => /** @type {HTMLElement} */ (document.getElementById('movie_player')).classList.remove('ad-showing'));
+
+  // 不像样的消息不理
+  const badPlay = await panel.evaluate(async () => {
+    const c = /** @type {any} */ (globalThis).chrome;
+    const [tab] = (await c.tabs.query({})).filter((/** @type {any} */ x) => String(x.url).includes('clipJump0001'));
+    const out = [];
+    for (const play of [undefined, 'true', 1, null]) out.push(await c.tabs.sendMessage(tab.id, { type: 'tubemuse:clips:playback', play }));
+    return out;
+  });
+  check(badPlay.every((r) => !r.ok && r.message === '没认出要播放还是暂停') && !(await jumpVideo()).paused, '没说清要播放还是暂停的消息：不动视频');
+
+  // 侧边栏最窄（360 像素）：这一组不撑出面板；用一档间隔时仍是一行
+  const playFits = () =>
+    panel.evaluate(() => {
+      const g = /** @type {HTMLElement} */ (document.querySelector('[data-testid=clip-jump]'));
+      const kids = [...g.querySelectorAll('button, select, input')].map((e) => e.getBoundingClientRect());
+      const box = /** @type {HTMLElement} */ (g.closest('.panel')).getBoundingClientRect();
+      return { inside: kids.every((k) => k.right <= box.right && k.width >= 40), rows: new Set(kids.map((k) => Math.round(k.top))).size };
+    });
+  await panel.setViewportSize({ width: 360, height: 900 });
+  const fitsPreset = await playFits();
+  await panel.getByTestId('clip-jump-step').selectOption('custom');
+  await panel.getByTestId('clip-jump-custom').waitFor({ timeout: 3000 });
+  const fitsCustom = await playFits();
+  await panel.screenshot({ path: join(shots, '24f-clip-play-360.png'), fullPage: true });
+  await panel.setViewportSize({ width: 420, height: 900 });
+  await panel.getByTestId('clip-jump-step').selectOption('60');
+  await waitJumpSetting(60);
+  check(fitsPreset.inside && fitsPreset.rows === 1 && fitsCustom.inside, `侧边栏 360 像素宽：选一档间隔时排成 ${fitsPreset.rows} 行，自定义时折成 ${fitsCustom.rows} 行，都没撑出面板`);
+
+  const playEnd = await jumpVideo();
+  check(!playEnd.muted && playEnd.volume === 1 && playEnd.rate === 1, '播放 / 暂停没有静音、没改音量和倍速');
+  check(JSON.stringify(await clipPlayerHtml()) === JSON.stringify(playHtmlBefore), '没有往页面里加任何元素，播放器原样未动');
+  check(requests.slice(playRequestsBefore).every((r) => r.path.startsWith('/media/')), '播放 / 暂停不发任何网络请求（只有播放器自己取媒体）');
+
+  // 播放器里还没有片源：说明原因，不假装在放
+  await clipPage.evaluate(() => {
+    const v = /** @type {HTMLVideoElement} */ (document.querySelector('video'));
+    v.pause();
+    v.removeAttribute('src');
+    v.load();
+  });
+  await playButton.filter({ hasText: '播放' }).click();
+  await playAlert.filter({ hasText: '视频还没载入：先在页面的播放器上点一次播放' }).waitFor({ timeout: 5000 });
+  check((await playText()) === '▶ 播放', '播放器里还没有片源时点"播放"：写明视频还没载入，按钮不变');
 
   console.log('\n[片段：Capture → 按视频的真实尺寸存无损 PNG，由侧边栏交给浏览器，同时放进系统剪贴板；录制中也能截；广告时不截；不动页面、不发请求]');
   await clipPage.goto(`${MOCK}/watch?v=clipShot0001`);
@@ -1164,6 +1345,7 @@ export async function clips(t) {
   );
   check((await panel.getByTestId('clip-capture').count()) === 1, '小红书视频笔记：有 Capture 按钮');
   const xhsPlayerHtml = () => xhs.evaluate(() => /** @type {HTMLElement} */ (document.querySelector('.media-container')).outerHTML);
+  await playPauseWorks(xhs, `document.querySelector('.player-el video')`, '小红书笔记');
   const xhsPlayerBefore = await xhsPlayerHtml();
   await panel.getByTestId('clip-start').click();
   await clipStatus.filter({ hasText: '正在录制' }).waitFor({ timeout: 10000 });
@@ -1296,6 +1478,7 @@ export async function clips(t) {
 
   await onXFeed('v.currentTime = 0; return v.play();');
   await clipStatus.filter({ hasText: '可以开始录制' }).waitFor({ timeout: 10000 });
+  await playPauseWorks(xPage, `document.querySelector('#feed-post video')`, 'X 首页信息流');
   const feedHtmlBefore = await xAppHtml();
   await panel.getByTestId('clip-start').click();
   await clipStatus.filter({ hasText: '正在录制' }).waitFor({ timeout: 10000 });
@@ -1363,6 +1546,7 @@ export async function clips(t) {
   const xShowsMainVideo = () => panel.getByTestId('clip-position').filter({ hasText: / 0:(19|20)$/ }).waitFor({ timeout: 5000 });
   await xShowsMainVideo();
   check(true, `选中主帖的视频（20 秒），不是回复里更大的那个（30 秒）：${await xPosition()}`);
+  await playPauseWorks(xPage, `document.querySelector('#main video')`, 'X 帖子页');
   const xAppBefore = await xAppHtml();
   await panel.getByTestId('clip-start').click();
   await clipStatus.filter({ hasText: '正在录制' }).waitFor({ timeout: 10000 });
@@ -1526,6 +1710,7 @@ export async function clips(t) {
     ((await panel.getByTestId('clip-no-burn').textContent()) ?? '').includes('录到结尾就自动结束') && (await panel.getByTestId('clip-burn').count()) === 0 && (await panel.getByTestId('clip-capture').count()) === 1,
     '界面写明信息流里录的是哪个视频、放到结尾自动结束；不提供字幕烧录，有 Capture',
   );
+  await playPauseWorks(ig, `document.querySelector('#ig-post video')`, 'Instagram 首页信息流');
   await onIg('v.currentTime = 2;');
   const igHtmlBefore = await igAppHtml();
   // 不点停止：视频放到结尾自己跳回开头时，这一段自动结束并保存，不把第二遍接着录进去
@@ -1618,6 +1803,7 @@ export async function clips(t) {
     ((await panel.getByTestId('clip-no-burn').textContent()) ?? '').includes('弹幕') && (await panel.getByTestId('clip-burn').count()) === 0 && (await panel.getByTestId('clip-capture').count()) === 1,
     '界面写明弹幕不会录进去、划到下一条时自动结束；不提供字幕烧录，有 Capture',
   );
+  await playPauseWorks(douyin, `document.querySelector('[data-e2e="feed-active-video"] video')`, '抖音');
   const douyinHtmlBefore = await douyinAppHtml();
   await panel.getByTestId('clip-start').click();
   await clipStatus.filter({ hasText: '正在录制' }).waitFor({ timeout: 10000 });
@@ -1782,6 +1968,7 @@ export async function clips(t) {
   await kubbShowsDuration(KUBB_MOVIE.seconds);
   check(true, `选中播放器的视频（${KUBB_MOVIE.seconds} 秒），不是投屏按钮里空的那个，也不是页面角落 1×1 的（7 秒）：${(await panel.getByTestId('clip-position').textContent()) ?? ''}`);
   const kubbAppHtml = () => kubb.evaluate(() => /** @type {HTMLElement} */ (document.getElementById('app')).outerHTML);
+  await playPauseWorks(kubb, `document.querySelector('vg-player > video')`, '酷播');
   const kubbAppBefore = await kubbAppHtml();
   await panel.getByTestId('clip-start').click();
   await clipStatus.filter({ hasText: '正在录制' }).waitFor({ timeout: 10000 });
@@ -1902,6 +2089,7 @@ export async function clips(t) {
   check(biliNote.includes('弹幕') && biliNote.includes('悬停') && biliNote.includes('片头广告认不出来'), '界面写明弹幕不会录进去、悬停预览不算、片头广告认不出来');
   await biliShowsDuration(BILI_SEASON.seconds);
   const biliAppHtml = () => bili.evaluate(() => /** @type {HTMLElement} */ (document.getElementById('app')).outerHTML);
+  await playPauseWorks(bili, `document.querySelector('#bilibili-player .bpx-player-video-wrap > video')`, 'B 站');
   const biliAppBefore = await biliAppHtml();
   await panel.getByTestId('clip-start').click();
   await clipStatus.filter({ hasText: '正在录制' }).waitFor({ timeout: 10000 });
@@ -2045,6 +2233,9 @@ export async function clips(t) {
   await panel.getByTestId('clip-capture').click();
   await panel.getByRole('alert').filter({ hasText: '正在播广告' }).waitFor({ timeout: 5000 });
   check((await captureSeq()) === ykSeqAtAd && (await panel.getByTestId('clip-capture-saved').count()) === 0, '贴片广告时点 Capture：不截，说明原因，不占序号');
+  await playButton.filter({ hasText: '播放' }).click();
+  await panel.getByRole('alert').filter({ hasText: '正在放广告（播放器另外放的，这里控制不了）：等广告放完再点' }).waitFor({ timeout: 5000 });
+  check((await yk.evaluate((m) => /** @type {HTMLVideoElement} */ (document.querySelector(m)).paused && /** @type {HTMLVideoElement} */ (document.querySelector(m)).currentTime === 0, ykMain)) === true, '优酷的片头广告另用一个 <video> 放：这时点"播放"不让正片在广告底下放起来，说明原因');
   await panel.getByTestId('clip-mode-range').click();
   await panel.getByTestId('clip-start-at').fill('0:02');
   await panel.getByTestId('clip-end-at').fill('0:08');
@@ -2099,6 +2290,7 @@ export async function clips(t) {
   );
   check(((await panel.getByTestId('clip-log').textContent()) ?? '').includes('优酷 · '), '侧边栏的片段清单标出优酷');
   check((await ykAppHtml()) === ykAppBefore && (await yk.evaluate(() => /** @type {any} */ (window).__nativeClicks)) === 0, '录制没有往优酷页面里加任何元素，没有点到优酷自己的任何东西');
+  await playPauseWorks(yk, `document.querySelector('#ykPlayer .video-layer > video')`, '优酷');
 
   console.log('\n[优酷：换一集（网址换成那一集的，播放器还是同一个）时这一段自动结束并保存，接下来录的是新的一集]');
   await panel.getByTestId('clip-start').click();
@@ -2197,6 +2389,9 @@ export async function clips(t) {
   await panel.getByTestId('clip-capture').click();
   await panel.getByRole('alert').filter({ hasText: '正在播广告' }).waitFor({ timeout: 5000 });
   check((await captureSeq()) === qqSeqAtAd && (await panel.getByTestId('clip-capture-saved').count()) === 0, '片头广告时点 Capture：不截，说明原因，不占序号');
+  await playButton.filter({ hasText: '播放' }).click();
+  await panel.getByRole('alert').filter({ hasText: '正在放广告（播放器另外放的，这里控制不了）：等广告放完再点' }).waitFor({ timeout: 5000 });
+  check((await onQqMain('return v.paused && v.currentTime === 0;')) === true, '腾讯视频的片头广告另用一个 <video> 放：这时点"播放"不让正片在广告底下放起来，说明原因');
   await panel.getByTestId('clip-mode-range').click();
   await panel.getByTestId('clip-start-at').fill('0:02');
   await panel.getByTestId('clip-end-at').fill('0:08');
@@ -2248,6 +2443,7 @@ export async function clips(t) {
   );
   check(((await panel.getByTestId('clip-log').textContent()) ?? '').includes('腾讯视频 · '), '侧边栏的片段清单标出腾讯视频');
   check((await qqAppHtml()) === qqAppBefore && (await qq.evaluate(() => /** @type {any} */ (window).__nativeClicks)) === 0, '录制没有往腾讯视频页面里加任何元素，没有点到腾讯视频自己的任何东西');
+  await playPauseWorks(qq, `window.__main()`, '腾讯视频');
 
   console.log('\n[腾讯视频：换一集（网址换成那一集的，正片换到另一个 <video> 上）时这一段自动结束并保存，接下来录的是新的一集]');
   await panel.getByTestId('clip-start').click();
@@ -2414,6 +2610,7 @@ export async function clips(t) {
   );
   check(((await panel.getByTestId('clip-log').textContent()) ?? '').includes('爱奇艺 · '), '侧边栏的片段清单标出爱奇艺');
   check((await iqAppHtml()) === iqAppBefore && (await iq.evaluate(() => /** @type {any} */ (window).__nativeClicks)) === 0, '录制没有往爱奇艺页面里加任何元素，没有点到爱奇艺自己的任何东西');
+  await playPauseWorks(iq, `document.querySelector('.iqp-player .iqp-player-videolayer video')`, '爱奇艺');
 
   console.log('\n[爱奇艺：换一集（网址换成那一集的，<video> 还是同一个、页面标题不变）时这一段自动结束并保存，接下来录的是新的一集]');
   await panel.getByTestId('clip-start').click();
@@ -2568,6 +2765,7 @@ export async function clips(t) {
       (await panel.getByTestId('clip-capture').count()) === 1,
     '界面写明 Shorts 放完一遍就结束；字幕烧录读的是 Shorts 播放器里的原生字幕；有 Capture',
   );
+  await playPauseWorks(shorts, `document.querySelector('#shorts-player video')`, 'YouTube Shorts');
   const shortsAppHtml = () => shorts.evaluate(() => /** @type {HTMLElement} */ (document.getElementById('app')).outerHTML);
   // 先停在第 3 秒，等录制准备好了（"视频已暂停"）再放：开始录制要等浏览器的声音处理启动（最多 CLIPS.audioResumeMs），
   // 边放边点"开始"的话，慢的机器上开头会被吃掉一两秒，录下的长度就看运气了（2026-11-13 Windows CI 上出现过只录到 2 秒）

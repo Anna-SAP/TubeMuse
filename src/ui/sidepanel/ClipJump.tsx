@@ -2,8 +2,10 @@
 // 间隔是下拉里的一档（5 / 10 / 15 / 30 秒，1–10 分钟每分钟一档）或"自定义…"；选过的记在设置里（clips.jumpSec），
 // 下次打开不用再选，点一下就跳。自定义的输入框后面是单位（秒 / 分钟，2026-12-23 用户要求，见 DECISIONS §126）：
 // 光写一个数时按它算，选的单位也记在设置里（clips.jumpUnit）；45s、45秒、1分30秒、0:45 这类自己带着单位的写法不管选的是哪个。
+// « 后退 和间隔之间是「⏸ 暂停 / ▶ 播放」（用户 2026-12-24 要求，见 ClipPlay.tsx 与 DECISIONS §129），由外面交进来（play）。
 // 按键只是给页面里的录制脚本发一条消息，由它改这个视频的播放位置（见 content/clipper.ts 的 jump）。
 
+import type { ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { CLIP_JUMP_PRESETS, CLIP_JUMP_UNITS, checkJumpInput, isJumpPreset, jumpInputHint, jumpInputText, jumpLabel, jumpPlaceholder, type ClipJumpUnit } from '../../core/clips';
 import { DEFAULT_SETTINGS } from '../../config/defaults';
@@ -82,8 +84,8 @@ export function useClipJump(stored: number | undefined, storedUnit?: ClipJumpUni
   };
 }
 
-/** « 后退 [间隔 ▾] 前进 »：自定义时下拉后面多一个输入框和单位（秒 / 分钟）。disabled：页面没在应答、正在做别的事 */
-export function ClipJump({ choice, disabled, onJump }: { choice: ClipJumpChoice; disabled: boolean; onJump: (by: number) => void }) {
+/** « 后退 [播放 / 暂停] [间隔 ▾] 前进 »：自定义时下拉后面多一个输入框和单位（秒 / 分钟）。disabled：页面没在应答、正在做别的事（只管后退、前进）；play：播放 / 暂停按钮 */
+export function ClipJump({ choice, disabled, onJump, play }: { choice: ClipJumpChoice; disabled: boolean; onJump: (by: number) => void; play?: ComponentChildren }) {
   const input = useRef<HTMLInputElement>(null);
   const wasCustom = useRef(choice.custom);
   const unitWas = useRef(choice.unit);
@@ -104,10 +106,11 @@ export function ClipJump({ choice, disabled, onJump }: { choice: ClipJumpChoice;
   const off = disabled || sec === undefined;
   const why = sec === undefined ? choice.problem : undefined;
   return (
-    <span class="clip-jump" role="group" aria-label="快进 / 后退" data-testid="clip-jump">
+    <span class="clip-jump" role="group" aria-label="控制视频：后退、播放 / 暂停、前进" data-testid="clip-jump">
       <button class="btn" data-testid="clip-jump-back" disabled={off} title={why ?? `视频后退 ${jumpLabel(sec!)}`} onClick={() => sec !== undefined && onJump(-sec)}>
         « 后退
       </button>
+      {play}
       <select
         class="input"
         data-testid="clip-jump-step"
