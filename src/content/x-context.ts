@@ -626,7 +626,7 @@ function readPost(c: CardRead, which: 'own' | 'quote'): XPostText | undefined {
 
 /**
  * 作者栏右边有没有「广告」标记。真实页面上（2026-12-24 实测）那一行是：头像、名字、@用户名 | 「广告」、"…"按钮。所以只认：
- * - 作者的"@用户名"链接之后的第一段文字，整段正好是标记（正常帖这里是"·"和发布时间）——名字在它前面，正文、引用、链接卡片都轮不到；
+ * - 作者的"@用户名"链接之后的第一段文字（"·"和发布时间不算），整段正好是标记——名字在它前面；正常帖这里就到正文了，引用、链接卡片更在后面；
  * - 它和后面的第一个按钮（"…"）单独在一块，那一块里没有作者；它和作者在同一行，那一行里没有正文、操作栏、图片视频、引用卡片。
  */
 function hasAdLabel(article: HTMLElement): boolean {
@@ -642,7 +642,9 @@ function hasAdLabel(article: HTMLElement): boolean {
       if (a && h && text.toLowerCase() === `@${h.toLowerCase()}`) handle = a;
       continue;
     }
-    if (/^[·•]$/.test(text)) continue;
+    // 分隔的点、发布时间（帖子链接）跳过：两条信号各认各的，有没有帖子链接由 statusLinksOf 说
+    const link = p.closest<HTMLAnchorElement>(SEL.link);
+    if (/^[·•]$/.test(text) || (link && article.contains(link) && xStatusIdFromHref(link.href, X_PAGES))) continue;
     if (!isXAdLabel(text) || inText(article, p)) return false;
     const menu = [...article.querySelectorAll(SEL.anyButton)].find((b) => follows(p, b) && !b.closest(`[${ATTR}]`));
     const corner = menu ? commonAncestor([p, menu]) : null;

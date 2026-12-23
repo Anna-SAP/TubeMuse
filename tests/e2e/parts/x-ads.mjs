@@ -37,12 +37,21 @@ export async function xAds(t) {
         }),
       ),
     );
-  /** 相邻两格之间有没有空当（按画出来的位置） */
-  const gaps = () =>
-    page.evaluate(() => {
-      const rows = [...document.querySelectorAll('li[data-index]')].map((l) => l.getBoundingClientRect()).sort((a, b) => a.top - b.top || a.bottom - b.bottom);
-      return rows.slice(1).reduce((max, r, i) => Math.max(max, Math.abs(r.top - (rows[i]?.bottom ?? r.top))), 0);
-    });
+  /** 相邻两格之间没有空当（按画出来的位置；徽章放上去、X 重新摆位置要一两帧，等它摆好） */
+  const packed = () =>
+    page
+      .waitForFunction(
+        () => {
+          const rows = [...document.querySelectorAll('li[data-index]')].map((l) => l.getBoundingClientRect()).sort((x, y) => x.top - y.top || x.bottom - y.bottom);
+          return rows.length > 1 && rows.slice(1).every((r, i) => Math.abs(r.top - (rows[i]?.bottom ?? 0)) <= 1);
+        },
+        null,
+        { timeout: 5000 },
+      )
+      .then(
+        () => true,
+        () => false,
+      );
   const hiddenNow = async (/** @type {string[]} */ els) => {
     await page.waitForFunction((ids) => ids.every((id) => document.getElementById(id)?.getBoundingClientRect().height === 0), els, { timeout: 8000 });
     // 等虚拟列表把下面的挪上来
@@ -59,7 +68,7 @@ export async function xAds(t) {
   await page.waitForFunction((id) => !!document.getElementById(id)?.querySelector('[data-tubemuse="x-context"]'), K.last.el, { timeout: 8000 });
   const r1 = await read();
   for (const [c, what] of /** @type {const} */ ([[H.zh, '简体中文「广告」'], [H.en, '英文「Ad」'], [H.ja, '日文「広告」'], [H.old, '带着 X 标记的那一版结构、「Promoted」']])) check(r1[c.el]?.height === 0 && r1[c.el]?.cell === 0, `${what}：藏了，那一格高度是 0`);
-  check((await gaps()) <= 1, `下面的卡片补上来，两张之间没有空当（最大 ${await gaps()} px）`);
+  check(await packed(), '下面的卡片补上来，两张之间没有空当');
 
   console.log('\n[隐藏广告帖：误藏后果重——只满足一条的、别处写着这几个词的，一张都不藏]');
   const kept = /** @type {const} */ ([
@@ -105,7 +114,7 @@ export async function xAds(t) {
   check((await page.locator(`#${H.zh.el}`).count()) === 0 && far.cells < X_ADS_ORDER.length, `（虚拟滚动：开头那几张已经滚出去，${far.cells} 个格子轮着用）`);
   const scrolled = await read();
   check(Object.entries(scrolled).every(([id, v]) => (id === H.far.el ? v.height === 0 : v.height > 100)), `格子装过广告、又装上正常帖：正常帖都看得见（${Object.keys(scrolled).length} 张）`);
-  check((await gaps()) <= 1, '滚过之后两张之间仍没有空当');
+  check(await packed(), '滚过之后两张之间仍没有空当');
   await page.evaluate(() => (/** @type {any} */ (window).__measured = {}));
   for (let i = 0; i < 40 && (await page.evaluate(() => scrollY)) > 0; i++) {
     await page.mouse.wheel(0, -500);
@@ -151,6 +160,7 @@ export async function xAds(t) {
   check(true, '再打开：又藏起来');
   await options.bringToFront();
   await options.getByTestId('xcontext-enabled').uncheck();
+  await options.waitForFunction(() => /** @type {HTMLInputElement | null} */ (document.querySelector('[data-testid="xcontext-hide-ads"]'))?.disabled, null, { timeout: 5000 });
   check(await box.isDisabled(), '整个"X 上下文解读"关掉时，这个开关跟着停用');
   await page.bringToFront();
   await shownNow([K.first.el, H.ja.el, H.old.el]);

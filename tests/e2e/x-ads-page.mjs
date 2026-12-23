@@ -133,7 +133,8 @@ window.__toAd = (id, label) => { const a = document.getElementById(id); a.queryS
 window.__swap = (id, html) => { const wrap = document.getElementById(id).parentElement; document.getElementById(id).remove(); wrap.insertAdjacentHTML('beforeend', html); };
 `;
 
-export const X_ADS_REUSED_TIME = time(X_ADS_REUSED);
+/** 换到简体中文那张广告上的发布时间：还是同一个人，只是有了帖子链接 */
+export const X_ADS_REUSED_TIME = time({ ...X_ADS_REUSED, user: H.zh.user });
 export const X_ADS_REUSED_ARTICLE = article(X_ADS_REUSED);
 
 export function xAdsPage() {
