@@ -557,7 +557,7 @@ try {
   const ffJumpRow = await b.exec(
     `return [...document.querySelector('[data-testid=clip-start]').parentElement.querySelectorAll('button, select')].map((e) => e instanceof HTMLSelectElement ? '[' + e.selectedOptions[0].textContent + ' ▾]' : e.textContent.trim());`,
   );
-  check(JSON.stringify(ffJumpRow) === JSON.stringify(['● 开始录制', 'Capture', '« 后退', '[1 分钟 ▾]', '前进 »']), `快进 / 后退在 Capture 右边：${ffJumpRow.join(' | ')}`);
+  check(JSON.stringify(ffJumpRow) === JSON.stringify(['● 开始录制', 'Capture', '« 后退', '\u25B6\uFE0E 播放', '[1 分钟 ▾]', '前进 »']), `快进 / 后退在 Capture 右边，播放 / 暂停在后退和间隔之间：${ffJumpRow.join(' | ')}`);
   await tap('[data-testid=clip-jump-forward]');
   const ffFirst = await ffJumpLanded(60, '前进 1 分钟');
   check(ffFirst.paused, '默认 1 分钟：前进到 1:00，视频仍停着');
@@ -608,6 +608,33 @@ try {
   await ffJumpLanded(0, '后退 10 分钟停在开头');
   await b.waitFor(`document.querySelector('[data-testid=clip-jump-note]')?.textContent.includes('退到了开头')`, { what: '写明退到了开头' });
   check(true, '4:05 后退 10 分钟：停在开头，写明"离开头不到 10 分钟：退到了开头"');
+  // 2026-12-24 用户要求（DECISIONS §129）：播放 / 暂停当前视频，按钮跟着视频的真实状态变
+  /** 等页面上的视频放 / 停，再等侧边栏的按钮写成对应的字、可以点 @param {boolean} playing @param {string} what */
+  const ffPlayShows = async (playing, what) => {
+    await b.switchTo(jumpTab);
+    await b.waitFor(`document.querySelector('video').paused === ${!playing}`, { what: `${what}：视频${playing ? '在放' : '停着'}` });
+    await b.switchTo(handles.panel);
+    await b.waitFor(`const e = document.querySelector('[data-testid=clip-play]'); return !!e && !e.disabled && e.textContent.includes('${playing ? '暂停' : '播放'}');`, { what: `${what}：按钮写"${playing ? '暂停' : '播放'}"` });
+  };
+  await ffPlayShows(false, '一开始停着');
+  // 页面没被点过、浏览器拦着自动播放：扩展也叫不动它，照实说
+  await setMockAutoplayBlocked(true);
+  await tap('[data-testid=clip-play]');
+  await b.waitFor(`document.querySelector('.clips [role=alert]')?.textContent.includes('浏览器不让扩展替你开始播放（这个页面还没被点过）')`, { what: '浏览器拦着自动播放时的说明' });
+  await ffPlayShows(false, '浏览器拦着自动播放');
+  check(true, '页面没被点过、浏览器拦着自动播放：点"播放"写明原因和怎么办，按钮仍是"▶ 播放"');
+  await setMockAutoplayBlocked(false);
+  await tap('[data-testid=clip-play]');
+  await ffPlayShows(true, '点播放');
+  await tap('[data-testid=clip-play]');
+  await ffPlayShows(false, '点暂停');
+  await b.switchTo(jumpTab);
+  await b.exec(`void document.querySelector('video').play(); return true;`);
+  await ffPlayShows(true, '在播放器上直接播放');
+  await b.switchTo(jumpTab);
+  await b.exec(`document.querySelector('video').pause(); return true;`);
+  await ffPlayShows(false, '在播放器上直接暂停');
+  check((await b.exec(`return document.querySelectorAll('.clips [role=alert]').length;`)) === 0, '播放 / 暂停：点按钮控制得了视频，在播放器上直接操作时按钮也跟着变');
   await closeTab(jumpTab);
 
   console.log('\n[多语字幕：页面环境（MAIN）助手 ↔ 内容脚本通话；复用播放器的字幕请求（内容脚本的同源 fetch）；叠在播放器里]');

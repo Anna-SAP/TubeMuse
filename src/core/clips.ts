@@ -42,6 +42,8 @@ export const CLIP_MSG = {
   captureChunk: 'tubemuse:clips:capture-chunk',
   /** 侧边栏 → 内容脚本：把正在看的视频前进（by 为正）或后退（by 为负）by 秒，回复 ClipJumpReply（DECISIONS §110） */
   jump: 'tubemuse:clips:jump',
+  /** 侧边栏 → 内容脚本：让正在看的视频播放（play 为 true）或暂停（false），回复 ClipPlaybackReply（DECISIONS §129）。和上面的 pause / resume 无关：那两个暂停的是录制 */
+  playback: 'tubemuse:clips:playback',
 } as const;
 
 // ── 时间码 ──
@@ -1158,6 +1160,86 @@ export function clipJumpClampText(by: number, to: number, clamped: 'start' | 'en
   return clamped === 'start' ? `离开头不到 ${jumpLabel(-by)}：退到了开头（${formatTimecode(to)}）` : `离结尾不到 ${jumpLabel(by)}：跳到了结尾（${formatTimecode(to)}）`;
 }
 
+// ── 播放 / 暂停（用户 2026-12-24 要求，见 DECISIONS §129）──
+// 「录制片段」卡片里的「⏸ 暂停 / ▶ 播放」：只对正在看的这个 <video> 调 play() / pause()。
+// 录制的暂停是另一回事（CLIP_MSG.pause / resume）；录制中视频停了，由 decideClip 按 'paused' 等着，继续放时接着录。
+
+/** 用得到的那几样：<video> 本身就满足，测试里用假的 */
+export interface PlayableVideo {
+  readonly paused: boolean;
+  readonly ended: boolean;
+  play(): Promise<void>;
+  pause(): void;
+}
+
+/** 视频此刻是不是放着：没暂停、也没播完（缓冲着、还没出画面的也算放着，和播放器上显示的按钮一致） */
+export function isVideoPlaying(v: Pick<PlayableVideo, 'paused' | 'ended'>): boolean {
+  return !v.paused && !v.ended;
+}
+
+/** 内容脚本对 CLIP_MSG.playback 的回复：做成了的话视频此刻放没放着、是不是还在缓冲；没做成时说原因 */
+export type ClipPlaybackReply = { ok: true; playing: boolean; buffering?: boolean } | { ok: false; message: string };
+
+export interface ClipPlaybackContext extends Pick<ClipStartContext, 'site' | 'feed' | 'enabled' | 'videoId' | 'hasVideo'> {
+  /** 正在录一段：录的那个视频一定在，不用再查这个页面能不能录 */
+  recording: boolean;
+  /** 正在放广告，而且广告是播放器另用一个 <video> 放的（优酷的贴片广告、腾讯视频）：正片停着等，这时叫它播放等于绕过广告 */
+  adElsewhere: boolean;
+  /** 播放器已经给这个 <video> 装上片源（没装上时 play() 只会一直等着，什么也放不出来） */
+  hasSource: boolean;
+}
+
+/** 播放 / 暂停之前的检查：返回问题说明（用人话），没问题返回 undefined。暂停不受广告限制：停下来不会跳过广告 */
+export function checkPlayback(play: boolean, c: ClipPlaybackContext): string | undefined {
+  const unavailable = c.recording ? undefined : clipUnavailable(c.site ?? 'youtube', c);
+  if (unavailable) return unavailable;
+  if (!c.hasVideo) return '没找到播放器里的视频';
+  if (!play) return undefined;
+  if (c.adElsewhere) return '正在放广告（播放器另外放的，这里控制不了）：等广告放完再点';
+  if (!c.hasSource) return '视频还没载入：先在页面的播放器上点一次播放';
+  return undefined;
+}
+
+const PLAYBACK_UNDONE = {
+  play: '没放起来：网站的播放器马上又把它停下了（例如视频滚出了画面，或要先登录、付费）。在页面的播放器上点播放试试',
+  pause: '没停住：网站的播放器马上又接着放了。在页面的播放器上点暂停试试',
+} as const;
+
+/** play() 被拒绝的原因，用人话说 */
+function playRefusedText(e: unknown): string {
+  const { name, message } = (e ?? {}) as { name?: string; message?: string };
+  if (name === 'NotAllowedError') return '浏览器不让扩展替你开始播放（这个页面还没被点过）：在页面的播放器上点一下播放，之后这里就能用了';
+  if (name === 'AbortError') return PLAYBACK_UNDONE.play;
+  if (name === 'NotSupportedError') return '没能播放：浏览器放不了这个视频现在的片源，刷新页面再试';
+  return `没能播放：${message || name || '原因不明'}`;
+}
+
+/**
+ * 让这个视频播放或暂停，然后看它是不是真的变了，照实回复。已经是要的样子时什么都不做。
+ * 播完了再点播放：浏览器从头放（和在播放器上点重播一样）
+ */
+export async function setVideoPlayback(v: PlayableVideo, play: boolean, wait: (ms: number) => Promise<void>, t: { confirmMs: number; settleMs: number } = CLIPS.playback): Promise<ClipPlaybackReply> {
+  if (isVideoPlaying(v) === play) return { ok: true, playing: play };
+  if (!play) {
+    v.pause();
+    await wait(t.settleMs);
+    return isVideoPlaying(v) ? { ok: false, message: PLAYBACK_UNDONE.pause } : { ok: true, playing: false };
+  }
+  // 缓冲着的时候 play() 不报错也不返回：等一小会儿就往下走
+  const started = await Promise.race([
+    v.play().then(
+      () => ({ kind: 'started' as const }),
+      (error: unknown) => ({ kind: 'refused' as const, error }),
+    ),
+    wait(t.confirmMs).then(() => ({ kind: 'slow' as const })),
+  ]);
+  if (started.kind === 'refused') return { ok: false, message: playRefusedText(started.error) };
+  if (started.kind === 'started') await wait(t.settleMs);
+  if (isVideoPlaying(v)) return { ok: true, playing: true, ...(started.kind === 'slow' ? { buffering: true } : {}) };
+  // 离结尾只剩一点点：放完了，不是被停下的
+  return v.ended ? { ok: true, playing: false } : { ok: false, message: PLAYBACK_UNDONE.play };
+}
+
 // ── 录 / 等 / 停 ──
 
 export interface ClipControl {
@@ -1361,6 +1443,8 @@ export interface ClipTabState {
   /** 当前播放位置与总时长（秒） */
   position: number;
   duration: number;
+  /** 视频此刻放没放着（DECISIONS §129）；这里没有能控制的视频时没有这一项。变了就推送，所以你在播放器上直接操作时侧边栏也跟着变 */
+  playing?: boolean;
   phase: 'idle' | 'recording' | 'finishing';
   mode?: ClipMode;
   range?: { start: number; end: number };

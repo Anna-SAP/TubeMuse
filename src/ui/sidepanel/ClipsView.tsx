@@ -1,5 +1,6 @@
 // 片段录制：当前标签页这个视频的录制控制（自由录制 / 按时间段截取；录制中可暂停、停止或取消）、Capture 截图、
-// 没在录时的快进 / 后退（5–30 秒、1–10 分钟或自定义，见 ClipJump.tsx 与 DECISIONS §110、§126）、录好的片段（保存 / 丢弃）、最近录过的片段。
+// 没在录时的快进 / 后退（5–30 秒、1–10 分钟或自定义，见 ClipJump.tsx 与 DECISIONS §110、§126）、
+// 视频的播放 / 暂停（见 ClipPlay.tsx 与 DECISIONS §129；录制中也在）、录好的片段（保存 / 丢弃）、最近录过的片段。
 // 录制在 YouTube 播放页（含 Shorts）、小红书笔记详情、X 帖子页（或首页信息流）、酷播播放页、Instagram 首页信息流、抖音精选页、搜索结果页、B 站播放页、优酷播放页、腾讯视频播放页或爱奇艺播放页里的录制脚本完成，这里只经消息控制它；录过的片段记录来自本机存储（只有元数据）。
 // Capture 的 PNG 由录制脚本截好传回，在这里交给浏览器保存：下载要算在你刚点过的这个页面上，Chrome 才不会拦（见 DECISIONS §50）。
 // 同一张图同时放进系统剪贴板，切到别的应用可以直接粘贴（见 DECISIONS §62）。
@@ -32,6 +33,7 @@ import { Notice } from '../shared/components';
 import { downloadBlob } from '../shared/download';
 import { useActiveTabState } from '../shared/tab-state';
 import { ClipJump, useClipJump } from './ClipJump';
+import { ClipPlayButton, useClipPlay } from './ClipPlay';
 import { IS_FIREFOX, SHORTCUTS_PAGE } from '../../platform';
 
 /** 想每次自己选保存位置时去哪里改 */
@@ -123,6 +125,14 @@ export function ClipsView() {
   /** 快进 / 后退没跳满（停在了开头 / 结尾）时的那句话 */
   const [jumpNote, setJumpNote] = useState<string>();
   const jumpChoice = useClipJump(settings?.clips.jumpSec, settings?.clips.jumpUnit);
+  const play = useClipPlay(tabId, state, {
+    refresh,
+    onStart: () => {
+      setLocalError(undefined);
+      setJumpNote(undefined);
+    },
+    noResponse: NO_RESPONSE,
+  });
   const videoId = state?.videoId;
   // 换了视频：时间段清空，免得拿上一个视频的时间去截
   useEffect(() => {
@@ -150,6 +160,7 @@ export function ClipsView() {
   /** 让录制脚本截下这一帧，把 PNG 取回来，编号、起名，交给浏览器存进下载文件夹，同时放进系统剪贴板 */
   const capture = async () => {
     setLocalError(undefined);
+    play.clear();
     setShot(undefined);
     setCapturing(true);
     // 剪贴板要在点击的这一刻就向浏览器登记，图稍后再给：等图传回来再写的话，你已经切到别的窗口时会被浏览器拒绝
@@ -190,6 +201,7 @@ export function ClipsView() {
   /** 快进 / 后退：让录制脚本把视频往前 / 往后跳 by 秒，跳完马上再要一次状态（"当前位置"不用等每秒一次的轮询） */
   const jump = async (by: number) => {
     setLocalError(undefined);
+    play.clear();
     setJumpNote(undefined);
     const r = await send<ClipJumpReply>({ type: CLIP_MSG.jump, by });
     if (!r) return setLocalError(NO_RESPONSE);
@@ -221,6 +233,7 @@ export function ClipsView() {
 
   const start = async () => {
     setLocalError(undefined);
+    play.clear();
     setJumpNote(undefined);
     if (!state) return;
     if (mode === 'free') return void send({ type: CLIP_MSG.start, mode: 'free' });
@@ -236,7 +249,7 @@ export function ClipsView() {
   const recording = state?.phase === 'recording' || state?.phase === 'finishing';
   const siteText = SITE_TEXT[state?.site ?? 'youtube'];
   const ready = state?.ready;
-  const error = localError ? { message: localError } : state?.error;
+  const error = play.problem ? { message: play.problem } : localError ? { message: localError } : state?.error;
   const rangeLen = (() => {
     const a = parseTimecode(startText);
     const b = parseTimecode(endText);
@@ -247,6 +260,12 @@ export function ClipsView() {
     <button class="btn" data-testid="clip-capture" disabled={busy || capturing || tabId === undefined} title="把当前这一帧存成无损 PNG，同时放进剪贴板" onClick={() => void capture()}>
       {capturing ? '截图中…' : 'Capture'}
     </button>
+  );
+
+  const playBuffering = play.buffering && (
+    <p class="muted small" data-testid="clip-play-note">
+      已经让视频开始放了，还在缓冲：载入好就接着放。
+    </p>
   );
 
   return (
@@ -352,13 +371,14 @@ export function ClipsView() {
                     ● {mode === 'range' ? '开始截取' : '开始录制'}
                   </button>
                   {captureButton}
-                  <ClipJump choice={jumpChoice} disabled={busy || tabId === undefined} onJump={(by) => void jump(by)} />
+                  <ClipJump choice={jumpChoice} disabled={busy || tabId === undefined} onJump={(by) => void jump(by)} play={<ClipPlayButton play={play} disabled={busy || tabId === undefined} />} />
                 </div>
                 {jumpChoice.problem && (
                   <p class="small warn-text" data-testid="clip-jump-problem" role="alert">
                     {jumpChoice.problem}
                   </p>
                 )}
+                {playBuffering}
                 {jumpNote && (
                   <p class="muted small" data-testid="clip-jump-note">
                     {jumpNote}
@@ -407,6 +427,11 @@ export function ClipsView() {
                     取消
                   </button>
                 </div>
+                {/* 控制的是视频，不是录制：单独一行，和上面录制的"暂停 / 继续"分开（DECISIONS §129） */}
+                <div>
+                  <ClipPlayButton play={play} recording disabled={tabId === undefined || state.phase === 'finishing'} />
+                </div>
+                {playBuffering}
               </div>
             )}
 
