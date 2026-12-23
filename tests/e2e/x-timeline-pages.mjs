@@ -179,6 +179,11 @@ export const X_TL_BARE = {
  * - thr1 / thr2 / thr3：同一作者的串帖，线只画在每张的头像下方（上方都没画）→ 独立帖 / 串帖中段 / 回复；
  * - far：父帖有线，但下一张隔着"显示更多回复"→ 不算紧挨着，下一张不借这条线；
  * - noFace：父帖没有头像（看不出有没有往下连的线）→ 紧挨着的下一张标「未知」；
+ * - talkRoot / talkMiddle / talkLast：对话组（2026-12-24 用户在真实页面上看到的误判，DECISIONS §130）：一条引用帖，下面别人的回复，再下面楼主的回复；
+ *   中间那条上下都有线，上面是别人发的 → 「回复」，不是「串帖中段」；
+ * - mixRoot / mixOwn1 / mixOwn2 / mixLast：别人的帖子 → 我回复它 → 我自己又续一条 → 别人回复我：续的第一条（上面是别人）→ 「回复」，
+ *   第二条（上面是自己）→ 「串帖中段」；
+ * - hidOwn1 / hidOwn2：同一作者的两条，前面隔着"显示更多回复"：第一条上下都有线、但上面那条不在页面上，认不出是谁发的 → 「回复」；
  * - ring：头像外面套着一圈渐变色的边（比头像上下各大出 3 像素）、头像角上有个小圆点 → 都不是连接线，仍是「独立帖」。
  */
 export const X_TL_CONV_PATH = '/xpage/home?tl=conv';
@@ -229,6 +234,15 @@ export const X_TL_CONV = {
   noFaceReply: conv(32, 'noface-reply', '回复'),
   tail: conv(33, 'tail', '独立'),
   ring: conv(37, 'ring', '独立', { draw: 'ring' }),
+  talkRoot: { ...conv(41, 'talk-root', '楼主', { below: true, quote: { id: '2130000000000000441', user: 'conv_u42', name: '被引用的人', text: '引用里的原帖正文。', as: 'plain' } }), user: 'conv_host' },
+  talkMiddle: conv(42, 'talk-middle', '接话', { above: true, below: true }),
+  talkLast: { ...conv(43, 'talk-last', '楼主', { above: true }), user: 'conv_host' },
+  mixRoot: conv(44, 'mix-root', '父帖', { below: true }),
+  mixOwn1: { ...conv(45, 'mix-own1', '续写', { above: true, below: true }), user: 'conv_own' },
+  mixOwn2: { ...conv(46, 'mix-own2', '续写', { above: true, below: true }), user: 'conv_own' },
+  mixLast: conv(47, 'mix-last', '回复', { above: true }),
+  hidOwn1: { ...conv(48, 'hid-own1', '续写', { above: true, below: true }), user: 'conv_hidden' },
+  hidOwn2: { ...conv(49, 'hid-own2', '续写', { above: true }), user: 'conv_hidden' },
 };
 /** X 复用元素换帖子时换上去的那一条（window.__reuse） */
 export const X_TL_CONV_REUSED = conv(40, 'reused', '换上来的');
@@ -417,6 +431,8 @@ window.__reuse = (id, user, status, text) => { const a = document.getElementById
   a.querySelector('[lang] span span').firstChild.nodeValue = text; };
 // 拿掉一条连接线（只改它的样式：不增删元素、不换 class）
 window.__eraseLine = (id) => { const l = [...document.getElementById(id).querySelectorAll('.b-left > div:empty')].find((d) => d.style.width === '2px'); l.style.background = 'none'; };
+// 虚拟滚动：这一条之前的格子全从页面上拿掉（滚过去的卡片 X 就是这样处理的）
+window.__dropAbove = (id) => { const cell = document.getElementById(id).closest('#timeline > div'); while (cell.previousElementSibling) cell.previousElementSibling.remove(); };
 window.__recycle = (id) => { const cell = document.getElementById(id).closest('#timeline > div'); const next = cell.nextSibling; const html = cell.outerHTML; cell.remove();
   const box = document.createElement('div'); box.innerHTML = html; const fresh = box.firstElementChild; fresh.querySelectorAll('[data-tubemuse]').forEach((x) => x.remove()); document.getElementById('timeline').insertBefore(fresh, next); };
 `;
@@ -430,7 +446,7 @@ export function xTimelinePage(variant) {
       ? Object.values(X_TL_NESTED).map(bareCard).join('')
       : variant === 'conv'
       ? Object.values(v)
-          .map((c) => bareCard(c) + (c === v.farParent ? GAP : ''))
+          .map((c) => bareCard(c) + (c === v.farParent || c === v.mixLast ? GAP : ''))
           .join('')
       : variant === 'bare'
         ? Object.values(X_TL_BARE).map(bareCard).join('')

@@ -100,7 +100,7 @@ export async function xContext(t) {
   for (const [el, want] of Object.entries(expectKinds)) check(kinds[el] === want, `${el}：${want || '（没有徽章）'}${kinds[el] === want ? '' : `，实际是"${kinds[el]}"`}`);
   check(b1[X_TL.standalone.el]?.badge === '独立帖' && b1[X_TL.standalone.el].title.includes('只看页面结构，不看正文'), `悬停徽章看判定依据：${b1[X_TL.standalone.el]?.title}`);
   check(b1[X_TL.repost.el]?.title.includes('转发提示行') === true && b1[X_TL.quote.el]?.title.includes('内嵌的引用卡片') === true && b1[X_TL.reply.el]?.title.includes('回复对象行') === true, '转发 / 引用 / 回复的依据各是转发提示行、内嵌引用卡片、回复对象行');
-  check(b1[X_TL.t2.el]?.title.includes('头像上下都有串帖连接线') === true, '串帖中段的依据是头像上下都有连接线');
+  check(b1[X_TL.t2.el]?.title.includes('头像上下都有连接线；上面连着的那一条是同一作者发的') === true, '串帖中段的依据是头像上下都有连接线、上面那条是同一作者发的');
   check(b1[X_TL.standalone.el]?.badge === '独立帖', '正文里的 @用户名 链接不算回复对象行；头像上方没有底色的空块不算连接线');
   check(!b1[X_TL.broken.el]?.has, '抓取失败（作者栏的选择器失效）：这张卡片什么都不加——没有徽章，也没有按钮');
   check(b1[X_TL.ad.el]?.badge === '未知' && b1[X_TL.ad.el].button === '' && b1[X_TL.ad.el].title.includes('判定不了'), '抓到了卡片但没有帖子链接（广告）：标「未知」，不给「解读」按钮');
@@ -421,7 +421,7 @@ export async function xContext(t) {
   check(altRead[A.altUserName.el]?.badge === '回复' && altRead[A.altUserName.el]?.aboveBar === true, '作者栏换了标记：作者靠帖子链接认，回复对象行照样认得出');
   check(altRead[A.noGroup.el]?.badge === '独立帖' && altRead[A.noGroup.el]?.aboveBar === true, '操作栏不再是 role=group：靠回复 / 转帖 / 喜欢按钮认出那一排，徽章在它上方');
   check(altRead[A.splitBar.el]?.badge === '独立帖' && altRead[A.splitBar.el]?.aboveBar === true, '操作栏里分成左右两簇、认到的按钮都在左边那一簇：徽章在整排的上方，没有塞进那一排里');
-  check(altRead[A.plainBar.el]?.badge === '串帖中段' && altRead[A.plainBar.el]?.endOfColumn === true && (altRead[A.plainBar.el]?.height ?? 0) > 10, '操作栏和按钮的标记都换了：徽章放在卡片内容那一栏的末尾（操作栏下面），看得见');
+  check(altRead[A.plainBar.el]?.badge === '回复' && altRead[A.plainBar.el]?.endOfColumn === true && (altRead[A.plainBar.el]?.height ?? 0) > 10, '操作栏和按钮的标记都换了：徽章放在卡片内容那一栏的末尾（操作栏下面），看得见');
   check(altRead[A.everything.el]?.badge === '引用' && altRead[A.everything.el]?.endOfColumn === true, '全都换了（引用卡片里的作者栏也换了）：仍然认得出是引用');
   check(altRead[A.ghost.el] === null && altRead[A.lost.el] === null, '认不出作者的、找不到地方放的：没有徽章');
   check((await alt.evaluate(() => /** @type {any} */ (window).__logs)) === 0 && (await alt.evaluate(() => /** @type {any} */ (window).__nativeClicks)) === 0, '仍然不往控制台写东西、不点页面上的东西');
@@ -487,7 +487,7 @@ export async function xContext(t) {
   check(bareRead[B.plain.el]?.aboveBar === true && Object.values(bareRead).filter((v) => v).every((v) => v?.aboveBar && v.button === '解读'), '用户发回的那种卡片：徽章在操作栏（没有标记的按钮所在的 role=group）正上方，各有一个「解读」按钮');
   check(bareRead[B.plain.el]?.title.includes('没有转发提示行、回复对象行、引用卡片') === true, '作者靠帖子链接认（发布时间是直接写着文字的链接），正文里的 @用户名 不算回复对象行');
   check(bareRead[B.repost.el]?.title.includes('转发提示行') === true && bareRead[B.selfRepost.el]?.title.includes('转发提示行') === true, '转发提示行 = 作者栏前面带文字的主页链接（转发自己的帖子、那一行在卡片最上面也认得出）');
-  check(bareRead[B.t2.el]?.title.includes('头像上下都有串帖连接线') === true, '头像 = 作者栏前面那个空方块；它上下有底色的细线是连接线');
+  check(bareRead[B.t2.el]?.title.includes('头像上下都有连接线') === true, '头像 = 作者栏前面那个空方块；它上下有底色的细线是连接线');
   check(bareRead[B.stray.el]?.title.includes('作者栏上方有一行认不出的提示') === true, '作者栏上面有一行认不出的文字（不带主页链接）：不敢说是独立帖，标「未知」');
   check(bareRead[B.promoted.el] === null, '没有帖子链接的（广告）：认不出作者，不加徽章，不报错');
   const bareLayout = await bare.evaluate(() => {
@@ -740,7 +740,8 @@ export async function xContext(t) {
     [V.filledParent.el]: '独立帖',
     [V.filledReply.el]: '回复',
     [V.spanTop.el]: '独立帖',
-    [V.spanMiddle.el]: '串帖中段',
+    // 三条各是各的作者：上下都连着也是回复（DECISIONS §130）
+    [V.spanMiddle.el]: '回复',
     [V.spanBottom.el]: '回复',
     [V.wrapperParent.el]: '独立帖',
     [V.wrapperReply.el]: '回复',
@@ -763,6 +764,16 @@ export async function xContext(t) {
     [V.noFaceReply.el]: '未知',
     [V.tail.el]: '独立帖',
     [V.ring.el]: '独立帖',
+    // 用户截图里的那一组：楼主的引用帖 → 别人的回复 → 楼主的回复
+    [V.talkRoot.el]: '引用',
+    [V.talkMiddle.el]: '回复',
+    [V.talkLast.el]: '回复',
+    [V.mixRoot.el]: '独立帖',
+    [V.mixOwn1.el]: '回复',
+    [V.mixOwn2.el]: '串帖中段',
+    [V.mixLast.el]: '回复',
+    [V.hidOwn1.el]: '回复',
+    [V.hidOwn2.el]: '回复',
   };
   for (const [el, want] of Object.entries(convKinds)) check(v1[el]?.badge === want, `${el}：${want}${v1[el]?.badge === want ? '' : `，实际是"${v1[el]?.badge ?? '（没有徽章）'}"`}`);
   check(
@@ -774,7 +785,13 @@ export async function xContext(t) {
     '父帖的连接线换几种画法都认得出：伪元素（绝对定位的、跟着排版的）、块的边线、渐变背景、不是空的细块、画在 <article> 外面那一格的包装层上',
   );
   check(v1[V.gapReply.el]?.title.includes('头像上方有连接线（接在上一条下面）') === true && v1[V.gapParent.el]?.title.includes('头像下方有连接线') === true, '线画在两张卡片之间一个单独的空块里：上下两张都算测到了');
-  check(v1[V.spanMiddle.el]?.title.includes('头像上下都有串帖连接线') === true && v1[V.spanMiddle.el].hint, '一条从头像后面穿过去的整线：上下各算一段 → 串帖中段，带"这是串帖中间一条"的提示');
+  check(v1[V.spanMiddle.el]?.title.includes('头像上下都有连接线') === true && !v1[V.spanMiddle.el].hint, '一条从头像后面穿过去的整线：上下各算一段（上面是别人发的，所以是回复）');
+  check(
+    v1[V.talkMiddle.el]?.title.includes('头像上下都有连接线；上面连着的那一条是别人发的') === true && !v1[V.talkMiddle.el].hint,
+    `对话组中间别人的回复（DECISIONS §130）：标「回复」，没有"这是串帖中间一条"（${v1[V.talkMiddle.el]?.title}）`,
+  );
+  check(v1[V.mixOwn2.el]?.hint === true && !v1[V.mixOwn1.el]?.hint && v1[V.mixOwn1.el]?.title.includes('上面连着的那一条是别人发的') === true, '接在别人下面又自己续了一条：第一条是回复，第二条（上面是自己、下面是别人）是串帖中段');
+  check(v1[V.hidOwn1.el]?.title.includes('认不出上面连着的那一条是谁发的，不当成串帖') === true && !v1[V.hidOwn1.el].hint, '上面那条不在页面上（隔着"显示更多回复"）：认不出作者，标「回复」并写明，不默认串帖');
   check(v1[V.thr2.el]?.title.includes('上方那一段是从上一张卡片的连接线对出来的') === true && v1[V.thr2.el].hint && !v1[V.thr3.el]?.hint, '串帖里线只画在每张的头像下方：中间那张仍是串帖中段（上方是对出来的），最后一张是回复');
   check(v1[V.upParent.el]?.title.includes('紧挨着的下一张卡片头像上方有连接线') === true, '线只画在回复的头像上方：父帖的"下面还连着帖子"也对得出来（它自己仍是独立帖）');
   check(v1[V.soloA.el]?.title.includes('头像上方也没有连接线') === true && v1[V.soloB.el]?.title.includes('头像上方也没有连接线') === true && v1[V.tail.el]?.badge === '独立帖', '普通的独立帖一张接一张：都还是「独立帖」，不因为挨着就变成别的');
@@ -797,6 +814,10 @@ export async function xContext(t) {
     return lastUser();
   };
   const who = (/** @type {{ name: string; user: string }} */ c) => `${c.name}（@${c.user}）`;
+  const vm = await convGo(V.talkMiddle.el);
+  check(vm.type === '回复' && vm.replyTo?.post?.author === who(V.talkRoot) && typeof vm.thread !== 'object', `对话组中间的回复：类型是回复，带上它回复的那条引用帖，楼主在下面的回复不当成串帖（${JSON.stringify({ type: vm.type, thread: vm.thread })}）`);
+  const vo = await convGo(V.mixOwn1.el);
+  check(vo.type === '回复' && vo.replyTo?.post?.author === who(V.mixRoot) && vo.thread?.before?.length === 0 && vo.thread.after?.[0]?.startsWith(V.mixOwn2.text), '接在别人下面又自己续了一条：回复对象是上面那条，自己续的那条照样当下文带上');
   const vr = await convGo(V.reply.el);
   check(vr.type === '回复' && typeof vr.replyTo === 'object' && vr.replyTo.post?.author === who(V.parent) && String(vr.replyTo.post?.text).startsWith(V.parent.text), `截图里的那一对：解读回复时带上了父帖（作者、正文）：${vr.replyTo?.post?.author}`);
   const vp = await convGo(V.pseudoReply.el);
@@ -816,10 +837,10 @@ export async function xContext(t) {
   const d5 = await diag();
   check(d5.verdict.startsWith(`正常：这一页有 ${convTotal} 个徽章`), `分组对话的时间线：${d5.verdict}`);
   check(
-    d5.text.includes('上方的连接靠上一张卡片对出来的 10 张，下方的连接靠下一张对出来的 1 张') && d5.text.includes('看不出来的原因：没找到头像 1 张、那个位置上有认不出的东西 1 张、上一张看不出来 2 张') && d5.text.includes('看不出头像上方有没有连接线的 4 张'),
+    d5.text.includes('上方的连接靠上一张卡片对出来的 10 张，下方的连接靠下一张对出来的 1 张') && d5.text.includes('上下都连着的 6 张：上面那一条是同一作者的 2 张（算串帖中段），是别人的 3 张、认不出是谁的 1 张（都算回复）') && d5.text.includes('看不出来的原因：没找到头像 1 张、那个位置上有认不出的东西 1 张、上一张看不出来 2 张') && d5.text.includes('看不出头像上方有没有连接线的 4 张'),
     `明细：有几张是靠跨卡片对账救回来的、看不出来各是什么原因（${d5.text.split('\n').find((l) => l.startsWith('连接线：'))}）`,
   );
-  check(d5.text.includes('连接线怎么画的：卡片里的细块 7 张、块的边线 1 张、渐变背景 1 张、伪元素 3 张、画在卡片外面 3 张'), `明细：连接线各是怎么画的（${d5.text.split('\n').find((l) => l.startsWith('连接线怎么画的'))}）`);
+  check(d5.text.includes('连接线怎么画的：卡片里的细块 16 张、块的边线 1 张、渐变背景 1 张、伪元素 3 张、画在卡片外面 3 张'), `明细：连接线各是怎么画的（${d5.text.split('\n').find((l) => l.startsWith('连接线怎么画的'))}）`);
   check(
     d5.text.includes('连接线：头像上方有（靠上一张卡片对出来的）') && /和上一张卡片紧挨着（两张之间空 \d+ px/.test(d5.text) && /头像在卡片里 x=\d+ y=\d+、40×40/.test(d5.text) && /卡片里的伪元素 2×\d+，相对头像 x=19 y=\d+/.test(d5.text),
     '结构摘要里每张卡片写了位置（卡片和头像的大小、和上一张隔多远）、上下的连接线是自己测到的还是对出来的、认出的线相对头像在哪儿',
@@ -830,6 +851,17 @@ export async function xContext(t) {
   );
   const convLeaks = Object.values(V).flatMap((c) => [c.user, c.name, c.id, c.text.slice(0, 6)]);
   check(convLeaks.concat(['/status/', '/xpage/', '显示更多回复']).every((x) => !d5.text.includes(x)), '检查结果里没有帖子的文字、名字、用户名、链接和帖子 ID');
+
+  console.log('\n[X 上下文解读（DECISIONS §130）：对话组中间的回复，悬停照样预览原帖——原帖就在上面，零请求]');
+  await conv.bringToFront();
+  const talkBefore = statusReqs().length;
+  await conv.locator(`#${V.talkMiddle.el} ${HOST} .badge[data-kind="reply"]`).hover();
+  const talkPeek = conv.locator(`#${V.talkMiddle.el} ${HOST} .peek`);
+  await talkPeek.waitFor({ state: 'visible', timeout: 5000 });
+  const talkText = (await talkPeek.textContent()) ?? '';
+  check(talkText.startsWith(`${V.talkRoot.name} @${V.talkRoot.user}`) && talkText.includes(V.talkRoot.text) && !talkText.includes('引用里的原帖正文') && talkText.includes('没有发请求') && statusReqs().length === talkBefore, `弹出上面那条引用帖自己的作者和正文，没有发请求（${talkText.slice(0, 60)}）`);
+  await conv.mouse.move(880, 5);
+  await talkPeek.waitFor({ state: 'hidden', timeout: 3000 });
 
   console.log('\n[X 上下文解读（DECISIONS §122）：连接线后到、被拿掉、元素换了帖子——不沿用已经过时的判定]');
   await conv.bringToFront();
@@ -846,6 +878,11 @@ export async function xContext(t) {
   await conv.waitForFunction((el) => /** @type {HTMLElement | null} */ (document.querySelector(`#${el} [data-tubemuse="x-context"]`))?.dataset.state !== 'done', V.farReply.el, { timeout: 8000 });
   const vx = await convGo(V.farReply.el);
   check(vx.post.author.endsWith(`（@${X_TL_CONV_REUSED.user}）`) && vx.post.text.startsWith(X_TL_CONV_REUSED.text), 'X 复用同一个元素装了另一条帖子（只改了链接和文字）：重读，上一条的解读结果不留在这张卡片上，再点解读的是新的这一条');
+  // 虚拟滚动：串帖中间那条的上一条滚过去、被 X 拿掉了，看清过的不退回「回复」
+  await conv.evaluate((el) => /** @type {any} */ (window).__dropAbove(el), V.mixOwn2.el);
+  await conv.waitForTimeout(1200);
+  const v3 = await convRead();
+  check(v3[V.mixOwn1.el] === undefined && v3[V.mixOwn2.el]?.badge === '串帖中段' && v3[V.mixOwn2.el].hint, `上一条不在页面上了：真串帖中段还是串帖中段（${v3[V.mixOwn2.el]?.title}）`);
   const convSide = await conv.evaluate(() => ({ logs: /** @type {any} */ (window).__logs, clicks: /** @type {any} */ (window).__nativeClicks, opened: /** @type {any} */ (window).__opened }));
   check(convSide.logs === 0 && convSide.clicks === 0 && convSide.opened === 0, `不往控制台写东西、不点页面上的东西、点「解读」不会打开帖子：${JSON.stringify(convSide)}`);
   await conv.close();
