@@ -1,5 +1,6 @@
 // X 网页版时间线的「上下文解读」（2026-12-21 新增，见 DECISIONS §118）。只在首页时间线上工作。
-// 1. 类型徽章：每张帖子卡片的操作栏上方贴一个小标签——独立帖 / 回复 / 引用 / 转发 / 串帖中段 / 未知。
+// 1. 类型徽章：每张帖子卡片的操作栏上方贴一个小标签——独立帖 / 回复 / 引用 / 转帖 / 串帖中段 / 未知。
+//    （2026-12-24 起两层分开，DECISIONS §127：外层是转帖就有「转帖」，里面那一条是回复 / 引用 / 串帖中段再并排加一个）
 //    这个脚本只抓 DOM 结构信号（转发提示行、回复对象行、内嵌引用卡片、头像上下的串帖连接线、帖子链接），
 //    判定是 core/x-context.ts 里的纯函数（classifyXCard），不看正文。
 // 2. 手动解读：徽章旁边一个「解读」按钮。只有你点某一条时，才读那一条的作者和正文，以及页面上已经有的引用原帖、回复对象、
@@ -33,6 +34,7 @@ import {
   X_CONTEXT_MSG,
   X_INTERPRET_LINES,
   X_KIND_LABEL,
+  X_REPOST_LABEL,
   X_THREAD_MIDDLE_HINT,
   classifyXCard,
   connectorParts,
@@ -41,9 +43,11 @@ import {
   reconcileXConnectors,
   sanitizeXInterpretReply,
   xBadgeTitle,
+  xBadges,
   xCostNote,
   xHandleFromHref,
   xLinkKind,
+  xRepostNotice,
   xStatusHandleFromHref,
   xStatusIdFromAnyHref,
   xStatusIdFromHref,
@@ -64,7 +68,7 @@ import {
 // ── 选择器：X 改版时只改这里 ──
 
 const SEL = {
-  /** 时间线上的一张帖子卡片：任何 <article>（读得出骨架的才算数） */
+  /** 时间线上的一张帖子卡片：最外层的 <article>（读得出骨架的才算数；转帖、引用的里面还套着一层，见 topCard） */
   card: 'article',
   /** X 给帖子卡片打的标记：不靠它认卡片，只在检查结果里数一下还在不在 */
   cardMark: 'article[data-testid="tweet"]',
@@ -107,6 +111,18 @@ const SEL = {
 const ATTR = 'data-tubemuse';
 const HOST = 'x-context';
 
+/**
+ * 真实页面上（2026-12-24 实测，DECISIONS §127）转帖和引用都是两层 <article> 套着：转帖的外层放着"某某 已转帖"那一行，里层才是帖子；
+ * 引用的里层是被引用的那一条。一张卡片 = 最外层的那个 <article>：里外当成两张各认各的，里层看不到转发提示行，会把外层的徽章盖掉。
+ */
+function topCard(e: Element | null): HTMLElement | undefined {
+  let top: HTMLElement | undefined;
+  for (let a = e?.closest<HTMLElement>(SEL.card); a; a = a.parentElement?.closest<HTMLElement>(SEL.card)) top = a;
+  return top;
+}
+/** root 里的卡片（最外层的），按页面顺序 */
+const cardsIn = (root: ParentNode): HTMLElement[] => [...root.querySelectorAll<HTMLElement>(SEL.card)].filter((a) => !a.parentElement?.closest(SEL.card));
+
 type XContextSettings = typeof DEFAULT_SETTINGS.xContext;
 let settings: XContextSettings = { ...DEFAULT_SETTINGS.xContext };
 let dead = false;
@@ -148,6 +164,7 @@ interface CardRead {
   /** 帖子 ID（来自带发布时间的帖子链接）；广告没有 */
   id: string | undefined;
   author: XAuthor;
+  /** 转发者：认出了转发提示行、但没读到名字和用户名时是空的那种 */
   reposter: XAuthor | undefined;
   replyHandles: string[];
 }
@@ -477,14 +494,16 @@ function readCard(article: HTMLElement, miss?: (why: Miss) => void): CardRead | 
     anchorVia = 'column';
   }
 
-  // 转发提示行："某某 已转帖"，本身是（或包着）一个指向转发者主页的链接。X 的标记 → 没有标记时：作者栏前面带文字的主页链接
+  // 转发提示行："某某 已转帖"。依次：X 的标记（里面或外面有指向转发者主页的链接）→ 作者栏前面带文字的主页链接 →
+  // 都没有链接时，那一行的文字本身就是"……已转帖"这种提示（只认这句界面文字，不看正文）。前一种没取到用户名就接着试后一种（DECISIONS §127）
   let reposter: XAuthor | undefined;
   const social = [...article.querySelectorAll(SEL.socialContext)].find(own);
   let socialLink = social ? (social.closest<HTMLAnchorElement>(SEL.link) ?? social.querySelector<HTMLAnchorElement>(SEL.link)) : null;
   if (social) {
     const handle = socialLink ? handleOf(socialLink) : undefined;
-    if (handle) reposter = { name: squash(readText(social.querySelector('span span') ?? null)), handle };
-  } else {
+    if (handle) reposter = { name: xRepostNotice(readText(social.querySelector('span span') ?? social)).name, handle };
+  }
+  if (!reposter) {
     socialLink = [...article.querySelectorAll<HTMLAnchorElement>(SEL.link)].find((a) => own(a) && !a.contains(head) && follows(a, head) && !!handleOf(a) && !!(a.textContent ?? '').trim()) ?? null;
     const handle = socialLink ? handleOf(socialLink) : undefined;
     if (socialLink && handle) {
@@ -492,15 +511,26 @@ function readCard(article: HTMLElement, miss?: (why: Miss) => void): CardRead | 
       const first = document.createTreeWalker(socialLink, NodeFilter.SHOW_TEXT);
       let name = '';
       for (let n = first.nextNode(); n && !name; n = first.nextNode()) name = squash(n.nodeValue ?? '');
-      reposter = { name, handle };
+      // 真实页面上名字和"已转帖"是同一段文字：把提示语去掉
+      reposter = { name: xRepostNotice(name).name, handle };
     }
   }
-  // 作者栏上方别的带文字的东西：认不出的提示行（只看有没有，不读它写了什么）
+  // 作者栏上方别的带文字的东西：是"……已转帖"就算转发提示（没有链接，只有名字），否则是认不出的提示行
   let stray = false;
   const before = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
   for (let n = before.nextNode(); n && !head.contains(n) && follows(n, head); n = before.nextNode()) {
     const p = n.parentElement;
-    if (!p || !(n.nodeValue ?? '').trim() || !own(p) || (social?.contains(p) ?? false) || (socialLink?.contains(p) ?? false)) continue;
+    if (!p || !(n.nodeValue ?? '').trim() || !own(p) || (reposter && ((social?.contains(p) ?? false) || (socialLink?.contains(p) ?? false)))) continue;
+    if (!reposter) {
+      // 名字和提示语可能分在两段里：往外取到还没碰到作者栏的最大一块，整行一起看
+      let row: Element = p;
+      while (row.parentElement && row.parentElement !== article && !row.parentElement.contains(head)) row = row.parentElement;
+      const notice = xRepostNotice(readText(row));
+      if (notice.repost) {
+        reposter = { name: notice.name, handle: '' };
+        break;
+      }
+    }
     stray = true;
     break;
   }
@@ -607,7 +637,7 @@ function cellOf(article: HTMLElement, height: number): Element {
   let cell: Element = article;
   for (let i = 0; i < X_CONTEXT.cellClimbMax; i++) {
     const up = cell.parentElement;
-    if (!up || up === document.body || up.querySelectorAll(SEL.card).length !== 1 || up.getBoundingClientRect().height - height > X_CONTEXT.adjacentGapMaxPx) break;
+    if (!up || up === document.body || cardsIn(up).length !== 1 || up.getBoundingClientRect().height - height > X_CONTEXT.adjacentGapMaxPx) break;
     cell = up;
   }
   return cell;
@@ -684,7 +714,7 @@ function survey(articles: readonly HTMLElement[], reads: readonly (CardRead | un
 
 /** 页面上现在的卡片，全部重新读一遍（你点「解读」时、「检查 X 页面」时；读一张出错不影响别的） */
 function readAll(miss?: (index: number, why: Miss | 'error') => void): { articles: HTMLElement[]; reads: (CardRead | undefined)[]; views: CardView[] } {
-  const articles = [...document.querySelectorAll<HTMLElement>(SEL.card)];
+  const articles = cardsIn(document);
   const reads = articles.map((article, index) => {
     try {
       return readCard(article, (why) => miss?.(index, why));
@@ -716,6 +746,7 @@ function buildInput(views: readonly CardView[], index: number): XInterpretInput 
   return {
     kind: v.verdict.kind,
     post,
+    repost: v.verdict.repost,
     ...(c.reposter ? { reposter: c.reposter } : {}),
     ...(quote ? { quote } : {}),
     replyHandles: c.replyHandles,
@@ -798,6 +829,7 @@ const CSS = `
 :host { all: initial; display: block; margin: 8px 0 2px; }
 .row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font: 500 12px/1.4 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; color: #536471; }
 :host([data-theme="dark"]) .row { color: #8b98a5; }
+.badges { display: inline-flex; gap: 6px; }
 .badge { box-sizing: border-box; padding: 0 8px; border: 1px solid currentColor; border-radius: 999px; white-space: nowrap; cursor: default; }
 .badge[data-kind="reply"] { color: #1d9bf0; }
 .badge[data-kind="quote"] { color: #7856ff; }
@@ -832,6 +864,11 @@ button[disabled] { cursor: default; opacity: .6; }
 
 interface Ui {
   host: HTMLElement;
+  /** 徽章那一格：放一个或并排两个徽章 */
+  badges: HTMLSpanElement;
+  /** 「转帖」徽章：外层是转帖时才放进去 */
+  repost: HTMLSpanElement;
+  /** 帖子自己的类型徽章：转帖的里面是独立帖时不放 */
   badge: HTMLSpanElement;
   hint: HTMLSpanElement;
   go: HTMLButtonElement;
@@ -863,14 +900,17 @@ function makeUi(): Ui {
   const style = el('style');
   style.textContent = CSS;
   const row = el('div', 'row');
+  const badges = el('span', 'badges');
+  const repost = el('span', 'badge', X_REPOST_LABEL);
+  repost.dataset.kind = 'repost';
   const badge = el('span', 'badge');
   const hint = el('span', 'hint', X_THREAD_MIDDLE_HINT);
   const go = el('button');
   go.type = 'button';
   const panel = el('div', 'panel');
-  row.append(badge, hint, go);
+  row.append(badges, hint, go);
   root.append(style, row, panel);
-  const ui: Ui = { host, badge, hint, go, panel, id: undefined, author: { name: '', handle: '' }, painted: '' };
+  const ui: Ui = { host, badges, repost, badge, hint, go, panel, id: undefined, author: { name: '', handle: '' }, painted: '' };
   go.addEventListener('click', () => onGo(ui));
   for (const type of ISOLATED) host.addEventListener(type, (e) => e.stopPropagation());
   uis.set(host, ui);
@@ -1005,10 +1045,16 @@ function paint(ui: Ui, v: CardView, theme: string): void {
   if (ui.painted === key) return;
   ui.painted = key;
   ui.host.dataset.theme = theme;
-  ui.host.dataset.kind = c.verdict.kind;
+  const badges = xBadges(c.verdict);
+  ui.host.dataset.kind = badges.map((b) => b.kind).join(' ');
+  const title = xBadgeTitle(c.verdict);
+  ui.repost.title = title;
   ui.badge.dataset.kind = c.verdict.kind;
   ui.badge.textContent = X_KIND_LABEL[c.verdict.kind];
-  ui.badge.title = xBadgeTitle(c.verdict);
+  ui.badge.title = title;
+  const chips = badges.map((b) => (b.kind === 'repost' ? ui.repost : ui.badge));
+  // 换了才动：鼠标正停在徽章上时不把它拿下来重放
+  if (chips.length !== ui.badges.childElementCount || chips.some((b, i) => ui.badges.children[i] !== b)) ui.badges.replaceChildren(...chips);
   ui.hint.hidden = c.verdict.kind !== 'thread-middle';
   // 没有帖子链接的（广告）不解读
   ui.go.hidden = !c.id;
@@ -1156,7 +1202,7 @@ function scan(): void {
   const changed = dirty;
   dirty = new Set();
   // 先全部读完（量位置），再动页面：不来回触发排版
-  const articles = [...document.querySelectorAll<HTMLElement>(SEL.card)];
+  const articles = cardsIn(document);
   let moved = false;
   const fresh = new Set<HTMLElement>();
   const read = (article: HTMLElement): CardRead | undefined => {
@@ -1367,11 +1413,12 @@ function shapeOf(article: HTMLElement, view: CardView | undefined): { key: strin
 }
 
 function diagnose(): XDiagReport {
-  const kinds: Record<XCardKind, number> = { standalone: 0, reply: 0, quote: 0, repost: 0, 'thread-middle': 0, unknown: 0 };
+  const kinds: Record<XCardKind, number> = { standalone: 0, reply: 0, quote: 0, 'thread-middle': 0, unknown: 0 };
   const report: XDiagReport = {
     enabled: settings.enabled,
     timeline: isXTimelineUrl(location.href, X_PAGES),
     articles: 0,
+    nested: 0,
     marked: 0,
     read: 0,
     badges: 0,
@@ -1379,6 +1426,7 @@ function diagnose(): XDiagReport {
     author: { mark: 0, link: 0 },
     anchor: { group: 0, buttons: 0, column: 0 },
     kinds,
+    dual: { reply: 0, quote: 0, 'thread-middle': 0, unknown: 0 },
     noAvatar: 0,
     noText: 0,
     signals: { repost: 0, reply: 0, quote: 0, above: 0, below: 0, stray: 0 },
@@ -1397,6 +1445,7 @@ function diagnose(): XDiagReport {
   articles.forEach((article, i) => {
     const index = ++report.articles;
     if (article.matches(SEL.cardMark)) report.marked++;
+    if (article.querySelector(SEL.card)) report.nested++;
     const rect = article.getBoundingClientRect();
     const onScreen = rect.bottom > 0 && rect.top < screen;
     const view = reads[i] ? viewOf.get(article) : undefined;
@@ -1411,6 +1460,7 @@ function diagnose(): XDiagReport {
     report.author[card.via.author]++;
     report.anchor[card.via.anchor]++;
     kinds[view.verdict.kind]++;
+    if (view.verdict.repost && view.verdict.kind !== 'standalone') report.dual[view.verdict.kind]++;
     const g = view.signals;
     if (g.connectorAbove === null) {
       report.noAvatar++;
@@ -1427,7 +1477,9 @@ function diagnose(): XDiagReport {
     if (g.borrowedAbove) report.connectors.borrowedAbove++;
     if (g.borrowedBelow) report.connectors.borrowedBelow++;
     for (const d of view.drawn) report.connectors.drawn[d]++;
-    seen.push({ article, index, status: `读出来了，判为「${X_KIND_LABEL[view.verdict.kind]}」（${view.verdict.basis.join('；')}）`, failed: false, view, onScreen });
+    seen.push({ article, index, status: `读出来了，判为${xBadges(view.verdict)
+        .map((b) => `「${b.label}」`)
+        .join('')}（${view.verdict.basis.join('；')}）`, failed: false, view, onScreen });
   });
   report.badges = document.querySelectorAll(`[${ATTR}="${HOST}"]`).length;
   // 结构摘要：先给读不出来的一张；再挑"长得不一样"的——每次挑带着还没给过的特征最多的那张（一样多时先给屏幕上看得见的）；
@@ -1487,7 +1539,7 @@ const observer = new MutationObserver((records) => {
     if (ours(r.target) || (r.type === 'childList' && [...r.addedNodes, ...r.removedNodes].every(ours))) continue;
     relevant = true;
     // 卡片里面动了（DOM、class、style、链接、文字）：这一张重读。卡片外面动了（包装层、两张之间）：不用记——卡片外面的连接线和相邻关系每一轮都重新对
-    const article = (r.target instanceof Element ? r.target : r.target.parentElement)?.closest<HTMLElement>(SEL.card);
+    const article = topCard(r.target instanceof Element ? r.target : r.target.parentElement);
     if (article) dirty.add(article);
   }
   if (relevant) schedule();

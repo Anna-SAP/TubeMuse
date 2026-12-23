@@ -3,7 +3,7 @@
 // 以及这一页的红线（只读：不点 X 的任何东西、不滚动、不往控制台写；不点「解读」就一个字都不发；抓不到结构时什么都不显示）。
 import { join } from 'node:path';
 import { check, FAKE_KEY, MOCK, shots } from '../harness.mjs';
-import { X_TL, X_TL_ALT, X_TL_ALT_PATH, X_TL_APPENDED, X_TL_BARE, X_TL_BARE_PATH, X_TL_CONV, X_TL_CONV_PATH, X_TL_CONV_REUSED, X_TL_PATH } from '../x-timeline-pages.mjs';
+import { X_TL, X_TL_ALT, X_TL_ALT_PATH, X_TL_APPENDED, X_TL_BARE, X_TL_BARE_PATH, X_TL_CONV, X_TL_CONV_PATH, X_TL_CONV_REUSED, X_TL_NESTED, X_TL_NESTED_PATH, X_TL_PATH } from '../x-timeline-pages.mjs';
 
 /** @param {import('../harness.mjs').Harness} t */
 export async function xContext(t) {
@@ -84,7 +84,7 @@ export async function xContext(t) {
     [X_TL.standalone.el]: '独立帖',
     [X_TL.quote.el]: '引用',
     [X_TL.reply.el]: '回复',
-    [X_TL.repost.el]: '转发',
+    [X_TL.repost.el]: '转帖',
     [X_TL.t1.el]: '独立帖',
     [X_TL.t2.el]: '串帖中段',
     [X_TL.t3.el]: '回复',
@@ -238,7 +238,7 @@ export async function xContext(t) {
   await go(X_TL.repost.el).click();
   await done(X_TL.repost.el);
   const rp = lastUser();
-  check(rp.type === '转发' && rp.repostedBy === `${X_TL.repost.reposter?.name}（@${X_TL.repost.reposter?.user}）` && rp.post.author === `${X_TL.repost.name}（@${X_TL.repost.user}）`, `转发者和原作者分开：${rp.repostedBy} / ${rp.post.author}`);
+  check(rp.type === '转帖' && rp.innerType === '独立帖' && rp.originalAuthor === rp.post.author && rp.repostedBy === `${X_TL.repost.reposter?.name}（@${X_TL.repost.reposter?.user}）` && rp.post.author === `${X_TL.repost.name}（@${X_TL.repost.user}）`, `转发者和原作者分开：${rp.repostedBy} / ${rp.post.author}`);
   check((await line(X_TL.repost.el, 'stance')).includes(`由 ${X_TL.repost.reposter?.name}（@${X_TL.repost.reposter?.user}） 转发`), `"作者立场是什么"：${await line(X_TL.repost.el, 'stance')}`);
 
   console.log('\n[X 上下文解读：串帖中段 —— 把同一作者相邻的、已经在页面上的帖子一并带上]');
@@ -382,7 +382,7 @@ export async function xContext(t) {
   const firstSample = d1.text.slice(d1.text.indexOf('卡片的结构摘要：'));
   check(/^卡片的结构摘要：\n── 第 \d+ 张：读不出骨架（认不出作者）/.test(firstSample) && firstSample.includes('data-testid="UserName-v2"') && d1.text.includes('<article data-testid="tweet"'), '结构摘要先给读不出来的那一张，看得出它的作者栏换了标记');
   const sampleCount = (/** @type {string} */ t) => (t.match(/^── 第 \d+ 张：/gm) ?? []).length;
-  check(sampleCount(d1.text) > 1 && sampleCount(d1.text) <= 8 && d1.text.includes('读出来了，判为「') && d1.text.includes('结构信号：转发提示行 1 张、回复对象行 1 张'), `另外挑几张结构不一样的（一共 ${sampleCount(d1.text)} 张，最多 8 张），每张写着判成了什么、依据是什么`);
+  check(sampleCount(d1.text) > 1 && sampleCount(d1.text) <= 8 && d1.text.includes('读出来了，判为「') && d1.text.includes('转帖：1 张，其中带两个徽章的 0 张') && d1.text.includes('结构信号：转发提示行 1 张、回复对象行 1 张'), `另外挑几张结构不一样的（一共 ${sampleCount(d1.text)} 张，最多 8 张），每张写着判成了什么、依据是什么`);
   const leaks = [X_TL.broken.text.slice(0, 8), X_TL.broken.name, X_TL.broken.user, X_TL.standalone.user, '/status/', '/xpage/', X_TL.broken.id];
   check(
     leaks.every((x) => !d1.text.includes(x)) && /«\d+字»/.test(d1.text) && d1.text.includes('href=«主页»'),
@@ -470,8 +470,8 @@ export async function xContext(t) {
   const bareKinds = {
     [B.plain.el]: '独立帖',
     [B.photo.el]: '独立帖',
-    [B.repost.el]: '转发',
-    [B.selfRepost.el]: '转发',
+    [B.repost.el]: '转帖',
+    [B.selfRepost.el]: '转帖',
     [B.reply.el]: '回复',
     [B.quoteAnchor.el]: '引用',
     [B.quoteRole.el]: '引用',
@@ -526,9 +526,9 @@ export async function xContext(t) {
   check(bn.type === '引用' && bn.post.text === '（没有文字）' && bn.quote.author === `${B.quoteNoText.quote.name}（@${B.quoteNoText.quote.user}）` && bn.quote.text === B.quoteNoText.quote.text, `这一条只有图、引用卡片里有指向原帖的链接：原帖的正文没有被当成这一条的正文（${bn.post.text}）`);
   check(Array.isArray(bn.missing) && bn.missing.some((/** @type {string} */ m) => m.includes('只有图片 / 视频')), `只有图的那一条注明没有文字：${JSON.stringify(bn.missing)}`);
   const br = await bareGo(B.repost.el);
-  check(br.type === '转发' && br.repostedBy === `${B.repost.reposter.name}（@${B.repost.reposter.user}）` && br.post.author === `${B.repost.name}（@${B.repost.user}）`, `转发者和原作者分开：${br.repostedBy} / ${br.post.author}`);
+  check(br.type === '转帖' && br.repostedBy === `${B.repost.reposter.name}（@${B.repost.reposter.user}）` && br.post.author === `${B.repost.name}（@${B.repost.user}）`, `转发者和原作者分开：${br.repostedBy} / ${br.post.author}`);
   const bs = await bareGo(B.selfRepost.el);
-  check(bs.type === '转发' && bs.repostedBy === `${B.selfRepost.name}（@${B.selfRepost.user}）` && bs.post.author === `${B.selfRepost.name}（@${B.selfRepost.user}）`, '转发自己的帖子：作者的名字取作者栏里的，不取提示行里的');
+  check(bs.type === '转帖' && bs.repostedBy === `${B.selfRepost.name}（@${B.selfRepost.user}）` && bs.post.author === `${B.selfRepost.name}（@${B.selfRepost.user}）`, '转发自己的帖子：作者的名字取作者栏里的，不取提示行里的');
   const by = await bareGo(B.reply.el);
   check(by.type === '回复' && JSON.stringify(by.replyTo.handles) === JSON.stringify(B.reply.replyTo.map((u) => `@${u}`)), `回复对象行里的用户名：${JSON.stringify(by.replyTo.handles)}`);
   const bt = await bareGo(B.t2.el);
@@ -555,6 +555,54 @@ export async function xContext(t) {
   const bareLeaks = Object.values(B).flatMap((c) => [c.user, c.name, ...(c.id ? [c.id] : []), ...('text' in c && c.text ? [c.text.slice(0, 6)] : [])]);
   check(bareLeaks.concat(['/status/', '/xpage/', '已转帖', '55分钟']).every((x) => !d4.text.includes(x)), '检查结果里没有帖子的文字、名字、用户名、链接和帖子 ID');
   await bare.close();
+
+  // ───────────────────────── 套着两层的卡片：转帖两个徽章 ─────────────────────────
+  console.log('\n[X 上下文解读（DECISIONS §127）：真实页面上转帖、引用套着两层 <article>——转帖认得出，里面是回复 / 引用时并排两个徽章]');
+  const N = X_TL_NESTED;
+  const nested = await open(`${MOCK}${X_TL_NESTED_PATH}`);
+  await nested.setViewportSize({ width: 900, height: 1000 });
+  const nestedTotal = Object.keys(N).length;
+  await nested.waitForFunction((n) => document.querySelectorAll('[data-tubemuse="x-context"]').length >= n, nestedTotal, { timeout: 8000 });
+  await nested.waitForTimeout(1800);
+  const nestedRead = await nested.evaluate(() =>
+    Object.fromEntries(
+      [...document.querySelectorAll('article[id]')].map((a) => {
+        const hosts = [...a.querySelectorAll('[data-tubemuse="x-context"]')];
+        const chips = [...(hosts[0]?.shadowRoot?.querySelectorAll('.badge') ?? [])];
+        return [a.id, { hosts: hosts.length, badges: chips.map((b) => b.textContent ?? '').join(' + '), title: chips[0]?.getAttribute('title') ?? '', sameRow: new Set(chips.map((b) => Math.round(b.getBoundingClientRect().top))).size === 1 }];
+      }),
+    ),
+  );
+  const nestedKinds = {
+    [N.plain.el]: '独立帖',
+    [N.repost.el]: '转帖',
+    [N.repostReply.el]: '转帖 + 回复',
+    [N.quote.el]: '引用',
+    [N.repostQuote.el]: '转帖 + 引用',
+    [N.nameOnly.el]: '转帖',
+    [N.pinned.el]: '未知',
+  };
+  for (const [el, want] of Object.entries(nestedKinds)) check(nestedRead[el]?.badges === want && nestedRead[el].hosts === 1, `${el}：${want}，只有一块${nestedRead[el]?.badges === want ? '' : `，实际是"${nestedRead[el]?.badges ?? '（没有徽章）'}"（${nestedRead[el]?.hosts} 块）`}`);
+  check(nestedRead[N.repostReply.el]?.sameRow === true && nestedRead[N.repostReply.el].title.startsWith('TubeMuse：转帖 + 回复。'), `两个徽章并排在同一行：${nestedRead[N.repostReply.el]?.title}`);
+  check(nestedRead[N.pinned.el]?.title.includes('作者栏上方有一行认不出的提示') === true, '外层那一行认不出是不是转发提示：标「未知」，不标「独立帖」');
+  await nested.screenshot({ path: join(shots, 'x-context-07-nested.png'), fullPage: true });
+  await nested.locator(`#${N.repostReply.el} ${HOST} .row button`).click();
+  await nested.locator(`#${N.repostReply.el} ${HOST}[data-state="done"]`).waitFor({ timeout: 10000 });
+  const nr = lastUser();
+  const by2 = (/** @type {{ name: string; user: string }} */ c) => `${c.name}（@${c.user}）`;
+  check(
+    nr.type === '转帖 + 回复' && nr.repostedBy === by2(N.repostReply.reposter) && nr.originalAuthor === by2(N.repostReply) && nr.innerType === '回复' && JSON.stringify(nr.replyTo.handles) === JSON.stringify(N.repostReply.replyTo.map((u) => `@${u}`)),
+    `解读的输入带上两层：${nr.repostedBy} 转发了 ${nr.originalAuthor} 回复 ${nr.replyTo.handles} 的那一条`,
+  );
+  check(String(lastBody().system).includes('转发本身不代表转发者的立场'), '提示词写明转发本身不代表转发者的立场');
+  const dn = await diag();
+  check(
+    dn.text.includes(`页面上的帖子卡片（<article>）：${nestedTotal} 张，其中带 X 的卡片标记的 0 张、里面还套着一层 <article> 的 6 张`) &&
+      dn.text.includes('转帖：4 张，其中带两个徽章的 2 张（转帖 + 回复 1、转帖 + 引用 1、转帖 + 串帖中段 0、转帖 + 未知 0），只有「转帖」的 2 张') &&
+      dn.text.includes('判为「转帖」「回复」'),
+    `「检查 X 页面」按最外层数卡片，数得出双标签的张数：${dn.text.split('\n').find((l) => l.startsWith('转帖：'))}`,
+  );
+  await nested.close();
 
   // ───────────────────────── 分组对话：回复不再标成独立帖 ─────────────────────────
   console.log('\n[X 上下文解读（DECISIONS §122）：父帖在上、回复紧挨在下，连接线只在父帖那一边——回复标「回复」，不标「独立帖」]');

@@ -17,18 +17,21 @@ export const X_CONTEXT_MSG = {
 
 // ── 类型判定 ──
 
-export type XCardKind = 'standalone' | 'reply' | 'quote' | 'repost' | 'thread-middle' | 'unknown';
+/** 帖子自己是什么（转帖卡片说的是里面那一条；外层是不是转帖另记在 XCardVerdict.repost，DECISIONS §127） */
+export type XCardKind = 'standalone' | 'reply' | 'quote' | 'thread-middle' | 'unknown';
 
 export const X_KIND_LABEL: Record<XCardKind, string> = {
   standalone: '独立帖',
   reply: '回复',
   quote: '引用',
-  repost: '转发',
   'thread-middle': '串帖中段',
   unknown: '未知',
 };
 
 const KINDS = Object.keys(X_KIND_LABEL) as XCardKind[];
+
+/** 外层是转帖时的徽章：和里面那一条自己的类型徽章并排（DECISIONS §127） */
+export const X_REPOST_LABEL = '转帖';
 
 /** 判定为串帖中段时，徽章旁边的提示 */
 export const X_THREAD_MIDDLE_HINT = '这是串帖中间一条';
@@ -38,7 +41,7 @@ export const X_THREAD_MIDDLE_HINT = '这是串帖中间一条';
  * 都是"DOM 里有没有某个结构"，没有一项来自正文。
  */
 export interface XCardSignals {
-  /** 转发提示行：卡片顶上"某某 已转帖"那一行（带转发者主页链接的 socialContext） */
+  /** 转发提示行：卡片顶上"某某 已转帖"那一行 */
   repostContext: boolean;
   /** 回复对象行：作者栏和正文之间"回复 @某某"那一行（正文、引用卡片之外的 @用户名 链接） */
   replyRow: boolean;
@@ -74,18 +77,21 @@ const DOUBT_TEXT: Record<XConnectorDoubt, string> = {
 };
 
 export interface XCardVerdict {
+  /** 帖子自己的类型（转帖卡片：里面那一条的） */
   kind: XCardKind;
+  /** 外层是转帖 */
+  repost: boolean;
   /** 判定依据（人话，写在徽章的悬停提示里） */
   basis: string[];
 }
 
 /**
- * 按结构信号判定卡片类型。先后顺序：
- * 1. 有转发提示行 → 转发（被转发的那条自己是引用还是回复，写在依据里）；
- * 2. 头像上下都有连接线 → 串帖中段；
- * 3. 有回复对象行，或头像上方有连接线（接在上一条下面）→ 回复；
- * 4. 有内嵌引用卡片 → 引用；
- * 5. 一个信号都没有：每一项都确实查过（头像上方有没有连接线看得出来、有帖子链接、作者栏上方没有认不出的提示行）→ 独立帖；有哪一项没法查 → 未知。
+ * 按结构信号判定卡片类型。两层分开判（DECISIONS §127）：外层有转发提示行 → repost；里面那一条自己是什么（kind）照下面的先后顺序，
+ * 不受外层影响：
+ * 1. 头像上下都有连接线 → 串帖中段；
+ * 2. 有回复对象行，或头像上方有连接线（接在上一条下面）→ 回复；
+ * 3. 有内嵌引用卡片 → 引用；
+ * 4. 一个信号都没有：每一项都确实查过（头像上方有没有连接线看得出来、有帖子链接、作者栏上方没有认不出的提示行）→ 独立帖；有哪一项没法查 → 未知。
  * 有信号就算数（看到了就是看到了）；"没有"只有在查得了的时候才算数。
  * 连接线从相邻卡片对出来的（borrowedAbove / borrowedBelow）和自己测到的一样算数，只是依据里写明。
  * 头像下方看不出来不影响"是不是独立帖"（下方的线只用来分回复和串帖中段）。
@@ -101,22 +107,50 @@ export function classifyXCard(s: XCardSignals): XCardVerdict {
   if (s.replyRow) basis.push('有回复对象行');
   if (s.quoteCard) basis.push('有内嵌的引用卡片');
 
-  if (s.repostContext) return { kind: 'repost', basis };
-  if (s.connectorAbove && s.connectorBelow) return { kind: 'thread-middle', basis };
-  if (s.replyRow || s.connectorAbove) return { kind: 'reply', basis };
-  if (s.quoteCard) return { kind: 'quote', basis };
+  const repost = s.repostContext;
+  if (s.connectorAbove && s.connectorBelow) return { kind: 'thread-middle', repost, basis };
+  if (s.replyRow || s.connectorAbove) return { kind: 'reply', repost, basis };
+  if (s.quoteCard) return { kind: 'quote', repost, basis };
 
   const unsure: string[] = [];
   if (s.connectorAbove === null) unsure.push(DOUBT_TEXT[s.connectorDoubt || 'avatar']);
   if (!s.permalink) unsure.push('没有带发布时间的帖子链接（多半是广告）');
   if (s.strayContext) unsure.push('作者栏上方有一行认不出的提示（可能是转发提示）');
-  if (unsure.length) return { kind: 'unknown', basis: [...basis, ...unsure] };
-  return { kind: 'standalone', basis: [...basis, '没有转发提示行、回复对象行、引用卡片，头像上方也没有连接线'] };
+  if (unsure.length) return { kind: 'unknown', repost, basis: [...basis, ...unsure] };
+  return { kind: 'standalone', repost, basis: [...basis, `没有${repost ? '' : '转发提示行、'}回复对象行、引用卡片，头像上方也没有连接线`] };
+}
+
+export interface XBadge {
+  kind: XCardKind | 'repost';
+  label: string;
+}
+
+/**
+ * 卡片上并排显示哪几个徽章（DECISIONS §127）：外层是转帖就有「转帖」；里面那一条是回复 / 引用 / 串帖中段（或判定不了）再加它自己的一个；
+ * 里面是独立帖时只有「转帖」。不是转帖的卡片照旧一个。
+ */
+export function xBadges(v: XCardVerdict): XBadge[] {
+  const own: XBadge = { kind: v.kind, label: X_KIND_LABEL[v.kind] };
+  if (!v.repost) return [own];
+  const outer: XBadge = { kind: 'repost', label: X_REPOST_LABEL };
+  return v.kind === 'standalone' ? [outer] : [outer, own];
+}
+
+/** "某某 已转帖"这种提示的说法（X 界面的简体 / 繁体中文、英文、日文）：行里没有主页链接时靠它认；也用来从那一行里拆出转发者的名字 */
+const REPOST_NOTICE = /(?:已(?:转帖|转发|轉發|轉貼)|(?:转帖|转发|轉發|轉貼)了|さんがリポスト(?:しました)?|\b(?:reposted|retweeted))$/i;
+
+/** 提示行的文字 → 是不是转发提示、转发者的名字（没写名字，或整行就是提示语时是空字符串） */
+export function xRepostNotice(text: string): { repost: boolean; name: string } {
+  const t = text.replace(/\s+/g, ' ').trim();
+  return REPOST_NOTICE.test(t) ? { repost: true, name: t.replace(REPOST_NOTICE, '').trim() } : { repost: false, name: t };
 }
 
 /** 徽章的悬停提示：类型 + 判定依据 */
 export function xBadgeTitle(v: XCardVerdict): string {
-  const head = v.kind === 'unknown' ? 'TubeMuse：这条帖子的类型判定不了' : `TubeMuse：${X_KIND_LABEL[v.kind]}`;
+  const label = xBadges(v)
+    .map((b) => b.label)
+    .join(' + ');
+  const head = v.kind === 'unknown' ? `TubeMuse：${v.repost ? '转帖，里面' : ''}这条帖子的类型判定不了` : `TubeMuse：${label}`;
   return `${head}。只看页面结构，不看正文——${v.basis.join('；')}`;
 }
 
@@ -346,9 +380,12 @@ export interface XPostText {
 }
 
 export interface XInterpretInput {
+  /** 帖子自己的类型（转帖卡片：里面那一条的） */
   kind: XCardKind;
   post: XPostText;
-  /** 转发者（转发提示行里的那个人）；不是转发就没有 */
+  /** 外层是转帖（DECISIONS §127） */
+  repost: boolean;
+  /** 转发者（转发提示行里的那个人）；不是转帖、或没读到名字和用户名就没有 */
   reposter?: XAuthor;
   /** 它引用的原帖；DOM 里没有内嵌引用卡片就没有这一项 */
   quote?: XPostText;
@@ -411,7 +448,8 @@ export function sanitizeXInterpretInput(raw: unknown): XInterpretInput | undefin
   return {
     kind,
     post: main,
-    ...(reposter && (reposter.name || reposter.handle) ? { reposter } : {}),
+    repost: r.repost === true,
+    ...(r.repost === true && reposter && (reposter.name || reposter.handle) ? { reposter } : {}),
     ...(quote ? { quote } : {}),
     replyHandles,
     ...(parent && (parent.text || parent.author.handle || parent.author.name) ? { parent } : {}),
@@ -434,6 +472,7 @@ export function xInterpretable(input: XInterpretInput): boolean {
 export function xContextGaps(input: XInterpretInput): string[] {
   const gaps: string[] = [];
   if (input.kind === 'unknown') gaps.push('这条帖子的类型判定不了（页面结构信号不够），只按这一条的文字解读');
+  if (input.repost && !input.reposter) gaps.push('这是一条转帖，但没读到是谁转发的');
   if (!input.post.text) gaps.push(input.post.media ? '这一条自己没有文字，只有图片 / 视频（不读图）' : '这一条自己没有文字');
   else if (input.post.truncated) gaps.push('正文在页面上折叠着（"显示更多"），只读到露出来的部分');
   else if (input.post.media) gaps.push('这一条带着图片 / 视频，没有读（不读图）');
@@ -516,14 +555,20 @@ export function xCostNote(r: { model: string; usd: number; estimatedPrice: boole
 // 2026-12-22 用户发回的检查结果（DECISIONS §121）：真实页面上卡片不带任何 data-testid、也没有 <time>——认法改成只看结构之后，
 // 转发 / 回复 / 引用 / 串帖在这一版页面上长什么样还没见过，所以检查结果里多数几样结构信号，并给出几张"长得不一样"的卡片的摘要。
 
+/** 转帖卡片的第二个徽章可能是哪几种 */
+export type XDualKind = Exclude<XCardKind, 'standalone'>;
+export const X_DUAL_KINDS: readonly XDualKind[] = ['reply', 'quote', 'thread-middle', 'unknown'];
+
 /** 页面脚本数出来的东西：全是个数，没有帖子内容 */
 export interface XDiagReport {
   /** 设置里开着 */
   enabled: boolean;
   /** 这一页是首页时间线 */
   timeline: boolean;
-  /** 页面上的 <article> 一共多少个 */
+  /** 页面上的帖子卡片一共多少张（最外层的 <article>） */
   articles: number;
+  /** 其中里面还套着一层 <article> 的（真实页面上的转帖和引用，DECISIONS §127） */
+  nested: number;
   /** 其中带着 X 的卡片标记（data-testid="tweet"）的 */
   marked: number;
   /** 读出了骨架（知道作者、找到了放徽章的位置）的 */
@@ -536,8 +581,10 @@ export interface XDiagReport {
   author: { mark: number; link: number };
   /** 徽章放在哪儿：操作栏（role=group）上方 / 靠回复、转帖、喜欢按钮认出的操作栏上方 / 认不出操作栏，放在卡片内容的末尾 */
   anchor: { group: number; buttons: number; column: number };
-  /** 各种类型各几张 */
+  /** 各种类型各几张（转帖卡片按里面那一条算） */
   kinds: Record<XCardKind, number>;
+  /** 转帖卡片里带着两个徽章的：第二个徽章各是什么（DECISIONS §127） */
+  dual: Record<XDualKind, number>;
   /** 头像上方有没有连接线看不出来的张数（没找到头像、那个位置上有认不出的东西、上一张看不出来） */
   noAvatar: number;
   /** 没找到正文块的张数（只发图的帖子本来就没有；多数卡片都没有就是正文认不出来了） */
@@ -573,6 +620,7 @@ export function sanitizeXDiagReport(raw: unknown): XDiagReport | undefined {
   const author = group(r.author);
   const anchor = group(r.anchor);
   const kinds = group(r.kinds);
+  const dual = group(r.dual);
   const signals = group(r.signals);
   const connectors = group(r.connectors);
   const doubt = group(connectors.doubt);
@@ -581,6 +629,7 @@ export function sanitizeXDiagReport(raw: unknown): XDiagReport | undefined {
     enabled: r.enabled,
     timeline: r.timeline,
     articles: count(r.articles),
+    nested: count(r.nested),
     marked: count(r.marked),
     read: count(r.read),
     badges: count(r.badges),
@@ -588,6 +637,7 @@ export function sanitizeXDiagReport(raw: unknown): XDiagReport | undefined {
     author: { mark: count(author.mark), link: count(author.link) },
     anchor: { group: count(anchor.group), buttons: count(anchor.buttons), column: count(anchor.column) },
     kinds: Object.fromEntries(KINDS.map((k) => [k, count(kinds[k])])) as Record<XCardKind, number>,
+    dual: Object.fromEntries(X_DUAL_KINDS.map((k) => [k, count(dual[k])])) as Record<XDualKind, number>,
     noAvatar: count(r.noAvatar),
     noText: count(r.noText),
     signals: { repost: count(signals.repost), reply: count(signals.reply), quote: count(signals.quote), above: count(signals.above), below: count(signals.below), stray: count(signals.stray) },
@@ -610,11 +660,13 @@ export function xDiagSummary(d: XDiagReport): { ok: boolean; verdict: string; li
   if (!d.enabled) return { ok: false, verdict: 'X 上下文解读在设置里关着（上面的勾没打）：页面脚本什么都不读，所以没有徽章。', lines };
   if (!d.timeline) return { ok: false, verdict: '那个标签页现在不在首页时间线（x.com/home）上：徽章只加在首页时间线。', lines };
   const failed = d.missing.author + d.missing.anchor + d.missing.error;
-  lines.push(`页面上的帖子卡片（<article>）：${d.articles} 张，其中带 X 的卡片标记的 ${d.marked} 张`);
+  lines.push(`页面上的帖子卡片（<article>）：${d.articles} 张，其中带 X 的卡片标记的 ${d.marked} 张、里面还套着一层 <article> 的 ${d.nested} 张`);
   lines.push(`读出骨架的：${d.read} 张；读不出的：${failed} 张（认不出作者 ${d.missing.author}、找不到放徽章的位置 ${d.missing.anchor}、读的时候出错 ${d.missing.error}）`);
   lines.push(`作者怎么认的：X 的作者栏标记 ${d.author.mark} 张，帖子链接 ${d.author.link} 张`);
   lines.push(`徽章放在哪儿：操作栏上方 ${d.anchor.group} 张，靠按钮认出的操作栏上方 ${d.anchor.buttons} 张，卡片内容末尾 ${d.anchor.column} 张`);
-  lines.push(`类型：${KINDS.map((k) => `${X_KIND_LABEL[k]} ${d.kinds[k]}`).join('、')}；看不出头像上方有没有连接线的 ${d.noAvatar} 张，没找到正文的 ${d.noText} 张`);
+  lines.push(`类型（转帖按里面那一条算）：${KINDS.map((k) => `${X_KIND_LABEL[k]} ${d.kinds[k]}`).join('、')}；看不出头像上方有没有连接线的 ${d.noAvatar} 张，没找到正文的 ${d.noText} 张`);
+  const dual = X_DUAL_KINDS.reduce((n, k) => n + d.dual[k], 0);
+  lines.push(`转帖：${d.signals.repost} 张，其中带两个徽章的 ${dual} 张（${X_DUAL_KINDS.map((k) => `${X_REPOST_LABEL} + ${X_KIND_LABEL[k]} ${d.dual[k]}`).join('、')}），只有「${X_REPOST_LABEL}」的 ${Math.max(0, d.signals.repost - dual)} 张`);
   lines.push(`结构信号：转发提示行 ${d.signals.repost} 张、回复对象行 ${d.signals.reply} 张、引用卡片 ${d.signals.quote} 张、头像上方连接线 ${d.signals.above} 张、下方连接线 ${d.signals.below} 张、认不出的提示行 ${d.signals.stray} 张`);
   const k = d.connectors;
   lines.push(
@@ -637,7 +689,7 @@ export function xDiagSummary(d: XDiagReport): { ok: boolean; verdict: string; li
   if (d.kinds.unknown * 2 > d.read) return { ok: false, verdict: `这一页有 ${d.badges} 个徽章，但 ${d.read} 张里有 ${d.kinds.unknown} 张判定不了（未知）${tail}：X 的页面结构和 TubeMuse 认的对不全，把下面这份结果发给开发者。`, lines };
   const fallback = d.anchor.buttons + d.anchor.column;
   if (fallback) return { ok: true, verdict: `这一页有 ${d.badges} 个徽章，其中 ${fallback} 张的操作栏是靠备用办法认出来的（X 的标记和原先认的不一样了）${tail}。能用，但最好把下面这份结果发给开发者对一下。`, lines };
-  return { ok: true, verdict: `正常：这一页有 ${d.badges} 个徽章${tail}。徽章的类型和你看到的对不上时（比如转发的标成了独立帖），把下面这份结果发给开发者。`, lines };
+  return { ok: true, verdict: `正常：这一页有 ${d.badges} 个徽章${tail}。徽章的类型和你看到的对不上时（比如转帖的标成了独立帖），把下面这份结果发给开发者。`, lines };
 }
 
 /** 整份检查结果的文字（给你复制） */
