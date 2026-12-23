@@ -91,9 +91,20 @@ export async function subtitles(t) {
 
   console.log('\n[自动字幕：改用 OpenAI 转写]');
   await options.bringToFront();
-  await options.getByRole('radio', { name: /OpenAI 转写/ }).check();
-  // 后面的场景验证"无字幕时自动开始"这个可选项仍然好用
-  await options.getByTestId('subtitle-autostart').check();
+  /** 等这一项写进设置 @param {string} key @param {unknown} want */
+  const subtitleSaved = (key, want) =>
+    options.waitForFunction(
+      ([k, v]) => /** @type {any} */ (globalThis).chrome.storage.local.get('settings').then((/** @type {any} */ r) => r.settings?.subtitles?.[/** @type {string} */ (k)] === v),
+      [key, want],
+      { timeout: 5000 },
+    );
+  await options.getByRole('radio', { name: /OpenAI 转写/ }).click();
+  await subtitleSaved('asrEngine', 'openai');
+  // 后面的场景验证"无字幕时自动开始"这个可选项仍然好用。不用 check()：它点完立刻核对，而勾选框跟着设置走，
+  // 上一项写进设置引起的重画会把它弹回旧值，两者赛跑（2026-12-23 CI 上失败过，同 clips.mjs 的 setClipBurn）
+  await options.getByTestId('subtitle-autostart').click();
+  await subtitleSaved('autoStartNoCaptions', true);
+  await options.getByTestId('subtitle-autostart').and(options.locator(':checked')).waitFor({ timeout: 5000 });
   await options.waitForTimeout(400);
   check((await options.locator('#subtitles').textContent())?.includes('语音转写模型（OpenAI）') === true, '选 OpenAI 后显示转写模型设置');
 
