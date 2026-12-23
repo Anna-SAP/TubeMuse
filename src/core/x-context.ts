@@ -7,6 +7,7 @@
 
 import { X_CONTEXT } from '../config/defaults';
 import { clip, wellFormed } from './text';
+import { xAdLine, type XAdCounts } from './x-ads';
 
 export const X_CONTEXT_MSG = {
   /** 页面脚本 → 后台：你点了某一条的「解读」 */
@@ -596,6 +597,8 @@ export interface XDiagReport {
    * 看不出来的原因各几张；连接线是怎么画的各几张（卡片里的细块 / 边线 / 渐变背景 / 伪元素 / 画在卡片外面）
    */
   connectors: { adjacent: number; borrowedAbove: number; borrowedBelow: number; doubt: Record<XConnectorDoubt, number>; drawn: Record<XConnectorDrawn, number> };
+  /** 隐藏广告帖（DECISIONS §131）：藏了几张、只满足一条没藏的几张 */
+  ads: XAdCounts;
   /** 这个标签页里往页面上放徽章时出过几次错，最近一次的错误（浏览器给的错误名和说明，不含页面内容） */
   placeErrors: number;
   lastError: string;
@@ -625,6 +628,7 @@ export function sanitizeXDiagReport(raw: unknown): XDiagReport | undefined {
   const connectors = group(r.connectors);
   const doubt = group(connectors.doubt);
   const drawn = group(connectors.drawn);
+  const ads = group(r.ads);
   return {
     enabled: r.enabled,
     timeline: r.timeline,
@@ -648,6 +652,7 @@ export function sanitizeXDiagReport(raw: unknown): XDiagReport | undefined {
       doubt: Object.fromEntries(DOUBTS.map((k) => [k, count(doubt[k])])) as Record<XConnectorDoubt, number>,
       drawn: Object.fromEntries(DRAWN.map((k) => [k, count(drawn[k])])) as Record<XConnectorDrawn, number>,
     },
+    ads: { on: ads.on === true, hidden: count(ads.hidden), total: count(ads.total), shown: count(ads.shown), linkless: count(ads.linkless), labelled: count(ads.labelled) },
     placeErrors: count(r.placeErrors),
     lastError: typeof r.lastError === 'string' ? wellFormed(clip(r.lastError.replace(/\s+/g, ' '), 200)) : '',
     sample: typeof r.sample === 'string' ? wellFormed(clip(r.sample, X_CONTEXT.diagSampleChars)) : '',
@@ -674,8 +679,11 @@ export function xDiagSummary(d: XDiagReport): { ok: boolean; verdict: string; li
       `看不出来的原因：没找到头像 ${k.doubt.avatar} 张、那个位置上有认不出的东西 ${k.doubt.suspect} 张、上一张看不出来 ${k.doubt.neighbor} 张`,
   );
   lines.push(`连接线怎么画的：卡片里的细块 ${k.drawn.block} 张、块的边线 ${k.drawn.border} 张、渐变背景 ${k.drawn.gradient} 张、伪元素 ${k.drawn.pseudo} 张、画在卡片外面 ${k.drawn.outside} 张`);
+  lines.push(xAdLine(d.ads));
   lines.push(`页面上现有的徽章：${d.badges} 个；放徽章时出错 ${d.placeErrors} 次${d.lastError ? `（最近一次：${d.lastError}）` : ''}`);
   if (d.articles === 0) return { ok: false, verdict: '页面上一张帖子卡片都没找到：时间线还没加载出来（等它出来再点一次），或者 X 不再用 <article> 包帖子了。', lines };
+  const hid = d.ads.hidden ? `；藏了 ${d.ads.hidden} 张广告帖` : '';
+  if (d.ads.hidden === d.articles) return { ok: true, verdict: `这一页现在只有广告：${d.articles} 张卡片都是广告帖，都藏了。往下滚出别的帖子后再点一次。`, lines };
   if (d.read === 0) {
     const why = d.missing.error ? '读卡片的时候出错了' : d.missing.author >= d.missing.anchor ? '认不出作者（作者栏的标记和帖子链接都没找到）' : '找不到放徽章的位置（操作栏和头像都没认出来）';
     return { ok: false, verdict: `找到了 ${d.articles} 张卡片，但一张都读不出骨架——${why}。X 的页面结构和 TubeMuse 认的对不上，把下面这份结果发给开发者。`, lines };
@@ -684,7 +692,7 @@ export function xDiagSummary(d: XDiagReport): { ok: boolean; verdict: string; li
     const why = d.placeErrors ? '往页面上放的时候出错了' : '多半是放上去之后被 X 的页面拿掉了';
     return { ok: false, verdict: `读出了 ${d.read} 张卡片，但页面上一个徽章都没留住：${why}。把下面这份结果发给开发者。`, lines };
   }
-  const tail = failed ? `；另有 ${failed} 张读不出骨架（广告之外还有的话，把下面这份结果发给开发者）` : '';
+  const tail = `${failed ? `；另有 ${failed} 张读不出骨架（广告之外还有的话，把下面这份结果发给开发者）` : ''}${hid}`;
   // 多数卡片判定不了：结构信号认不全，徽章有了但没用
   if (d.kinds.unknown * 2 > d.read) return { ok: false, verdict: `这一页有 ${d.badges} 个徽章，但 ${d.read} 张里有 ${d.kinds.unknown} 张判定不了（未知）${tail}：X 的页面结构和 TubeMuse 认的对不全，把下面这份结果发给开发者。`, lines };
   const fallback = d.anchor.buttons + d.anchor.column;

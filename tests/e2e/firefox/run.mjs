@@ -16,6 +16,7 @@ import { FIREFOX_E2E_ADDON_ID, firefoxRedirectUrl } from '../../../scripts/firef
 import { E2E_CLIENT_SECRET, PORT, dubTranscribes, startMockServer } from '../mock-server.mjs';
 import { SUNO_SONGS } from '../suno-pages.mjs';
 import { QQ_MUSIC_SONGS, qqMusicSongPath } from '../qqmusic-pages.mjs';
+import { X_ADS_HIDE, X_ADS_KEEP, X_ADS_PATH } from '../x-ads-page.mjs';
 import { X_TL, X_TL_ALT, X_TL_ALT_PATH, X_TL_BARE, X_TL_BARE_PATH, X_TL_CONV, X_TL_CONV_PATH, X_TL_PATH } from '../x-timeline-pages.mjs';
 import { MUSE_APP_PATH, MUSE_MAIN_LAST, MUSE_THREADS, MUSE_VISIBLE, museThreadPath } from '../muse-pages.mjs';
 import { findFirefox } from './find-firefox.mjs';
@@ -962,6 +963,17 @@ try {
   await b.waitFor(`return document.getElementById(arguments[0]).querySelector('[data-tubemuse="x-context"]')?.shadowRoot?.querySelector('.badge')?.textContent === '回复';`, { args: [CV.lateReply.el], timeout: 15_000, what: '连接线后画出来之后改成「回复」' });
   check(true, '连接线后画出来（画在卡片外面）：下面那张从「独立帖」改成「回复」');
   await closeTab(xConv);
+
+  console.log('\n[隐藏广告帖（DECISIONS §131）：两条都满足的广告整张折叠；只满足一条的、名字和正文里写着"广告"的不藏]');
+  const xAdsTab = await openActiveTab(`${MOCK}${X_ADS_PATH}`);
+  await b.switchTo(xAdsTab);
+  await b.waitFor(`return document.getElementById(arguments[0])?.getBoundingClientRect().height === 0;`, { args: [X_ADS_HIDE.zh.el], timeout: 15_000, what: '广告帖折叠' });
+  const adHeights = /** @type {Record<string, number>} */ (
+    await b.exec(`const out = {}; for (const a of document.querySelectorAll('article[id]')) out[a.id] = Math.round(a.getBoundingClientRect().height); return out;`)
+  );
+  const adIds = new Set(Object.values(X_ADS_HIDE).map((c) => c.el));
+  check(Object.entries(adHeights).every(([id, h]) => (adIds.has(id) ? h === 0 : h > 100)) && (adHeights[X_ADS_KEEP.named.el] ?? 0) > 100, `Firefox 里广告藏了、别的都在：${JSON.stringify(adHeights)}`);
+  await closeTab(xAdsTab);
 
   console.log('\n[自动字幕：设置页按 Firefox 写——浏览器识别只在本机、没有云端；本地翻译 Firefox 没有]');
   const OPENAI_KEY = 'e2e-openai-test-key-not-real';
