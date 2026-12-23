@@ -10,6 +10,7 @@ import { igMediaSeconds, igPage } from './ig-pages.mjs';
 import { kubbMediaSeconds, kubbPage } from './kubb-pages.mjs';
 import { shortsMediaSeconds, shortsPage } from './shorts-pages.mjs';
 import { xMediaSeconds, xPage } from './x-pages.mjs';
+import { xAdsPage } from './x-ads-page.mjs';
 import { xAuthorResearch, xContextAnswer, xPeekStatusPage, xTimelinePage } from './x-timeline-pages.mjs';
 import { xhsMediaSeconds, xhsPage } from './xhs-pages.mjs';
 import { gmailPage } from './email-pages.mjs';
@@ -758,9 +759,9 @@ export function startMockServer() {
       }
       if (p.startsWith('/xpage/')) {
         // ?tl=ctx / ?tl=alt / ?tl=bare / ?tl=conv：「X 上下文解读」用的时间线（x-timeline-pages.mjs；alt 是 X 改了标记之后的，bare 是真实页面那种不带任何标记的，
-        // conv 是分组对话——父帖在上、回复紧挨在下，nested 是转帖、引用套着两层 <article> 的）；不带的是片段录制用的那一页
+        // conv 是分组对话——父帖在上、回复紧挨在下，nested 是转帖、引用套着两层 <article> 的，ads 是带广告、虚拟滚动的，见 x-ads-page.mjs）；不带的是片段录制用的那一页
         const tl = p === '/xpage/home' ? url.searchParams.get('tl') : null;
-        const html = tl === 'ctx' || tl === 'alt' || tl === 'bare' || tl === 'conv' || tl === 'nested' ? xTimelinePage(tl) : (xPeekStatusPage(p, ORIGIN) ?? xPage(p));
+        const html = tl === 'ads' ? xAdsPage() : tl === 'ctx' || tl === 'alt' || tl === 'bare' || tl === 'conv' || tl === 'nested' ? xTimelinePage(tl) : (xPeekStatusPage(p, ORIGIN) ?? xPage(p));
         if (!html) return send(404, {});
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         return res.end(html);

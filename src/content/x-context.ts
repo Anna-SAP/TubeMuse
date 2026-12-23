@@ -9,6 +9,8 @@
 // 3. 串帖提示：判定为串帖中段时，徽章旁写"这是串帖中间一条"；解读时带上同一作者相邻的、已经渲染在页面上的帖子。
 // 4. 回复预览（2026-12-24，DECISIONS §128）：鼠标在「回复」徽章上停满 0.4 秒，弹出它回复的那一条。先用这一页上已经显示过的卡片；没有才
 //    同源取一次这条回复自己的帖子页（x.com 上的 GET，不带任何帖子内容），从里面找出它接的那一条。设置里可以关掉。
+// 5. 隐藏广告帖（2026-12-24，DECISIONS §131）：没有帖子链接、而且作者栏右边有「广告」标记的卡片，整张折叠不占高度；两条缺一条都不藏。
+//    只给那一格加一条行内样式 display: none，不删、不改 X 的元素；卡片换成别的帖子、关掉开关、离开时间线时原样恢复。
 // 红线（构建时检查）：除了第 4 条那一处之外不发任何网络请求、不读写 Cookie / 页面存储、不点击或模拟点击 X 的任何按钮（不展开串帖、不点"显示更多"）、
 // 不滚动页面、不写扩展存储；写页面只用 createElement + textContent，自己的东西放在 Shadow DOM 里。
 // X 的页面结构会变：所有选择器集中在下面的 SEL；抓不到卡片骨架（作者、放徽章的位置）或读的时候出错，就不显示徽章，
@@ -36,6 +38,7 @@
 import { DEFAULT_SETTINGS, X_CONTEXT } from '../config/defaults';
 import { X_MEDIA_ORIGINS, X_PAGES } from '../config/endpoints';
 import { formatDateTime } from '../core/time';
+import { NO_X_ADS, isXAdLabel, xAdVerdict, type XAdVerdict } from '../core/x-ads';
 import { X_AUTHOR_LABEL, X_AUTHOR_MSG, sanitizeXAuthorReply, xAuthorDiagNote, xAuthorKey, xAuthorNote, xAuthorTtlMs, xAuthorWhyNote, type XAuthorReply } from '../core/x-author';
 import {
   X_CONTEXT_MSG,
@@ -119,6 +122,8 @@ const SEL = {
   content: 'a[href], button, [role="button"], img, svg, video, input',
   /** 自己会画东西的元素：又窄又高、在连接线的位置上时，认不出是不是线 */
   drawn: 'svg, img, canvas, video',
+  /** 时间线的一格（虚拟滚动：X 把它绝对定位、反复拿去装别的卡片）：藏广告时只藏它里面的，不藏它自己 */
+  listItem: 'li, [role="listitem"], [style*="translate"]',
   /** 可能用来画连接线的伪元素 */
   pseudos: ['::before', '::after'],
 } as const;
@@ -149,6 +154,15 @@ function alive(): boolean {
     return false;
   }
 }
+
+/** el 在不在这张卡片的正文里 */
+const inText = (article: HTMLElement, el: Element): boolean => {
+  const box = el.closest(SEL.text);
+  return !!box && box !== article && article.contains(box);
+};
+/** 卡片里的帖子链接：网址正好是 /<用户>/status/<ID> 的链接（不在正文里） */
+const statusLinksOf = (article: HTMLElement): HTMLAnchorElement[] =>
+  [...article.querySelectorAll<HTMLAnchorElement>(SEL.statusLink)].filter((a) => !a.closest(`[${ATTR}]`) && !inText(article, a) && !!xStatusIdFromHref(a.href, X_PAGES));
 
 // ── 读一张卡片（只读；读不出骨架就返回 undefined）──
 
@@ -385,7 +399,7 @@ function readCard(article: HTMLElement, miss?: (why: Miss) => void): CardRead | 
 
   // 帖子链接：网址正好是 /<用户>/status/<ID> 的链接（不在正文里）。这条帖子自己的那个——带着 <time> 的优先；
   // X 不再用 <time> 的那一版页面上（2026-12-22 用户发回的结构），取卡片里的第一个（作者栏在最前面）
-  const statusLinks = [...article.querySelectorAll<HTMLAnchorElement>(SEL.statusLink)].filter((a) => !ours(a) && !inside(a, SEL.text) && !!xStatusIdFromHref(a.href, X_PAGES));
+  const statusLinks = statusLinksOf(article);
   const permalink = statusLinks.find((a) => !!a.querySelector(SEL.time)) ?? statusLinks[0];
   const id = permalink ? xStatusIdFromHref(permalink.href, X_PAGES) : undefined;
   // 内嵌的引用卡片（之一）：一个可点的块，里面另有作者栏 / 正文 / 发布时间，不包着这条帖子自己的链接和操作栏
@@ -610,6 +624,101 @@ function readPost(c: CardRead, which: 'own' | 'quote'): XPostText | undefined {
   };
 }
 
+// ── 隐藏广告帖（DECISIONS §131）──
+// 认广告只看 DOM 的先后和包含关系，不看位置大小：藏起来之后量不到位置，还要靠同一套认法确认它仍是广告
+
+/**
+ * 作者栏右边有没有「广告」标记。真实页面上（2026-12-24 实测）那一行是：头像、名字、@用户名 | 「广告」、"…"按钮。所以只认：
+ * - 作者的"@用户名"链接之后的第一段文字（"·"和发布时间不算），整段正好是标记——名字在它前面；正常帖这里就到正文了，引用、链接卡片更在后面；
+ * - 它和后面的第一个按钮（"…"）单独在一块，那一块里没有作者；它和作者在同一行，那一行里没有正文、操作栏、图片视频、引用卡片。
+ */
+function hasAdLabel(article: HTMLElement): boolean {
+  const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
+  let handle: Element | undefined;
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    const text = squash(n.nodeValue ?? '');
+    const p = n.parentElement;
+    if (!text || !p || p.closest(`[${ATTR}]`)) continue;
+    if (!handle) {
+      const a = p.closest<HTMLAnchorElement>(SEL.link);
+      const h = a && article.contains(a) && !inText(article, a) ? xHandleFromHref(a.href, X_PAGES) : undefined;
+      if (a && h && text.toLowerCase() === `@${h.toLowerCase()}`) handle = a;
+      continue;
+    }
+    // 分隔的点、发布时间（帖子链接）跳过：两条信号各认各的，有没有帖子链接由 statusLinksOf 说
+    const link = p.closest<HTMLAnchorElement>(SEL.link);
+    if (/^[·•]$/.test(text) || (link && article.contains(link) && xStatusIdFromHref(link.href, X_PAGES))) continue;
+    if (!isXAdLabel(text) || inText(article, p)) return false;
+    const menu = [...article.querySelectorAll(SEL.anyButton)].find((b) => follows(p, b) && !b.closest(`[${ATTR}]`));
+    const corner = menu ? commonAncestor([p, menu]) : null;
+    const row = commonAncestor([handle, p]);
+    return !!corner && !corner.contains(handle) && !!row && row !== article && !row.querySelector(`${SEL.text}, ${SEL.actions}, ${SEL.media}, ${SEL.quoteBox}, ${SEL.card}`);
+  }
+  return false;
+}
+
+const adVerdict = (article: HTMLElement): XAdVerdict => xAdVerdict({ permalink: statusLinksOf(article).length > 0, label: hasAdLabel(article) });
+
+/** 藏着的广告：卡片 → 藏的是哪一块、那一块原来的行内 display */
+const hiddenAds = new Map<HTMLElement, { box: HTMLElement; value: string; priority: string }>();
+/** 这个标签页里藏过哪些（广告里的链接拼起来当记号，只用来数张数，不给任何地方） */
+const adsSeen = new Set<string>();
+/** 读到设置之前不藏：开关可能是关着的 */
+let settingsReady = false;
+
+/**
+ * 藏哪一块：只包着这一张卡片的最外层，到时间线的那一格为止、不含那一格——X 会把同一格拿去装别的帖子，藏了那一格会连累后面的正常帖。
+ * 那一格里面空了，X 的虚拟列表自己量到高度是 0，后面的卡片跟着补上来。
+ */
+function adBox(article: HTMLElement): HTMLElement {
+  const height = article.getBoundingClientRect().height;
+  let box = article;
+  for (let i = 0; i < X_CONTEXT.cellClimbMax; i++) {
+    const up = box.parentElement;
+    if (!up || up === document.body || up.matches(SEL.listItem) || cardsIn(up).length !== 1 || up.getBoundingClientRect().height - height > X_CONTEXT.adjacentGapMaxPx) break;
+    box = up;
+  }
+  return box;
+}
+
+function hideAd(article: HTMLElement): void {
+  const box = adBox(article);
+  hiddenAds.set(article, { box, value: box.style.getPropertyValue('display'), priority: box.style.getPropertyPriority('display') });
+  box.style.setProperty('display', 'none', 'important');
+  if (adsSeen.size < X_CONTEXT.maxAdsCounted) adsSeen.add([...article.querySelectorAll<HTMLAnchorElement>(SEL.link)].map((a) => a.href).join(' '));
+}
+
+function showAd(article: HTMLElement): void {
+  const h = hiddenAds.get(article);
+  if (!h) return;
+  hiddenAds.delete(article);
+  if (h.value) h.box.style.setProperty('display', h.value, h.priority);
+  else h.box.style.removeProperty('display');
+}
+
+/**
+ * 藏着的逐张再认一遍、该恢复的恢复，再藏新出现的。页面一有变化就跑（在浏览器画出来、X 量高度之前），所以滚回来的广告不会先闪一下再收起，
+ * 藏过的那一块装上了正常帖也不会晚一步才出来。
+ */
+function syncAds(): void {
+  try {
+    syncAdsNow();
+  } catch (e) {
+    noteError(e);
+  }
+}
+
+function syncAdsNow(): void {
+  const on = !dead && settingsReady && settings.enabled && settings.hideAds && isXTimelineUrl(location.href, X_PAGES);
+  for (const [article, h] of hiddenAds) {
+    const alone = h.box === article || cardsIn(h.box).length === 1;
+    if (!on || !article.isConnected || !h.box.contains(article) || !alone || adVerdict(article) !== 'ad') showAd(article);
+    else if (h.box.style.getPropertyValue('display') !== 'none') h.box.style.setProperty('display', 'none', 'important');
+  }
+  if (!on) return;
+  for (const article of cardsIn(document)) if (!hiddenAds.has(article) && adVerdict(article) === 'ad') hideAd(article);
+}
+
 // ── 把页面上的卡片放在一起看：相邻关系、卡片外面的连接线、对账、判定 ──
 
 /** 一张读出了骨架的卡片 + 这一轮对出来的结果 */
@@ -753,6 +862,8 @@ function survey(articles: readonly HTMLElement[], reads: readonly (CardRead | un
 function readAll(miss?: (index: number, why: Miss | 'error') => void): { articles: HTMLElement[]; reads: (CardRead | undefined)[]; views: CardView[] } {
   const articles = cardsIn(document);
   const reads = articles.map((article, index) => {
+    // 藏着的广告：不读，只当它隔开前后两张
+    if (hiddenAds.has(article)) return undefined;
     try {
       return readCard(article, (why) => miss?.(index, why));
     } catch {
@@ -1472,6 +1583,7 @@ function stale(article: HTMLElement, card: CardRead): boolean {
 
 function scan(): void {
   if (!alive()) return teardown();
+  syncAds();
   if (!settings.enabled || !isXTimelineUrl(location.href, X_PAGES)) {
     clearTimeout(peekTimer);
     closePeek();
@@ -1500,6 +1612,11 @@ function scan(): void {
       uids.set(article, nextUid++);
       moved = true;
     }
+    // 藏着的广告：没有徽章，只当它隔开前后两张；恢复显示时重读
+    if (hiddenAds.has(article)) {
+      cache.delete(article);
+      return undefined;
+    }
     const cached = changed.has(article) ? undefined : cache.get(article);
     if (cached && !stale(article, cached)) return cached;
     if (cached) moved = true;
@@ -1509,7 +1626,7 @@ function scan(): void {
   articles.forEach((article, i) => {
     const side = (j: number): string => (articles[j] ? `${uids.get(articles[j])}:${reads[j]?.id ?? ''}` : '');
     const now = `${side(i - 1)}|${side(i + 1)}`;
-    if (around.get(article) !== now && around.has(article) && !fresh.has(article)) {
+    if (around.get(article) !== now && around.has(article) && !fresh.has(article) && !hiddenAds.has(article)) {
       reads[i] = read(article);
       moved = true;
     }
@@ -1714,12 +1831,15 @@ function diagnose(): XDiagReport {
     noText: 0,
     signals: { repost: 0, reply: 0, quote: 0, above: 0, below: 0, stray: 0 },
     connectors: { adjacent: 0, borrowedAbove: 0, borrowedBelow: 0, both: { same: 0, other: 0, unknown: 0 }, up: { same: 0, other: 0, unknown: 0 }, doubt: { avatar: 0, suspect: 0, neighbor: 0 }, drawn: { block: 0, border: 0, gradient: 0, pseudo: 0, outside: 0 } },
+    ads: { ...NO_X_ADS, on: settings.hideAds, total: adsSeen.size },
     placeErrors,
     lastError,
     sample: '',
   };
   // 设置里关着、或不在时间线上：什么都不读
   if (!report.enabled || !report.timeline) return report;
+  syncAds();
+  report.ads.total = adsSeen.size;
   const why = new Map<number, Miss | 'error'>();
   const { articles, reads, views } = readAll((index, w) => why.set(index, w));
   const viewOf = new Map(views.map((v) => [v.card.article, v]));
@@ -1729,6 +1849,13 @@ function diagnose(): XDiagReport {
     const index = ++report.articles;
     if (article.matches(SEL.cardMark)) report.marked++;
     if (article.querySelector(SEL.card)) report.nested++;
+    if (hiddenAds.has(article)) {
+      report.ads.hidden++;
+      return;
+    }
+    const ad = adVerdict(article);
+    if (ad === 'ad') report.ads.shown++;
+    else if (ad !== 'post') report.ads[ad]++;
     const rect = article.getBoundingClientRect();
     const onScreen = rect.bottom > 0 && rect.top < screen;
     const view = reads[i] ? viewOf.get(article) : undefined;
@@ -1828,7 +1955,9 @@ const observer = new MutationObserver((records) => {
     const article = topCard(r.target instanceof Element ? r.target : r.target.parentElement);
     if (article) dirty.add(article);
   }
-  if (relevant) schedule();
+  if (!relevant) return;
+  syncAds();
+  schedule();
 });
 
 function teardown(): void {
@@ -1837,6 +1966,7 @@ function teardown(): void {
   observer.disconnect();
   clearTimeout(settle);
   forgetPeeks();
+  syncAds();
   try {
     removeAll();
   } catch {
@@ -1848,6 +1978,8 @@ function applySettings(raw: unknown): void {
   const x = (raw as { xContext?: Partial<XContextSettings> } | undefined)?.xContext;
   settings = { ...DEFAULT_SETTINGS.xContext, ...(x && typeof x === 'object' ? x : {}) };
   if (!settings.enabled || !settings.replyPreview) forgetPeeks();
+  settingsReady = true;
+  syncAds();
   schedule(0);
 }
 

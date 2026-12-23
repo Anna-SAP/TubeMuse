@@ -596,6 +596,8 @@ for (const bad of [
   if (bad.test(xContextScript)) fail(`X 上下文解读脚本里出现了不允许的操作（${bad}）：它只能在时间线的卡片上贴类型徽章、放「解读」按钮，把你点的那一条交给后台。`);
 }
 if ((xContextScript.match(/insertBefore\(/g) ?? []).length !== 1) fail('X 上下文解读脚本只能有一处往 X 的页面里放东西（insertBefore：自己那一块放到操作栏上方，认不出操作栏时放在卡片内容的末尾）。');
+// 2026-12-24（DECISIONS §131，用户要求放宽）：只有广告卡可以藏，而且只用一种办法——给那一块加行内 display: none（藏的时候一处、X 把它冲掉时补一处），不删、不移动 X 的元素
+if ((xContextScript.match(/setProperty\("display", "none", "important"\)/g) ?? []).length !== 2) fail('X 上下文解读脚本里藏 X 元素的写法和约定的不一样：只许藏广告卡，只许用行内 display: none（DECISIONS §131）。');
 const xFetches = xContextScript.match(/\bfetch\([^\n]*/g) ?? [];
 if (xFetches.length !== 1 || !/^fetch\(url\.origin \+ url\.pathname, \{ method: "GET", credentials: "include", redirect: "error", signal: /.test(xFetches[0] ?? '')) {
   fail(`X 上下文解读脚本只能有一处网络请求（回复徽章的悬停预览：同源 GET 这条回复的帖子页，DECISIONS §128），现在是 ${xFetches.length} 处：${xFetches.join(' | ').slice(0, 300)}`);
