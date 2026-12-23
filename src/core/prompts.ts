@@ -7,7 +7,7 @@ import type { ChannelInfo, InterestCluster, LikedVideo, UnderstandingCorrection 
 import type { EmailArticle, EmailDigestStats, EmailRow } from './email';
 import { PAGE_SOURCE_ID, STORY_STATUSES, type StoryPage, type StoryPost, type StorySource } from './story';
 import { truncate } from './text';
-import { X_KIND_LABEL, type XAuthor, type XInterpretInput, type XPostText } from './x-context';
+import { X_KIND_LABEL, X_REPOST_LABEL, type XAuthor, type XInterpretInput, type XPostText } from './x-context';
 import type { XAuthorQuery } from './x-author';
 
 export type JsonSchema = Record<string, unknown>;
@@ -778,7 +778,9 @@ export function buildXContextPrompt(input: XInterpretInput, gaps: readonly strin
     `输出固定的三项，都用中文写（专有名词、产品名、术语保留原文）。每一项是一段连贯的话，约 ${min}–${max} 字：这个长度是用来把机制和依据讲清楚的，讲不透就是没写够，但不要为了凑字数重复。`,
     '- respondingTo（在回应什么）：这条帖子在接谁的话、哪件事。有引用原帖或回复对象时以它们为准，说清对方的说法是什么，这一条是在赞同、反驳、补充还是借题发挥。没有这些上下文时，不要只写"看不出在回应什么"：从正文判断它在参与哪一场讨论——针对的是哪个产品、哪次发布、哪份文件或哪种流行的说法，这场讨论里争的是什么，它站在哪一边发言。连这个也判断不出来时才直说判断不出来，并说明正文里缺了什么。',
     '- background（梗或背景是什么）：读懂这条帖子必须知道、而正文没有解释的东西。挑出两三个最关键的术语、机制、梗或事件，逐个讲清它是什么、怎么运作、在这条帖子里为什么要紧。讲到什么程度，举一个例子：帖子说"安全分类器触发后会被降级到旧模型"，就要讲明白——分类器是在模型之外检查对话内容的一道自动关卡，它判定对话触及某一类敏感话题时，这次请求改由更早一代的模型来回答，所以用户拿到的回答可能不是出自他以为的那个模型。这只是示范深度，换一条帖子就讲那一条里的东西。只罗列名词不算解释。你了解的就直接讲；某个术语或事件你不了解，就点名说"××我不了解"，一句带过，不要猜它的意思。',
-    '- stance（作者立场是什么）：分三层写。主张——作者下的结论和态度（赞同、反对、嘲讽、担忧、推销、中立转述等）。证据——他具体引了哪些数字、文件、亲身经历或别人的说法，这些撑不撑得起他的结论（比如把个别数据推成全盘否定，或者只挑了对自己有利的一面）。未经核实——哪几个关键说法目前只是他的一面之词，要对照什么原始材料才能确认。type 是"转发"时，写的是原作者的立场，转发者只是转发。',
+    '- stance（作者立场是什么）：分三层写。主张——作者下的结论和态度（赞同、反对、嘲讽、担忧、推销、中立转述等）。证据——他具体引了哪些数字、文件、亲身经历或别人的说法，这些撑不撑得起他的结论（比如把个别数据推成全盘否定，或者只挑了对自己有利的一面）。未经核实——哪几个关键说法目前只是他的一面之词，要对照什么原始材料才能确认。',
+    '',
+    '转帖：有 repostedBy 时，这张卡片是 repostedBy 转发的，正文是 originalAuthor 写的，innerType 是被转发的那一条自己的类型。转发本身不代表转发者的立场：不要说转发者赞同、反对或支持什么，三项写的都是 originalAuthor 和他的那一条。innerType 是"回复"时，replyTo 里的人是 originalAuthor 在回复的对象，不是转发者在回复谁；转发者正好就是被回复的那个人时，可以点明这一层关系，但不推断他为什么转。',
     '',
     '写法：',
     '- 不要复述正文。读者刚读完，转述一遍没有信息量；提到帖子里的内容，只为了解释它、评估它。',
@@ -805,9 +807,10 @@ export function buildXContextPrompt(input: XInterpretInput, gaps: readonly strin
   const after = input.threadAfter.map((p) => p.text);
   const thread = before.length || after.length ? { note: '同一作者、在页面上和这一条连着的帖子（按页面顺序）', before, after } : '无（页面上没有同一作者相邻的帖子）';
   const data = {
-    type: X_KIND_LABEL[input.kind],
+    // 转帖把两层都写上（DECISIONS §127）：type 例如"转帖 + 回复"
+    type: input.repost && input.kind === 'standalone' ? X_REPOST_LABEL : `${input.repost ? `${X_REPOST_LABEL} + ` : ''}${X_KIND_LABEL[input.kind]}`,
     post: xPostForPrompt(input.post),
-    ...(input.reposter ? { repostedBy: xAuthorForPrompt(input.reposter) } : {}),
+    ...(input.repost ? { repostedBy: input.reposter ? xAuthorForPrompt(input.reposter) : '（没读到转发者）', originalAuthor: xAuthorForPrompt(input.post.author), innerType: X_KIND_LABEL[input.kind] } : {}),
     quote: input.quote ? xPostForPrompt(input.quote) : '无（页面上没有内嵌的引用卡片）',
     replyTo,
     thread,
