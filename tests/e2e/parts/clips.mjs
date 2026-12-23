@@ -420,8 +420,15 @@ export async function clips(t) {
     return { before, after, wall };
   };
   const jumpSetting = () => panel.evaluate(() => /** @type {any} */ (globalThis).chrome.storage.local.get('settings').then((/** @type {any} */ r) => r.settings?.clips?.jumpSec));
-  const waitJumpSetting = (/** @type {number} */ want) =>
-    panel.waitForFunction((want) => /** @type {any} */ (globalThis).chrome.storage.local.get('settings').then((/** @type {any} */ r) => r.settings?.clips?.jumpSec === want), want, { timeout: 5000 });
+  /** 等存储里的值真的变成 want：waitForFunction 不等异步判断的结果（Promise 本身就算真），所以在这边轮询 */
+  const waitStored = async (/** @type {() => Promise<unknown>} */ read, /** @type {unknown} */ want) => {
+    const until = Date.now() + 5000;
+    while ((await read()) !== want) {
+      if (Date.now() > until) throw new Error(`等了 5 秒，设置里还不是 ${String(want)}（现在是 ${String(await read())}）`);
+      await panel.waitForTimeout(50);
+    }
+  };
+  const waitJumpSetting = (/** @type {number} */ want) => waitStored(jumpSetting, want);
   const jumpAlert = () => panel.locator('.clips [role=alert]').first();
   const jumpPlayerBefore = await clipPlayerHtml();
   const jumpRequestsBefore = requests.length;
@@ -548,8 +555,7 @@ export async function clips(t) {
 
   // 单位换成"秒"（用户 2026-12-23 要求，DECISIONS §126）：间隔不变、数换成秒数；之后填 45 就是 45 秒；选的单位记进设置
   const jumpUnitSetting = () => panel.evaluate(() => /** @type {any} */ (globalThis).chrome.storage.local.get('settings').then((/** @type {any} */ r) => r.settings?.clips?.jumpUnit));
-  const waitJumpUnitSetting = (/** @type {string} */ want) =>
-    panel.waitForFunction((want) => /** @type {any} */ (globalThis).chrome.storage.local.get('settings').then((/** @type {any} */ r) => r.settings?.clips?.jumpUnit === want), want, { timeout: 5000 });
+  const waitJumpUnitSetting = (/** @type {'sec' | 'min'} */ want) => waitStored(jumpUnitSetting, want);
   check((await jumpUnitSetting()) === undefined || (await jumpUnitSetting()) === 'min', '没换过单位时设置里是"分钟"（或还没存）');
   await unitSelect.selectOption('sec');
   await waitJumpUnitSetting('sec');

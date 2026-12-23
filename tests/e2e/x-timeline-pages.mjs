@@ -142,7 +142,7 @@ function card(c) {
  * - stray：作者栏上面有一行文字，但不带主页链接（认不出是什么提示）→ 未知；
  * - promoted：没有帖子链接（广告）→ 认不出作者，没有徽章。
  */
-/** @typedef {{ id: string; el: string; user: string; name: string; text?: string; photo?: boolean; emojiName?: boolean; reposter?: { user: string; name: string }; ctxOnTop?: boolean; stray?: boolean; replyTo?: string[]; quote?: { id: string; user: string; name: string; text: string; as: string }; above?: boolean; below?: boolean; draw?: string; noAvatar?: boolean; late?: boolean }} BareCard */
+/** @typedef {{ id: string; el: string; user: string; name: string; text?: string; photo?: boolean; emojiName?: boolean; reposter?: { user: string; name: string }; ctxOnTop?: boolean; nested?: boolean; ctxNoLink?: boolean; noLang?: boolean; stray?: boolean; replyTo?: string[]; quote?: { id: string; user: string; name: string; text: string; as: string }; above?: boolean; below?: boolean; draw?: string; noAvatar?: boolean; late?: boolean }} BareCard */
 export const X_TL_BARE = {
   plain: { id: '2130000000000000201', el: 'b-plain', user: 'deredleritt3r', name: 'prinz', text: 'Opus 5.6 is a later version of "Model 6", as described in recent disclosures.' },
   photo: { id: '2130000000000000202', el: 'b-photo', user: 'photo_only', name: '只发图的', photo: true },
@@ -233,6 +233,67 @@ export const X_TL_CONV = {
 /** X 复用元素换帖子时换上去的那一条（window.__reuse） */
 export const X_TL_CONV_REUSED = conv(40, 'reused', '换上来的');
 
+/**
+ * 真实页面上套着两层的卡片（2026-12-24 在登录后的 x.com/home 上看到的结构，DECISIONS §127；只照抄结构，文字、名字都是编的）：
+ * - 转帖：外层 <article> 里先是一行（图标 + 指向转发者主页的链接，名字和"已转帖"是同一段文字），再是里层 <article>，帖子整个在里层；
+ * - 引用：帖子在外层，被引用的那一条是 div[role="link"] 里的一个里层 <article>，前面有一个空的、指向原帖的链接；
+ * - 转发一条引用：三层都有。回复对象行是作者栏下面单独一行"回复 @某某"；很短的正文不带 lang（noLang）。
+ * 每张都要只有一块徽章。nameOnly：那一行没有主页链接（只有文字）；pinned：那一行不是转发提示 → 未知。
+ */
+export const X_TL_NESTED_PATH = '/xpage/home?tl=nested';
+export const X_TL_NESTED = {
+  plain: { id: '2130000000000000501', el: 'n-plain', user: 'nested_plain', name: '普通的', text: '一条普通的帖子。' },
+  repost: { id: '2130000000000000502', el: 'n-repost', user: 'nested_author', name: '原帖作者', text: '被转发的独立帖。', nested: true, reposter: { user: 'nested_rt', name: '转发者甲' } },
+  repostReply: { id: '2130000000000000503', el: 'n-repost-reply', user: 'nested_answerer', name: '回话的人', text: '会的。', nested: true, reposter: { user: 'nested_asker', name: '提问的人' }, replyTo: ['nested_asker'] },
+  quote: { id: '2130000000000000504', el: 'n-quote', user: 'nested_quoter', name: '引用的人', text: '这个说法有意思。', quote: { id: '2130000000000000604', user: 'nested_quoted', name: '被引用的人', text: '里层的原帖正文。', as: 'article' } },
+  repostQuote: { id: '2130000000000000505', el: 'n-repost-quote', user: 'nested_quoter2', name: '引用的人乙', text: '补充一句。', nested: true, reposter: { user: 'nested_rt2', name: '转发者乙' }, quote: { id: '2130000000000000605', user: 'nested_quoted2', name: '被引用的人乙', text: '里层的原帖正文乙。', as: 'article' } },
+  nameOnly: { id: '2130000000000000506', el: 'n-name-only', user: 'nested_author3', name: '原帖作者丙', text: '提示行没有链接的转帖。', nested: true, ctxNoLink: true, reposter: { user: '', name: '转发者丙' } },
+  pinned: { id: '2130000000000000507', el: 'n-pinned', user: 'nested_pinned', name: '认不出提示的', text: '外层那一行不是转发提示。', nested: true, stray: true },
+  // 回复徽章的悬停预览（DECISIONS §128）：前两条用连接线连着（原帖就在页面上）；后面几条页面上只有"回复 @某某"，要去帖子页取
+  peekRoot: { id: '2130000000000000508', el: 'n-peek-root', user: 'nested_root', name: '开头的人', text: '页面上就有的原帖。', below: true },
+  peekLinked: { id: '2130000000000000509', el: 'n-peek-linked', user: 'nested_linked', name: '接话的人', text: '接在上面那条的下面。' },
+  peekFar: { id: '2130000000000000510', el: 'n-peek-far', user: 'nested_far', name: '回复远处的人', text: '嗯。', noLang: true, replyTo: ['nested_origin'] },
+  peekGone: { id: '2130000000000000511', el: 'n-peek-gone', user: 'nested_gone', name: '回复已删除的', text: '原帖没了的回复。', replyTo: ['nested_deleted'] },
+  peekOdd: { id: '2130000000000000512', el: 'n-peek-odd', user: 'nested_odd', name: '会话认不出的', text: '帖子页换了写法的回复。', replyTo: ['nested_unknown'] },
+  peekOff: { id: '2130000000000000513', el: 'n-peek-off', user: 'nested_off', name: '关掉之后的', text: '关掉预览之后再停上来的回复。', replyTo: ['nested_origin'] },
+};
+/** 去帖子页取到的那条原帖：正文带着 HTML 写法的文字（核对只当文字显示）、超过 280 字、有图 */
+export const X_PEEK_ORIGIN = { id: '2130000000000000499', user: 'nested_origin', name: '远处的原作者', text: `<b>不是粗体</b> & <img src=x onerror="window.__xss=1"> 原帖第一行。\n第二行。${'很长的正文'.repeat(60)}`, at: Date.UTC(2026, 11, 23, 4, 5) };
+
+/**
+ * 仿 X 的帖子页（/xpage/<用户>/status/<ID>）：照真实页面（2026-12-24 实测）把会话数据写在 <script> 里的 JSON 字符串中，
+ * 只留了用得到的字段。别的帖子返回 undefined（交给片段录制那一页的 mock）。
+ * @param {string} path
+ * @param {string} origin
+ */
+export function xPeekStatusPage(path, origin) {
+  const m = /^\/xpage\/(\w+)\/status\/(\d+)$/.exec(path);
+  const N = X_TL_NESTED;
+  const c = m && [N.peekLinked, N.peekFar, N.peekGone, N.peekOdd, N.peekOff, N.repostReply].find((x) => x.id === m[2] && x.user === m[1]);
+  if (!c) return undefined;
+  /** @type {(id: string, user: string, name: string, text: string, more?: Record<string, unknown>) => Record<string, unknown>} */
+  const post = (id, user, name, text, more = {}) => ({
+    __typename: 'Tweet',
+    rest_id: id,
+    core: { user_results: { result: { __typename: 'User', rest_id: '1', core: { name, screen_name: user } } } },
+    details: { full_text: text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') },
+    media_entities2: [],
+    url_entities: [],
+    ...more,
+  });
+  const o = X_PEEK_ORIGIN;
+  const origPost = post(o.id, o.user, o.name, o.text, { media_entities2: [{ __typename: 'ApiMediaEntity', type: 'photo', media_url_https: `${origin}/xpage/media/peek.png` }] });
+  const details = /** @type {Record<string, unknown>} */ (origPost.details);
+  details.created_at_ms = o.at;
+  const gone = c === N.peekGone;
+  const self = post(c.id, c.user, c.name, c.text, { reply_to_results: gone ? { rest_id: '2130000000000000498', result: { __typename: 'TweetTombstone' } } : { rest_id: o.id } });
+  const entries = [...(gone ? [] : [origPost]), self].map((result) => ({ content: { itemContent: { tweet_results: { rest_id: result.rest_id, result } } } }));
+  const data = { data: { threaded_conversation_with_injections_v2: { instructions: [{ entries }] } } };
+  const literal = JSON.stringify(JSON.stringify(data)).replace(/</g, '\\x3C');
+  const script = c === N.peekOdd ? 'window.__NEW_FORMAT__ = [1, 2, 3];' : `($R => $R[1].next($R[2] = { kind: 1, data: ${literal} }))({});`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>X</title></head><body><main>帖子页</main><script>void 0 && ${script}</script></body></html>`;
+}
+
 const PIXEL = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
 const ICON = '<svg role="img" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18"></svg>';
 
@@ -240,7 +301,7 @@ const SVG_LINE = '<svg class="v-svg" viewBox="0 0 2 40" width="2" preserveAspect
 
 /** @param {BareCard} c */
 function bareCard(c) {
-  const ctx = c.reposter ? `<div class="b-ctx"><a href="/xpage/${c.reposter.user}"><span dir="ltr"><span>${esc(c.reposter.name)}</span> 已转帖</span></a></div>` : c.stray ? `<div class="b-ctx"><span dir="auto">已置顶</span></div>` : '';
+  const ctx = c.nested && c.reposter ? `<div class="b-ctx"><span>${ICON}</span><div>${c.ctxNoLink ? `<span>${esc(c.reposter.name)} 已转帖</span>` : `<a href="/xpage/${c.reposter.user}">${esc(c.reposter.name)} 已转帖</a>`}</div></div>` : c.reposter ? `<div class="b-ctx"><a href="/xpage/${c.reposter.user}"><span dir="ltr"><span>${esc(c.reposter.name)}</span> 已转帖</span></a></div>` : c.stray ? `<div class="b-ctx"><span dir="auto">已置顶</span></div>` : '';
   const head =
     `<div class="b-headrow"><div class="b-head"><div><div><a tabindex="-1" href="/xpage/${c.user}"><div><img src="${PIXEL}" width="20" height="20"></div></a></div>` +
     `<div><span><a href="/xpage/${c.user}"><div dir="ltr">${c.emojiName ? `<img alt="${esc(c.name)}" src="${PIXEL}" width="16" height="16">` : esc(c.name)}</div></a><div><span aria-label="认证账号" role="button" tabindex="0"><svg role="img" aria-hidden="true" aria-label="认证账号" viewBox="0 0 22 22" width="16" height="16"></svg></span></div></span>` +
@@ -248,14 +309,14 @@ function bareCard(c) {
     (c.id ? `<span><a href="/xpage/${c.user}/status/${c.id}">55分钟</a></span>` : '<span>推广</span>') +
     `</div><div><button tabindex="0" aria-label="更多" type="button"><span>${ICON}</span></button></div></div>`;
   const replyRow = c.replyTo ? `<div class="b-replyrow">回复 ${c.replyTo.map((u) => `<a href="/xpage/${u}"><span dir="ltr">@${u}</span></a>`).join(' ')}</div>` : '';
-  const text = c.text ? `<div dir="auto" lang="zh"><span><span>${esc(c.text)}</span></span><img alt="🙂" src="${PIXEL}" width="14" height="14"> <a href="/xpage/mentioned_user">@mentioned_user</a></div>` : '';
+  const text = c.text ? `<div dir="auto"${c.noLang ? '' : ' lang="zh"'}><span><span>${esc(c.text)}</span></span><img alt="🙂" src="${PIXEL}" width="14" height="14"> <a href="/xpage/mentioned_user">@mentioned_user</a></div>` : '';
   const photo = c.photo && c.id ? `<div><div><div><div><a aria-label="图像" href="/xpage/${c.user}/status/${c.id}/photo/1"><img src="${PIXEL}" width="200" height="120"></a><div></div></div></div></div></div>` : '';
   let quote = '';
   if (c.quote) {
     const q = c.quote;
     const when = q.as === 'timeLink' ? `<a href="/xpage/${q.user}/status/${q.id}">1小时</a>` : '<span>1小时</span>';
     const inner = `<div><img src="${PIXEL}" width="20" height="20"><div dir="ltr">${esc(q.name)}</div><span dir="ltr">@${q.user}</span><span>·</span>${when}</div><div dir="auto" lang="zh"><span>${esc(q.text)}</span></div>`;
-    quote = q.as === 'anchor' ? `<div><a class="b-quote" href="/xpage/${q.user}/status/${q.id}">${inner}</a></div>` : `<div><div class="b-quote"${q.as === 'role' ? ' role="link" tabindex="0"' : ''}>${inner}</div></div>`;
+    quote = q.as === 'article' ? `<div><div class="b-quote" role="link" tabindex="0"><a href="/xpage/${q.user}/status/${q.id}"></a><article role="none">${inner}</article></div></div>` : q.as === 'anchor' ? `<div><a class="b-quote" href="/xpage/${q.user}/status/${q.id}">${inner}</a></div>` : `<div><div class="b-quote"${q.as === 'role' ? ' role="link" tabindex="0"' : ''}>${inner}</div></div>`;
   }
   const btn = (/** @type {string} */ label, /** @type {string} */ n) => `<div><button aria-label="${label}" type="button"><span>${ICON}${n ? `<span><span><span dir="ltr">${n}</span></span></span>` : ''}</span></button></div>`;
   const actions =
@@ -278,10 +339,10 @@ function bareCard(c) {
   const leftClass = c.draw === 'pseudo' ? ' v-pseudo' : c.draw === 'span' ? ' v-span' : '';
   const outside = c.draw === 'wrapper' ? '<div class="v-outline"></div>' : c.draw === 'late' ? '<div class="v-late"></div>' : '';
   return (
-    `<div${outside ? ' class="v-cell"' : ''}><article role="none" id="${c.el}">${c.ctxOnTop ? ctx : ''}<div class="b-row">` +
+    `<div${outside ? ' class="v-cell"' : ''}><article role="none" id="${c.el}">${c.ctxOnTop || c.nested ? ctx : ''}${c.nested ? '<article role="none">' : ''}<div class="b-row">` +
     `<div class="b-left${leftClass}">${line(c.above, 'height: 8px')}${c.draw === 'svgAbove' ? SVG_LINE.replace('class="v-svg"', 'height="10"') : ''}${c.noAvatar ? '' : c.draw === 'ring' ? '<div class="v-ring"><div class="b-pic"></div><span class="v-dot"></span></div>' : '<div><div class="b-pic"></div></div>'}${line(c.below, 'flex-grow: 1')}${drawn}</div>` +
-    `<div class="b-right"><div>${c.ctxOnTop ? '' : ctx}${head}${replyRow}${text}</div>${photo}${quote}${actions}</div>` +
-    `</div></article>${outside}</div>` +
+    `<div class="b-right"><div>${c.ctxOnTop || c.nested ? '' : ctx}${head}${replyRow}${text}</div>${photo}${quote}${actions}</div>` +
+    `</div>${c.nested ? '</article>' : ''}</article>${outside}</div>` +
     (c.draw === 'gap' ? '<div class="v-gap"><div></div></div>' : '')
   );
 }
@@ -315,6 +376,8 @@ article { display: block; padding: 0 16px; border-bottom: 1px solid rgb(239, 243
 .b-quote > div:first-child { display: flex; align-items: center; gap: 4px; }
 .b-actions { display: flex; justify-content: space-between; margin-top: 12px; }
 .b-actions > div:last-child { display: flex; gap: 8px; }
+article article { padding: 0; border-bottom: 0; }
+.b-ctx { display: flex; gap: 4px; }
 .conv article { border-bottom: 0; }
 .conv .b-row { padding-top: 0; }
 .conv .b-left { padding-top: 12px; }
@@ -358,12 +421,14 @@ window.__recycle = (id) => { const cell = document.getElementById(id).closest('#
   const box = document.createElement('div'); box.innerHTML = html; const fresh = box.firstElementChild; fresh.querySelectorAll('[data-tubemuse]').forEach((x) => x.remove()); document.getElementById('timeline').insertBefore(fresh, next); };
 `;
 
-/** @param {string} [variant] 'alt' = X 改了标记之后的时间线；'bare' = 真实页面的那种结构（没有任何标记）；'conv' = 分组对话（父帖在上、回复紧挨在下） */
+/** @param {string} [variant] 'alt' = X 改了标记之后的时间线；'bare' = 真实页面的那种结构（没有任何标记）；'conv' = 分组对话（父帖在上、回复紧挨在下）；'nested' = 转帖、引用套着两层 <article> 的 */
 export function xTimelinePage(variant) {
   const t = X_TL;
   const v = X_TL_CONV;
   const cells =
-    variant === 'conv'
+    variant === 'nested'
+      ? Object.values(X_TL_NESTED).map(bareCard).join('')
+      : variant === 'conv'
       ? Object.values(v)
           .map((c) => bareCard(c) + (c === v.farParent ? GAP : ''))
           .join('')

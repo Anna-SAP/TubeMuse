@@ -11,7 +11,7 @@ import { estimateXyzUsd } from '../../core/xyz';
 import { xyzPolishModel } from '../../services/xyz-service';
 import { subtitleTranslationModel } from '../../services/subtitle-service';
 import { browserSpeechEnv, detectLocal, installLocal, type LocalAvailability } from '../../services/speech';
-import { ENDPOINTS, SUNO_IMAGE_ORIGINS } from '../../config/endpoints';
+import { ENDPOINTS, SUNO_IMAGE_ORIGINS, X_MEDIA_ORIGINS } from '../../config/endpoints';
 import { BROWSER_NAME, IS_FIREFOX, SHORTCUTS_PAGE, SPEECH_PLATFORM } from '../../platform';
 import { authProblem, clearSecretFailure, oauthClientId, oauthRedirectUrl, type AuthStatus } from '../../services/auth';
 import { attemptView } from '../../services/auth-service';
@@ -956,19 +956,32 @@ function App() {
 
       <Section title="25. X 上下文解读" id="xcontext">
         <p class="muted small">
-          在 X 网页版（x.com）的首页时间线上：每张帖子卡片的操作栏上方贴一个类型徽章——独立帖 / 回复 / 引用 / 转发 / 串帖中段，判定只看页面结构（转发提示行、回复对象行、内嵌的引用卡片、头像上下的串帖连接线），不看正文；结构信号不够时标"未知"，页面结构认不出来时什么都不显示。
+          在 X 网页版（x.com）的首页时间线上：每张帖子卡片的操作栏上方贴一个类型徽章——独立帖 / 回复 / 引用 / 转帖 / 串帖中段；转帖里面那一条是回复、引用或串帖中段时并排两个（例如「转帖」「回复」）。判定只看页面结构（转发提示行、回复对象行、内嵌的引用卡片、头像上下的串帖连接线），不看正文；结构信号不够时标"未知"，页面结构认不出来时什么都不显示。
           徽章旁边有一个「解读」按钮：只有你点某一条时，才把那一条的正文、作者，和页面上读得到的引用原帖、回复对象、同一作者相邻的帖子发给大模型（花费记在"AI $"里，受每日预算约束），在那条帖子下面显示三项：在回应什么、梗或背景是什么（术语和机制讲清楚）、作者立场是什么（分主张、证据、未经核实的部分）。页面上没有的上下文会注明缺了什么。不随滚动自动解读，不批量解读。
         </p>
         <p class="muted small" data-testid="xcontext-model">
           解读现在用的模型：<code>{taskModel(settings, 'xContext').model}</code>（在上面"1. 大模型"的"X 帖子解读"那一项里改，可以换成 claude-sonnet-5-6 或 claude-haiku-5-5）。第一次点「解读」思考强度 {X_CONTEXT.effort.first}；结果下面的「重新解读」是深挖：同一个模型、思考强度升到 {X_CONTEXT.effort.deep}，慢一些、贵一些。都不联网核实，结果下面会注明。
         </p>
         <p class="muted small">
-          页面上的脚本不发任何网络请求，不点击 X 的任何按钮（不点赞、不关注、不发帖、不点"显示更多"、不展开串帖），不滚动页面，不碰登录状态。帖子链接、互动数据、图片和视频不发给大模型；前三项的解读结果只留在那个标签页的内存里，刷新就没了，不存本机。
+          页面上的脚本除了下面的"悬停预览原帖"那一种，不发任何网络请求；不点击 X 的任何按钮（不点赞、不关注、不发帖、不点"显示更多"、不展开串帖），不滚动页面，不碰登录状态。帖子链接、互动数据、图片和视频不发给大模型；前三项的解读结果只留在那个标签页的内存里，刷新就没了，不存本机。
         </p>
         <label class="inline">
           <input type="checkbox" data-testid="xcontext-enabled" checked={settings.xContext.enabled} onChange={(e) => updateSection('xContext', { enabled: e.currentTarget.checked })} />
           启用 X 上下文解读（关掉后时间线上的徽章和「解读」按钮都拿掉，脚本不再读时间线）
         </label>
+        <label class="inline">
+          <input
+            type="checkbox"
+            data-testid="xcontext-preview"
+            checked={settings.xContext.replyPreview}
+            disabled={!settings.xContext.enabled}
+            onChange={(e) => updateSection('xContext', { replyPreview: e.currentTarget.checked })}
+          />
+          悬停预览原帖（鼠标在「回复」徽章上停 {X_CONTEXT.peek.hoverMs / 1000} 秒，弹出它回复的那一条；关掉后页面脚本一个请求都不发）
+        </label>
+        <p class="muted small" data-testid="xcontext-preview-note">
+          预览里有原帖的作者、正文前 {X_CONTEXT.peek.maxChars} 字、第一张图和发布时间。原帖在这一页上显示过、并且和这条回复用竖线连着的，直接用，不发请求；否则由页面脚本向 x.com 取一次这条回复自己的帖子页（和你点开它时浏览器取的是同一个网址，用的是你在 X 的登录状态），从里面找出原帖。只在你停上去的时候取那一条，不预取、不批量；同一条只取一次，结果只在那个标签页的内存里。不带帖子内容出去，不用 Key，不调用付费的 X API，不花钱。取不到（已删除、受保护、认不出来）时写"原帖取不到"，给一个打开会话的链接，不猜。
+        </p>
         <h3>作者背景（第四项，联网搜索）</h3>
         <p class="muted small" data-testid="xcontext-author-note">
           点「解读」时另外查这条帖子的作者：这个人是谁（公开的职业身份、所属机构或代表作）、在 X 上主要以什么出名、口碑如何（只写有出处的公开评价和有可靠报道的争议），作为第四项「作者背景」显示在三项解读下面，附最多 {X_CONTEXT.author.maxSources}{' '}
@@ -1082,7 +1095,8 @@ function App() {
           注入 X 网页版（x.com）的上下文解读脚本只在首页时间线上工作：看每张帖子卡片的结构（有没有转发提示行、回复对象行、内嵌的引用卡片、头像上下的串帖连接线）来贴类型徽章，在卡片的操作栏上方放徽章和「解读」按钮。
           你点某一条的「解读」时，它读那一条的作者和正文，以及页面上已经有的引用原帖、回复对象、同一作者相邻的帖子，经扩展内部消息交给后台，由后台发给你选的大模型（{new URL(ENDPOINTS.anthropic).host} / {new URL(ENDPOINTS.openai).host}）。
           开着"作者背景"时，它另外把这条帖子作者的显示名和 @用户名交给后台，由大模型用服务方自带的联网搜索去查（搜索是服务方做的，扩展自己不连别的地址）；来源链接只在你点的时候由浏览器在新标签页打开。
-          它自己不发任何网络请求，不点击 X 的任何按钮，不滚动页面，不碰 Cookie 与本地存储；扩展不向 x.com 发任何请求（X 的数据仍只走官方 API）。
+          开着"悬停预览原帖"时，你的鼠标在「回复」徽章上停一会儿、而原帖没在这一页上显示过，它会向 x.com 同源取一次这条回复的帖子页（只有这一种请求，不带任何内容；原帖的第一张图由页面从 {X_MEDIA_ORIGINS[0]} 加载）。
+          除此之外它自己不发任何网络请求，不点击 X 的任何按钮，不滚动页面，不读写 Cookie 与本地存储；扩展的后台和侧边栏不向 x.com 发任何请求（X 的数据仍只走官方 API）。
         </p>
         <p class="muted small">
           故事不往任何网站常驻脚本：你点"读这个页面"（或在网页上右键「TubeMuse：讲讲这个故事」、按快捷键）时，把一个只读的读取函数放进当前标签页跑一次，读完就走。

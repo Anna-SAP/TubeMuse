@@ -78,10 +78,16 @@ export const EMAIL_PAGES: readonly string[] = ['https://mail.google.com/'];
 
 /**
  * X 网页版（2026-11-06 新增，见 DECISIONS §52）：片段录制脚本注入的页面。twitter.com 已全部跳到 x.com（当天实测），不用单独匹配。
- * 只用于内容脚本的 matches 与核对消息来源：扩展不向这个站点发任何请求，所以不在 ENDPOINTS（connect-src / host_permissions）里；
- * 官方 API 是另一个域名 api.x.com（ENDPOINTS.x）。
+ * 只用于内容脚本的 matches 与核对消息来源：扩展后台不向这个站点发任何请求，所以不在 ENDPOINTS（connect-src / host_permissions）里；
+ * 唯一的例外在页面脚本里：回复徽章的悬停预览，由页面脚本同源取一次帖子页（DECISIONS §128）。官方 API 是另一个域名 api.x.com（ENDPOINTS.x）。
  */
 export const X_PAGES: readonly string[] = ['https://x.com/'];
+
+/**
+ * 回复徽章的悬停预览里，原帖第一张图从哪儿加载（2026-12-24 新增，用户要求，见 DECISIONS §128）：只认 X 自己放帖子图片的域名。
+ * 图片由页面里的 <img> 加载（X 的页面本来就从这里加载图片），不进扩展的 CSP / connect-src / host_permissions。
+ */
+export const X_MEDIA_ORIGINS: readonly string[] = ['https://pbs.twimg.com'];
 
 /**
  * 酷播网页版（2026-11-10 新增，见 DECISIONS §54）：片段录制脚本注入的页面，只录播放页 /play/<ID>。

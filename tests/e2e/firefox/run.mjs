@@ -838,7 +838,7 @@ try {
     )
   );
   check(
-    xBadges[X_TL.standalone.el] === '独立帖' && xBadges[X_TL.quote.el] === '引用' && xBadges[X_TL.reply.el] === '回复' && xBadges[X_TL.repost.el] === '转发' && xBadges[X_TL.t2.el] === '串帖中段',
+    xBadges[X_TL.standalone.el] === '独立帖' && xBadges[X_TL.quote.el] === '引用' && xBadges[X_TL.reply.el] === '回复' && xBadges[X_TL.repost.el] === '转帖' && xBadges[X_TL.t2.el] === '串帖中段',
     `Firefox 里五种类型都认得出（连接线按位置和底色认）：${[X_TL.standalone.el, X_TL.quote.el, X_TL.reply.el, X_TL.repost.el, X_TL.t2.el].map((k) => xBadges[k]).join(' / ')}`,
   );
   check(xBadges[X_TL.ad.el] === '未知' && xBadges[X_TL.noAvatar.el] === '未知' && xBadges[X_TL.broken.el] === '', '抓到了但判定不了的标「未知」；抓取失败的那张没有徽章');
@@ -933,7 +933,7 @@ try {
   );
   const BK = X_TL_BARE;
   check(
-    bareBadges[BK.plain.el] === '独立帖' && bareBadges[BK.photo.el] === '独立帖' && bareBadges[BK.repost.el] === '转发' && bareBadges[BK.selfRepost.el] === '转发' && bareBadges[BK.reply.el] === '回复' && bareBadges[BK.t2.el] === '串帖中段' && bareBadges[BK.t3.el] === '回复' && bareBadges[BK.emojiName.el] === '独立帖',
+    bareBadges[BK.plain.el] === '独立帖' && bareBadges[BK.photo.el] === '独立帖' && bareBadges[BK.repost.el] === '转帖' && bareBadges[BK.selfRepost.el] === '转帖' && bareBadges[BK.reply.el] === '回复' && bareBadges[BK.t2.el] === '串帖中段' && bareBadges[BK.t3.el] === '回复' && bareBadges[BK.emojiName.el] === '独立帖',
     `Firefox 里不靠 X 的标记也认得出：${[BK.plain.el, BK.repost.el, BK.reply.el, BK.t2.el].map((k) => bareBadges[k]).join(' / ')}`,
   );
   check([BK.quoteAnchor.el, BK.quoteRole.el, BK.quotePlain.el, BK.quoteNoText.el].every((k) => bareBadges[k] === '引用'), '引用卡片的四种写法都认得出');

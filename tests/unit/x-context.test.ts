@@ -21,6 +21,7 @@ import {
   sanitizeXInterpretInput,
   sanitizeXInterpretReply,
   xBadgeTitle,
+  xBadges,
   xContextGaps,
   xCostNote,
   xDiagSummary,
@@ -28,6 +29,7 @@ import {
   xHandleFromHref,
   xInterpretable,
   xLinkKind,
+  xRepostNotice,
   xStatusHandleFromHref,
   xStatusIdFromAnyHref,
   xStatusIdFromHref,
@@ -63,7 +65,7 @@ describe('类型徽章：只凭 DOM 结构信号判定', () => {
     expect(classifyXCard(NONE).kind).toBe('standalone');
     expect(classifyXCard(sig({ replyRow: true })).kind).toBe('reply');
     expect(classifyXCard(sig({ quoteCard: true })).kind).toBe('quote');
-    expect(classifyXCard(sig({ repostContext: true })).kind).toBe('repost');
+    expect(classifyXCard(sig({ repostContext: true }))).toMatchObject({ kind: 'standalone', repost: true });
     expect(classifyXCard(sig({ connectorAbove: true, connectorBelow: true })).kind).toBe('thread-middle');
   });
 
@@ -74,8 +76,8 @@ describe('类型徽章：只凭 DOM 结构信号判定', () => {
     expect(first.basis.join()).toContain('头像下方有连接线');
   });
 
-  it('信号同时出现时的先后：转发 > 串帖中段 > 回复 > 引用', () => {
-    expect(classifyXCard(sig({ repostContext: true, quoteCard: true, replyRow: true, connectorAbove: true, connectorBelow: true })).kind).toBe('repost');
+  it('信号同时出现时的先后：串帖中段 > 回复 > 引用；是不是转帖另算，不盖过里面那一条的类型', () => {
+    expect(classifyXCard(sig({ repostContext: true, quoteCard: true, replyRow: true, connectorAbove: true, connectorBelow: true }))).toMatchObject({ kind: 'thread-middle', repost: true });
     expect(classifyXCard(sig({ connectorAbove: true, connectorBelow: true, replyRow: true, quoteCard: true })).kind).toBe('thread-middle');
     expect(classifyXCard(sig({ replyRow: true, quoteCard: true })).kind).toBe('reply');
     expect(classifyXCard(sig({ connectorAbove: true, quoteCard: true })).kind).toBe('reply');
@@ -93,7 +95,7 @@ describe('类型徽章：只凭 DOM 结构信号判定', () => {
     // 看到了就是看到了：没有头像也能认出引用、回复、转发
     expect(classifyXCard(sig({ connectorAbove: null, connectorBelow: null, quoteCard: true })).kind).toBe('quote');
     expect(classifyXCard(sig({ connectorAbove: null, connectorBelow: null, replyRow: true })).kind).toBe('reply');
-    expect(classifyXCard(sig({ permalink: false, repostContext: true })).kind).toBe('repost');
+    expect(classifyXCard(sig({ permalink: false, repostContext: true }))).toMatchObject({ kind: 'unknown', repost: true });
   });
 
   it('作者栏上方有一行认不出的提示（可能是没认出来的转发提示）：不敢说是独立帖，标未知；有别的信号时照常判定', () => {
@@ -107,10 +109,36 @@ describe('类型徽章：只凭 DOM 结构信号判定', () => {
 
   it('信号里没有任何来自正文的东西；每种类型都有标签，悬停提示写明"只看页面结构"', () => {
     expect(Object.keys(NONE).sort()).toEqual(['borrowedAbove', 'borrowedBelow', 'connectorAbove', 'connectorBelow', 'connectorDoubt', 'permalink', 'quoteCard', 'replyRow', 'repostContext', 'strayContext']);
-    expect(X_KIND_LABEL).toEqual({ standalone: '独立帖', reply: '回复', quote: '引用', repost: '转发', 'thread-middle': '串帖中段', unknown: '未知' });
+    expect(X_KIND_LABEL).toEqual({ standalone: '独立帖', reply: '回复', quote: '引用', 'thread-middle': '串帖中段', unknown: '未知' });
     expect(X_THREAD_MIDDLE_HINT).toBe('这是串帖中间一条');
     expect(xBadgeTitle(classifyXCard(sig({ quoteCard: true })))).toBe('TubeMuse：引用。只看页面结构，不看正文——有内嵌的引用卡片');
     expect(xBadgeTitle(classifyXCard(sig({ permalink: false })))).toContain('类型判定不了');
+  });
+
+  // 2026-12-24 真实 x.com/home：Riley Brown 转发的、Elon Musk 回复他的那一条只标了「回复」（DECISIONS §127）
+  it('转帖卡片并排两个徽章：外层「转帖」，里面是回复 / 引用 / 串帖中段（或判定不了）再加一个；里面是独立帖只有「转帖」', () => {
+    const labels = (over: Partial<XCardSignals>) => xBadges(classifyXCard(sig(over))).map((b) => b.label);
+    expect(labels({ repostContext: true })).toEqual(['转帖']);
+    expect(labels({ repostContext: true, replyRow: true })).toEqual(['转帖', '回复']);
+    expect(labels({ repostContext: true, quoteCard: true })).toEqual(['转帖', '引用']);
+    expect(labels({ repostContext: true, connectorAbove: true, connectorBelow: true })).toEqual(['转帖', '串帖中段']);
+    expect(labels({ repostContext: true, connectorAbove: null, connectorDoubt: 'avatar' })).toEqual(['转帖', '未知']);
+    // 不是转帖的照旧一个
+    expect(labels({})).toEqual(['独立帖']);
+    expect(labels({ replyRow: true, quoteCard: true })).toEqual(['回复']);
+    expect(labels({ strayContext: true })).toEqual(['未知']);
+    expect(xBadgeTitle(classifyXCard(sig({ repostContext: true, replyRow: true })))).toBe('TubeMuse：转帖 + 回复。只看页面结构，不看正文——卡片顶上有转发提示行；有回复对象行');
+    expect(xBadgeTitle(classifyXCard(sig({ repostContext: true })))).toBe('TubeMuse：转帖。只看页面结构，不看正文——卡片顶上有转发提示行；没有回复对象行、引用卡片，头像上方也没有连接线');
+  });
+
+  it('"某某 已转帖"：几种界面语言都认得出，拆得出名字；别的提示行不算', () => {
+    expect(xRepostNotice('Riley Brown 已转帖')).toEqual({ repost: true, name: 'Riley Brown' });
+    expect(xRepostNotice('Alex V.\u00a0已转帖')).toEqual({ repost: true, name: 'Alex V.' });
+    expect(xRepostNotice(' Riley Brown  reposted ')).toEqual({ repost: true, name: 'Riley Brown' });
+    expect(xRepostNotice('某人 已轉發')).toEqual({ repost: true, name: '某人' });
+    expect(xRepostNotice('だれかさんがリポストしました')).toEqual({ repost: true, name: 'だれか' });
+    expect(xRepostNotice('已转帖')).toEqual({ repost: true, name: '' });
+    for (const t of ['已置顶', 'Pinned', '转帖研究所', 'unreposted', '推广', '']) expect(xRepostNotice(t), t).toEqual({ repost: false, name: t });
   });
 });
 
@@ -255,7 +283,7 @@ describe('连接线从头像后面穿过去的、相邻卡片互相补足的', (
 
   it('引用、转发不受影响：对出来的线只在没有更强的信号时才决定类型', () => {
     const [, second] = reconcileXConnectors([p(false, true, false), p(false, false)]);
-    expect(kind(second!, { repostContext: true }).kind).toBe('repost');
+    expect(kind(second!, { repostContext: true })).toMatchObject({ kind: 'reply', repost: true });
     // 接在别人下面、又带着引用卡片：是回复（和自己测到上方的线时一样）
     expect(kind(second!, { quoteCard: true }).kind).toBe('reply');
     expect(classifyXCard(sig({ quoteCard: true })).kind).toBe('quote');
@@ -319,7 +347,7 @@ describe('解读时带上哪几条：只取已经在页面上、用连接线连�
 });
 
 const post = (text: string, handle = 'author', name = '作者') => ({ author: { name, handle }, text, truncated: false, media: false });
-const input = (over: Partial<XInterpretInput> = {}): XInterpretInput => ({ kind: 'standalone', post: post('正文'), replyHandles: [], parentMissing: false, nextMissing: false, threadBefore: [], threadAfter: [], ...over });
+const input = (over: Partial<XInterpretInput> = {}): XInterpretInput => ({ kind: 'standalone', repost: false, post: post('正文'), replyHandles: [], parentMissing: false, nextMissing: false, threadBefore: [], threadAfter: [], ...over });
 
 describe('页面交来的解读请求：当不可信输入校验', () => {
   it('不成形的一律不要', () => {
@@ -441,6 +469,7 @@ describe('提示词：缺的上下文明确写出来，只发该发的', () => {
   it('引用、回复对象、转发者、串帖在 DOM 里有才带', () => {
     const full = input({
       kind: 'thread-middle',
+      repost: true,
       reposter: { name: '转发的人', handle: 'rt' },
       quote: { ...post('被引用的原帖', 'quoted', 'Q'), media: true },
       replyHandles: ['someone'],
@@ -450,11 +479,32 @@ describe('提示词：缺的上下文明确写出来，只发该发的', () => {
     });
     const gaps = xContextGaps(full);
     const d = parse(buildXContextPrompt(full, gaps).user);
-    expect(d.type).toBe('串帖中段');
+    expect(d.type).toBe('转帖 + 串帖中段');
     expect(d.repostedBy).toBe('转发的人（@rt）');
+    expect(d.originalAuthor).toBe('作者（@author）');
+    expect(d.innerType).toBe('串帖中段');
     expect(d.quote).toEqual({ author: 'Q（@quoted）', text: '被引用的原帖', media: '带图片 / 视频，内容没有读' });
     expect(d.replyTo).toEqual({ handles: ['@someone'], post: { author: 'S（@someone）', text: '别人的上一条' } });
     expect(d.thread).toEqual({ note: '同一作者、在页面上和这一条连着的帖子（按页面顺序）', before: [], after: ['下一条', '再下一条'] });
+  });
+
+  it('转帖两层都带上：谁转发的、原作者是谁、里面那一条是什么、在回复谁；提示词写明转发不代表转发者的立场（DECISIONS §127）', () => {
+    const rt = input({ kind: 'reply', repost: true, reposter: { name: 'Riley', handle: 'riley' }, post: post('It will be', 'elon', 'Elon'), replyHandles: ['riley'] });
+    const { system, user } = buildXContextPrompt(rt, xContextGaps(rt));
+    const d = parse(user);
+    expect(d).toMatchObject({ type: '转帖 + 回复', repostedBy: 'Riley（@riley）', originalAuthor: 'Elon（@elon）', innerType: '回复', replyTo: { handles: ['@riley'] } });
+    expect(system).toContain('转发本身不代表转发者的立场');
+    expect(system).toContain('不是转发者在回复谁');
+    // 里面是独立帖
+    expect(parse(buildXContextPrompt(input({ repost: true, reposter: { name: 'R', handle: 'r' } }), []).user)).toMatchObject({ type: '转帖', innerType: '独立帖' });
+    // 认出是转帖、没读到是谁：照实写
+    const anon = input({ repost: true });
+    expect(xContextGaps(anon)).toEqual(['这是一条转帖，但没读到是谁转发的']);
+    expect(parse(buildXContextPrompt(anon, []).user).repostedBy).toBe('（没读到转发者）');
+    // 不是转帖的，页面就算交来转发者也不要
+    expect(sanitizeXInterpretInput({ kind: 'reply', post: post('a'), reposter: { name: 'R', handle: 'r' } })).toMatchObject({ repost: false });
+    expect(sanitizeXInterpretInput({ kind: 'reply', post: post('a'), reposter: { name: 'R', handle: 'r' } })?.reposter).toBeUndefined();
+    expect(sanitizeXInterpretInput({ kind: 'reply', repost: true, post: post('a'), reposter: { name: 'R', handle: 'r' } })).toMatchObject({ repost: true, reposter: { name: 'R', handle: 'r' } });
   });
 
   it('上面连着的是同一作者：算串帖的上一条（排在上文最后），不重复发', () => {
@@ -519,7 +569,7 @@ describe('解读的结果：固定三行', () => {
 
 describe('设置与任务', () => {
   it('默认开着；旧的设置里没有这一项时补上默认值，关掉的保持关掉', () => {
-    expect(DEFAULT_SETTINGS.xContext).toEqual({ enabled: true, authorBackground: true });
+    expect(DEFAULT_SETTINGS.xContext).toEqual({ enabled: true, authorBackground: true, replyPreview: true });
     expect(mergeSettings(undefined).xContext.enabled).toBe(true);
     expect(mergeSettings({ llm: { provider: 'openai' } }).xContext.enabled).toBe(true);
     expect(mergeSettings({ xContext: { enabled: false } }).xContext.enabled).toBe(false);
@@ -695,16 +745,18 @@ describe('X 上下文解读：检查 X 页面', () => {
     enabled: true,
     timeline: true,
     articles: 8,
+    nested: 2,
     marked: 8,
     read: 8,
     badges: 8,
     missing: { author: 0, anchor: 0, error: 0 },
     author: { mark: 8, link: 0 },
     anchor: { group: 8, buttons: 0, column: 0 },
-    kinds: { standalone: 4, reply: 1, quote: 1, repost: 1, 'thread-middle': 1, unknown: 0 },
+    kinds: { standalone: 4, reply: 2, quote: 1, 'thread-middle': 1, unknown: 0 },
+    dual: { reply: 1, quote: 0, 'thread-middle': 0, unknown: 0 },
     noAvatar: 0,
     noText: 0,
-    signals: { repost: 1, reply: 1, quote: 1, above: 2, below: 2, stray: 0 },
+    signals: { repost: 2, reply: 2, quote: 1, above: 2, below: 2, stray: 0 },
     connectors: { adjacent: 7, borrowedAbove: 1, borrowedBelow: 0, doubt: { avatar: 0, suspect: 0, neighbor: 0 }, drawn: { block: 2, border: 0, gradient: 0, pseudo: 0, outside: 0 } },
     placeErrors: 0,
     lastError: '',
@@ -747,6 +799,8 @@ describe('X 上下文解读：检查 X 页面', () => {
       author: 'x',
       anchor: { group: 3, buttons: 1, column: Number.NaN },
       kinds: { standalone: 2, bogus: 9 },
+      nested: 4.2,
+      dual: { reply: 2, quote: 'x', standalone: 5 },
       noAvatar: 1,
       noText: 2.9,
       signals: { repost: 3, quote: '2', stray: -1 },
@@ -760,13 +814,15 @@ describe('X 上下文解读：检查 X 页面', () => {
       enabled: true,
       timeline: true,
       articles: 12,
+      nested: 4,
       marked: 0,
       read: 0,
       badges: 9999,
       missing: { author: 2, anchor: 0, error: 0 },
       author: { mark: 0, link: 0 },
       anchor: { group: 3, buttons: 1, column: 0 },
-      kinds: { standalone: 2, reply: 0, quote: 0, repost: 0, 'thread-middle': 0, unknown: 0 },
+      kinds: { standalone: 2, reply: 0, quote: 0, 'thread-middle': 0, unknown: 0 },
+      dual: { reply: 2, quote: 0, 'thread-middle': 0, unknown: 0 },
       noAvatar: 1,
       noText: 2,
       signals: { repost: 3, reply: 0, quote: 0, above: 0, below: 0, stray: 0 },
@@ -806,7 +862,7 @@ describe('X 上下文解读：检查 X 页面', () => {
     expect(threw.verdict).toContain('往页面上放的时候出错了');
     expect(threw.lines).toContain('页面上现有的徽章：0 个；放徽章时出错 5 次（最近一次：HierarchyRequestError: x）');
     // 正常
-    const TAIL = '徽章的类型和你看到的对不上时（比如转发的标成了独立帖），把下面这份结果发给开发者。';
+    const TAIL = '徽章的类型和你看到的对不上时（比如转帖的标成了独立帖），把下面这份结果发给开发者。';
     expect(xDiagSummary(report())).toMatchObject({ ok: true, verdict: `正常：这一页有 8 个徽章。${TAIL}` });
     expect(xDiagSummary(report({ read: 7, badges: 7, missing: { author: 1, anchor: 0, error: 0 } })).verdict).toBe(`正常：这一页有 7 个徽章；另有 1 张读不出骨架（广告之外还有的话，把下面这份结果发给开发者）。${TAIL}`);
     // 真实页面（2026-12-22）：卡片不带 X 的标记，作者全靠帖子链接认——这是正常情况，不再当成"备用办法"提醒
@@ -816,7 +872,7 @@ describe('X 上下文解读：检查 X 页面', () => {
     expect(fallback.ok).toBe(true);
     expect(fallback.verdict).toContain('其中 3 张的操作栏是靠备用办法认出来的');
     // 徽章有了，但多数判定不了：结构信号认不全
-    const blind = xDiagSummary(report({ kinds: { standalone: 2, reply: 0, quote: 0, repost: 0, 'thread-middle': 0, unknown: 6 } }));
+    const blind = xDiagSummary(report({ kinds: { standalone: 2, reply: 0, quote: 0, 'thread-middle': 0, unknown: 6 } }));
     expect(blind.ok).toBe(false);
     expect(blind.verdict).toContain('8 张里有 6 张判定不了（未知）');
   });
@@ -824,15 +880,17 @@ describe('X 上下文解读：检查 X 页面', () => {
   it('明细和整份文字：每一步各几张，带版本号', () => {
     const d = report({ articles: 9, read: 8, missing: { author: 0, anchor: 1, error: 0 }, author: { mark: 7, link: 1 }, anchor: { group: 6, buttons: 1, column: 1 }, noAvatar: 2 });
     const lines = xDiagSummary(d).lines;
-    expect(lines).toContain('页面上的帖子卡片（<article>）：9 张，其中带 X 的卡片标记的 8 张');
+    expect(lines).toContain('页面上的帖子卡片（<article>）：9 张，其中带 X 的卡片标记的 8 张、里面还套着一层 <article> 的 2 张');
     expect(lines).toContain('读出骨架的：8 张；读不出的：1 张（认不出作者 0、找不到放徽章的位置 1、读的时候出错 0）');
     expect(lines).toContain('作者怎么认的：X 的作者栏标记 7 张，帖子链接 1 张');
     expect(lines).toContain('徽章放在哪儿：操作栏上方 6 张，靠按钮认出的操作栏上方 1 张，卡片内容末尾 1 张');
-    expect(lines).toContain('类型：独立帖 4、回复 1、引用 1、转发 1、串帖中段 1、未知 0；看不出头像上方有没有连接线的 2 张，没找到正文的 0 张');
+    expect(lines).toContain('类型（转帖按里面那一条算）：独立帖 4、回复 2、引用 1、串帖中段 1、未知 0；看不出头像上方有没有连接线的 2 张，没找到正文的 0 张');
     // 连接线的明细（DECISIONS §122）：有几张是靠相邻卡片对出来的、看不出来是为什么、线是怎么画的
     expect(lines).toContain('连接线：和上一张卡片紧挨着的 7 张；上方的连接靠上一张卡片对出来的 1 张，下方的连接靠下一张对出来的 0 张；看不出来的原因：没找到头像 0 张、那个位置上有认不出的东西 0 张、上一张看不出来 0 张');
     expect(lines).toContain('连接线怎么画的：卡片里的细块 2 张、块的边线 0 张、渐变背景 0 张、伪元素 0 张、画在卡片外面 0 张');
-    expect(lines).toContain('结构信号：转发提示行 1 张、回复对象行 1 张、引用卡片 1 张、头像上方连接线 2 张、下方连接线 2 张、认不出的提示行 0 张');
+    // 双标签的卡片数（DECISIONS §127）
+    expect(lines).toContain('转帖：2 张，其中带两个徽章的 1 张（转帖 + 回复 1、转帖 + 引用 0、转帖 + 串帖中段 0、转帖 + 未知 0），只有「转帖」的 1 张');
+    expect(lines).toContain('结构信号：转发提示行 2 张、回复对象行 2 张、引用卡片 1 张、头像上方连接线 2 张、下方连接线 2 张、认不出的提示行 0 张');
     expect(lines).toContain('页面上现有的徽章：8 个；放徽章时出错 0 次');
     const text = xDiagText(d, '0.1.0.104');
     expect(text.split('\n')[0]).toBe('TubeMuse 0.1.0.104「X 上下文解读」检查结果（不含帖子的文字、用户名和链接）');

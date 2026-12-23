@@ -1,11 +1,14 @@
 // X 网页版时间线的「上下文解读」（2026-12-21 新增，见 DECISIONS §118）。只在首页时间线上工作。
-// 1. 类型徽章：每张帖子卡片的操作栏上方贴一个小标签——独立帖 / 回复 / 引用 / 转发 / 串帖中段 / 未知。
+// 1. 类型徽章：每张帖子卡片的操作栏上方贴一个小标签——独立帖 / 回复 / 引用 / 转帖 / 串帖中段 / 未知。
+//    （2026-12-24 起两层分开，DECISIONS §127：外层是转帖就有「转帖」，里面那一条是回复 / 引用 / 串帖中段再并排加一个）
 //    这个脚本只抓 DOM 结构信号（转发提示行、回复对象行、内嵌引用卡片、头像上下的串帖连接线、帖子链接），
 //    判定是 core/x-context.ts 里的纯函数（classifyXCard），不看正文。
 // 2. 手动解读：徽章旁边一个「解读」按钮。只有你点某一条时，才读那一条的作者和正文，以及页面上已经有的引用原帖、回复对象、
 //    同一作者相邻的帖子，交给扩展后台调一次大模型；三行结果显示在那条帖子下面（操作栏上方）。不随滚动自动解读，不批量解读。
 // 3. 串帖提示：判定为串帖中段时，徽章旁写"这是串帖中间一条"；解读时带上同一作者相邻的、已经渲染在页面上的帖子。
-// 红线（构建时检查）：不发任何网络请求、不读写 Cookie / 页面存储、不点击或模拟点击 X 的任何按钮（不展开串帖、不点"显示更多"）、
+// 4. 回复预览（2026-12-24，DECISIONS §128）：鼠标在「回复」徽章上停满 0.4 秒，弹出它回复的那一条。先用这一页上已经显示过的卡片；没有才
+//    同源取一次这条回复自己的帖子页（x.com 上的 GET，不带任何帖子内容），从里面找出它接的那一条。设置里可以关掉。
+// 红线（构建时检查）：除了第 4 条那一处之外不发任何网络请求、不读写 Cookie / 页面存储、不点击或模拟点击 X 的任何按钮（不展开串帖、不点"显示更多"）、
 // 不滚动页面、不写扩展存储；写页面只用 createElement + textContent，自己的东西放在 Shadow DOM 里。
 // X 的页面结构会变：所有选择器集中在下面的 SEL；抓不到卡片骨架（作者、放徽章的位置）或读的时候出错，就不显示徽章，
 // 不报错、不往控制台写任何东西（用户 2026-12-21 定的）。抓到了骨架但信号不够判定的，显示「未知」。
@@ -27,12 +30,14 @@
 // 读过的卡片记着不重读，但这几样变了就重读：卡片里的 DOM / class / style / 链接 / 文字、帖子链接、卡片和头像的大小位置、紧挨着的是哪一张。
 
 import { DEFAULT_SETTINGS, X_CONTEXT } from '../config/defaults';
-import { X_PAGES } from '../config/endpoints';
+import { X_MEDIA_ORIGINS, X_PAGES } from '../config/endpoints';
+import { formatDateTime } from '../core/time';
 import { X_AUTHOR_LABEL, X_AUTHOR_MSG, sanitizeXAuthorReply, xAuthorDiagNote, xAuthorKey, xAuthorNote, xAuthorTtlMs, xAuthorWhyNote, type XAuthorReply } from '../core/x-author';
 import {
   X_CONTEXT_MSG,
   X_INTERPRET_LINES,
   X_KIND_LABEL,
+  X_REPOST_LABEL,
   X_THREAD_MIDDLE_HINT,
   classifyXCard,
   connectorParts,
@@ -41,9 +46,12 @@ import {
   reconcileXConnectors,
   sanitizeXInterpretReply,
   xBadgeTitle,
+  xBadges,
   xCostNote,
   xHandleFromHref,
   xLinkKind,
+  xLinked,
+  xRepostNotice,
   xStatusHandleFromHref,
   xStatusIdFromAnyHref,
   xStatusIdFromHref,
@@ -60,11 +68,12 @@ import {
   type XInterpretReply,
   type XPostText,
 } from '../core/x-context';
+import { parseXReplyParent, xPeekImage, xPeekText, xPostedAt, type XPeekPost, type XPeekResult } from '../core/x-reply-peek';
 
 // ── 选择器：X 改版时只改这里 ──
 
 const SEL = {
-  /** 时间线上的一张帖子卡片：任何 <article>（读得出骨架的才算数） */
+  /** 时间线上的一张帖子卡片：最外层的 <article>（读得出骨架的才算数；转帖、引用的里面还套着一层，见 topCard） */
   card: 'article',
   /** X 给帖子卡片打的标记：不靠它认卡片，只在检查结果里数一下还在不在 */
   cardMark: 'article[data-testid="tweet"]',
@@ -91,6 +100,8 @@ const SEL = {
   time: 'time',
   /** 图片、视频、链接卡片的标记（只看在不在） */
   media: '[data-testid="tweetPhoto"], [data-testid="videoPlayer"], [data-testid="card.wrapper"]',
+  /** 没有标记的正文块（几个字的正文，X 认不出语言时不带 lang）：只给回复预览用 */
+  plainText: 'div[dir="auto"]:not([lang])',
   /** 没有标记时：够大的图、视频（只看在不在） */
   picture: 'img, video',
   link: 'a[href]',
@@ -106,6 +117,18 @@ const SEL = {
 
 const ATTR = 'data-tubemuse';
 const HOST = 'x-context';
+
+/**
+ * 真实页面上（2026-12-24 实测，DECISIONS §127）转帖和引用都是两层 <article> 套着：转帖的外层放着"某某 已转帖"那一行，里层才是帖子；
+ * 引用的里层是被引用的那一条。一张卡片 = 最外层的那个 <article>：里外当成两张各认各的，里层看不到转发提示行，会把外层的徽章盖掉。
+ */
+function topCard(e: Element | null): HTMLElement | undefined {
+  let top: HTMLElement | undefined;
+  for (let a = e?.closest<HTMLElement>(SEL.card); a; a = a.parentElement?.closest<HTMLElement>(SEL.card)) top = a;
+  return top;
+}
+/** root 里的卡片（最外层的），按页面顺序 */
+const cardsIn = (root: ParentNode): HTMLElement[] => [...root.querySelectorAll<HTMLElement>(SEL.card)].filter((a) => !a.parentElement?.closest(SEL.card));
 
 type XContextSettings = typeof DEFAULT_SETTINGS.xContext;
 let settings: XContextSettings = { ...DEFAULT_SETTINGS.xContext };
@@ -148,6 +171,7 @@ interface CardRead {
   /** 帖子 ID（来自带发布时间的帖子链接）；广告没有 */
   id: string | undefined;
   author: XAuthor;
+  /** 转发者：认出了转发提示行、但没读到名字和用户名时是空的那种 */
   reposter: XAuthor | undefined;
   replyHandles: string[];
 }
@@ -477,14 +501,16 @@ function readCard(article: HTMLElement, miss?: (why: Miss) => void): CardRead | 
     anchorVia = 'column';
   }
 
-  // 转发提示行："某某 已转帖"，本身是（或包着）一个指向转发者主页的链接。X 的标记 → 没有标记时：作者栏前面带文字的主页链接
+  // 转发提示行："某某 已转帖"。依次：X 的标记（里面或外面有指向转发者主页的链接）→ 作者栏前面带文字的主页链接 →
+  // 都没有链接时，那一行的文字本身就是"……已转帖"这种提示（只认这句界面文字，不看正文）。前一种没取到用户名就接着试后一种（DECISIONS §127）
   let reposter: XAuthor | undefined;
   const social = [...article.querySelectorAll(SEL.socialContext)].find(own);
   let socialLink = social ? (social.closest<HTMLAnchorElement>(SEL.link) ?? social.querySelector<HTMLAnchorElement>(SEL.link)) : null;
   if (social) {
     const handle = socialLink ? handleOf(socialLink) : undefined;
-    if (handle) reposter = { name: squash(readText(social.querySelector('span span') ?? null)), handle };
-  } else {
+    if (handle) reposter = { name: xRepostNotice(readText(social.querySelector('span span') ?? social)).name, handle };
+  }
+  if (!reposter) {
     socialLink = [...article.querySelectorAll<HTMLAnchorElement>(SEL.link)].find((a) => own(a) && !a.contains(head) && follows(a, head) && !!handleOf(a) && !!(a.textContent ?? '').trim()) ?? null;
     const handle = socialLink ? handleOf(socialLink) : undefined;
     if (socialLink && handle) {
@@ -492,15 +518,26 @@ function readCard(article: HTMLElement, miss?: (why: Miss) => void): CardRead | 
       const first = document.createTreeWalker(socialLink, NodeFilter.SHOW_TEXT);
       let name = '';
       for (let n = first.nextNode(); n && !name; n = first.nextNode()) name = squash(n.nodeValue ?? '');
-      reposter = { name, handle };
+      // 真实页面上名字和"已转帖"是同一段文字：把提示语去掉
+      reposter = { name: xRepostNotice(name).name, handle };
     }
   }
-  // 作者栏上方别的带文字的东西：认不出的提示行（只看有没有，不读它写了什么）
+  // 作者栏上方别的带文字的东西：是"……已转帖"就算转发提示（没有链接，只有名字），否则是认不出的提示行
   let stray = false;
   const before = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
   for (let n = before.nextNode(); n && !head.contains(n) && follows(n, head); n = before.nextNode()) {
     const p = n.parentElement;
-    if (!p || !(n.nodeValue ?? '').trim() || !own(p) || (social?.contains(p) ?? false) || (socialLink?.contains(p) ?? false)) continue;
+    if (!p || !(n.nodeValue ?? '').trim() || !own(p) || (reposter && ((social?.contains(p) ?? false) || (socialLink?.contains(p) ?? false)))) continue;
+    if (!reposter) {
+      // 名字和提示语可能分在两段里：往外取到还没碰到作者栏的最大一块，整行一起看
+      let row: Element = p;
+      while (row.parentElement && row.parentElement !== article && !row.parentElement.contains(head)) row = row.parentElement;
+      const notice = xRepostNotice(readText(row));
+      if (notice.repost) {
+        reposter = { name: notice.name, handle: '' };
+        break;
+      }
+    }
     stray = true;
     break;
   }
@@ -607,7 +644,7 @@ function cellOf(article: HTMLElement, height: number): Element {
   let cell: Element = article;
   for (let i = 0; i < X_CONTEXT.cellClimbMax; i++) {
     const up = cell.parentElement;
-    if (!up || up === document.body || up.querySelectorAll(SEL.card).length !== 1 || up.getBoundingClientRect().height - height > X_CONTEXT.adjacentGapMaxPx) break;
+    if (!up || up === document.body || cardsIn(up).length !== 1 || up.getBoundingClientRect().height - height > X_CONTEXT.adjacentGapMaxPx) break;
     cell = up;
   }
   return cell;
@@ -684,7 +721,7 @@ function survey(articles: readonly HTMLElement[], reads: readonly (CardRead | un
 
 /** 页面上现在的卡片，全部重新读一遍（你点「解读」时、「检查 X 页面」时；读一张出错不影响别的） */
 function readAll(miss?: (index: number, why: Miss | 'error') => void): { articles: HTMLElement[]; reads: (CardRead | undefined)[]; views: CardView[] } {
-  const articles = [...document.querySelectorAll<HTMLElement>(SEL.card)];
+  const articles = cardsIn(document);
   const reads = articles.map((article, index) => {
     try {
       return readCard(article, (why) => miss?.(index, why));
@@ -716,6 +753,7 @@ function buildInput(views: readonly CardView[], index: number): XInterpretInput 
   return {
     kind: v.verdict.kind,
     post,
+    repost: v.verdict.repost,
     ...(c.reposter ? { reposter: c.reposter } : {}),
     ...(quote ? { quote } : {}),
     replyHandles: c.replyHandles,
@@ -792,12 +830,220 @@ function lookupAuthor(author: XAuthor, postId: string, retry: boolean, fresh = f
     });
 }
 
+// ── 回复徽章的悬停预览（DECISIONS §128）──
+// 只在鼠标停满 hoverMs 之后才动：先看这一页上显示过的卡片（零请求），没有才取一次。不预取、不批量、不重复取。都只在这个标签页的内存里
+
+/** 这一页上显示过的帖子（帖子 ID → 预览要用的几样）；关掉预览就不记 */
+const posts = new Map<string, XPeekPost>();
+/** 回复 → 它接的那一条：只记页面上用连接线紧挨着连在一起的（和「解读」找父帖是同一个依据） */
+const parents = new Map<string, string>();
+type PeekState = { status: 'pending' } | { status: 'done'; result: XPeekResult } | { status: 'failed'; at: number };
+/** 取过的（回复的帖子 ID → 结果） */
+const peeks = new Map<string, PeekState>();
+
+function keep<V>(map: Map<string, V>, key: string, value: V, max: number): void {
+  map.delete(key);
+  map.set(key, value);
+  for (const k of map.keys()) {
+    if (map.size <= max) break;
+    map.delete(k);
+  }
+}
+
+/** 一张卡片 → 预览要用的几样；读不到文字也没有图时返回 undefined（不拿空的当原帖） */
+function toPeekPost(c: CardRead): XPeekPost | undefined {
+  if (!c.id || !c.author.handle) return undefined;
+  const own = (e: Element): boolean => !(c.quote?.contains(e) ?? false) && !e.closest(`[${ATTR}]`) && !c.head.contains(e) && !(c.bar?.contains(e) ?? false);
+  const text = c.text ?? [...c.article.querySelectorAll(SEL.plainText)].find((e) => own(e) && follows(c.head, e) && !e.closest('a, button'));
+  const body = xPeekText(readText(text));
+  const image = [...c.article.querySelectorAll<HTMLImageElement | HTMLVideoElement>(SEL.picture)]
+    .filter(own)
+    .map((e) => xPeekImage(e instanceof HTMLImageElement ? e.currentSrc || e.src : e.poster, X_MEDIA_ORIGINS))
+    .find((u) => !!u);
+  return body || image ? { id: c.id, name: c.author.name, handle: c.author.handle, text: body, image: image ?? '', at: xPostedAt(c.id) } : undefined;
+}
+
+/** 每一轮扫描之后：记下新出现的卡片，和哪条回复接着哪一条 */
+function rememberPosts(views: readonly CardView[]): void {
+  if (!settings.replyPreview) return;
+  const at = (v: CardView) => ({ handle: v.card.author.handle, connectorAbove: v.signals.connectorAbove === true, connectorBelow: v.signals.connectorBelow === true, adjacentToPrev: v.adjacentToPrev });
+  views.forEach((v, i) => {
+    const id = v.card.id;
+    if (!id) return;
+    if (!posts.has(id)) {
+      const p = toPeekPost(v.card);
+      if (p) keep(posts, id, p, X_CONTEXT.peek.maxPosts);
+    }
+    const prev = views[i - 1];
+    if (!prev?.card.id || !xLinked(at(prev), at(v))) return;
+    // 写着"回复 @某某"、而上面那条不是这个人发的：对不上，不当成原帖
+    const to = v.card.replyHandles.map((h) => h.toLowerCase());
+    if (!to.length || to.includes(prev.card.author.handle.toLowerCase())) keep(parents, id, prev.card.id, X_CONTEXT.peek.maxPosts);
+  });
+}
+
+/** 现在开着的预览：哪一块、为哪条帖子 */
+let peeking: { ui: Ui; id: string } | undefined;
+let peekTimer: ReturnType<typeof setTimeout> | undefined;
+let unpeekTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** 只收起开着的这一张；正在等满时间的另一个徽章照常等（从一个徽章挪到另一个、中间页面滚了一下时，不能把后一个也作废） */
+function closePeek(): void {
+  clearTimeout(unpeekTimer);
+  const p = peeking?.ui.peek;
+  peeking = undefined;
+  if (p?.matches(':popover-open')) p.hidePopover();
+}
+
+/** 关掉预览：收起来，记着的都丢掉 */
+function forgetPeeks(): void {
+  clearTimeout(peekTimer);
+  closePeek();
+  posts.clear();
+  parents.clear();
+  peeks.clear();
+}
+
+/** 只认真的鼠标 / 触控笔（页面脚本造的事件、手指点一下带出来的不算） */
+function peekEnter(ui: Ui, e: PointerEvent): void {
+  if (dead || !e.isTrusted || e.pointerType === 'touch' || !settings.replyPreview || ui.badge.dataset.peek === undefined || !ui.id) return;
+  const id = ui.id;
+  // 回到开着的这一张：不收了。去的是别的徽章：开着的那张照常收，不等新的弹出来
+  if (peeking?.ui === ui && peeking.id === id) return clearTimeout(unpeekTimer);
+  clearTimeout(peekTimer);
+  peekTimer = setTimeout(() => {
+    if (dead || !alive() || !settings.replyPreview || !ui.host.isConnected || ui.id !== id) return;
+    closePeek();
+    peeking = { ui, id };
+    requestParent(ui, id);
+    paintPeek();
+  }, X_CONTEXT.peek.hoverMs);
+}
+
+/** 移开：没满时间的作废；已经弹出来的稍等一下再收，来得及移进预览里 */
+function peekLeave(ui: Ui): void {
+  clearTimeout(peekTimer);
+  if (peeking?.ui !== ui) return;
+  clearTimeout(unpeekTimer);
+  unpeekTimer = setTimeout(closePeek, X_CONTEXT.peek.leaveMs);
+}
+
+/** 这一页上显示过的原帖 */
+const localParent = (id: string): XPeekPost | undefined => posts.get(parents.get(id) ?? '');
+
+/** 需要的话取一次：显示过原帖的、取过的、正在取的都不再取；上次没取成的隔一会儿才重试 */
+function requestParent(ui: Ui, id: string): void {
+  const known = peeks.get(id);
+  if (localParent(id) || known?.status === 'pending' || known?.status === 'done' || (known && Date.now() - known.at < X_CONTEXT.peek.retryMs)) return;
+  keep(peeks, id, { status: 'pending' }, X_CONTEXT.peek.maxResults);
+  void fetchParent(ui.href, id)
+    .catch(() => undefined)
+    .then((result) => {
+      if (dead || !settings.replyPreview) return;
+      keep(peeks, id, result ? { status: 'done', result } : { status: 'failed', at: Date.now() }, X_CONTEXT.peek.maxResults);
+      if (peeking?.id === id) paintPeek();
+    });
+}
+
+/**
+ * 整个脚本唯一的网络请求（构建时检查只有这一处）：同源取这条回复自己的帖子页，和你点开它时浏览器取的是同一个网址。
+ * 不带任何参数和内容、不跟着跳转去别处；取回来的 HTML 只当文字解析，不放进页面。返回 undefined = 没取成
+ */
+async function fetchParent(href: string, id: string): Promise<XPeekResult | undefined> {
+  const url = new URL(href);
+  if (url.origin !== location.origin || xStatusIdFromHref(href, X_PAGES) !== id) return undefined;
+  const res = await fetch(url.origin + url.pathname, { method: 'GET', credentials: 'include', redirect: 'error', signal: AbortSignal.timeout(X_CONTEXT.peek.timeoutMs) });
+  if (res.status === 404 || res.status === 410) return { status: 'gone' };
+  if (!res.ok) return undefined;
+  const html = await res.text();
+  return html.length > X_CONTEXT.peek.maxPageChars ? { status: 'unparsed' } : parseXReplyParent(html, id, X_MEDIA_ORIGINS);
+}
+
+/** 预览里的内容：全部用文字写进去 */
+function peekParts(ui: Ui, id: string): HTMLElement[] {
+  const local = localParent(id);
+  const state = peeks.get(id);
+  const basis = el('p', 'foot', ui.badge.getAttribute('aria-description') ?? '');
+  const post = local ?? (state?.status === 'done' && state.result.status === 'found' ? state.result.post : undefined);
+  if (post) {
+    const who = el('p');
+    who.dataset.peekLine = 'author';
+    who.append(el('b', undefined, post.name || `@${post.handle}`), document.createTextNode(post.name ? ` @${post.handle}` : ''));
+    const parts: HTMLElement[] = [who];
+    if (post.text) {
+      const p = el('p', 'body', post.text);
+      p.dataset.peekLine = 'text';
+      parts.push(p);
+    }
+    if (post.image) {
+      const img = el('img');
+      img.alt = '原帖的第一张图片';
+      img.referrerPolicy = 'no-referrer';
+      img.addEventListener('load', placePeek);
+      // 图取不到：拿掉，不留一个破图标
+      img.addEventListener('error', () => {
+        img.remove();
+        placePeek();
+      });
+      img.src = post.image;
+      parts.push(img);
+    }
+    const when = post.at ? `发布于 ${formatDateTime(post.at, Intl.DateTimeFormat().resolvedOptions().timeZone)}` : '发布时间没读到';
+    const time = el('p', 'foot', `${when} · ${local ? '这一页上显示过的，没有发请求' : '向 x.com 取的'}`);
+    time.dataset.peekLine = 'time';
+    return [...parts, time, basis];
+  }
+  if (!state || state.status === 'pending') return [el('p', 'foot', '正在向 x.com 取它回复的那一条…')];
+  const why = state.status === 'failed' ? '没连上 x.com，或者它没有正常应答；过一会儿再停上来会重试' : state.status === 'done' && state.result.status === 'gone' ? 'X 没有给出它回复的那一条：可能已删除、受保护，或账号停用' : 'X 返回的页面里没认出这段会话';
+  const p = el('p', undefined, '原帖取不到');
+  p.dataset.peekLine = 'missing';
+  const link = el('a', undefined, '打开原帖会话');
+  link.href = ui.href;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  const go = el('p');
+  go.append(link);
+  return [p, el('p', 'foot', why), go, basis];
+}
+
+function paintPeek(): void {
+  if (!peeking) return;
+  const { ui, id } = peeking;
+  if (!ui.host.isConnected || ui.id !== id) return closePeek();
+  if (!ui.peek) {
+    // 放在浏览器的顶层（popover）：时间线的每一格各有自己的层叠顺序，不这样会被下面的卡片盖住；也不占位置、不推动页面
+    const p = el('div', 'peek');
+    p.popover = 'manual';
+    p.addEventListener('pointerenter', () => clearTimeout(unpeekTimer));
+    p.addEventListener('pointerleave', () => peekLeave(ui));
+    ui.host.shadowRoot?.append(p);
+    ui.peek = p;
+  }
+  ui.peek.replaceChildren(...peekParts(ui, id));
+  if (!ui.peek.matches(':popover-open')) ui.peek.showPopover();
+  placePeek();
+}
+
+/** 放在徽章下面；下面放不下就放上面 */
+function placePeek(): void {
+  const p = peeking?.ui.peek;
+  if (!peeking || !p) return;
+  const badge = peeking.ui.badge.getBoundingClientRect();
+  const box = p.getBoundingClientRect();
+  const gap = 6;
+  const below = badge.bottom + gap;
+  const top = below + box.height <= innerHeight - gap ? below : Math.max(gap, badge.top - gap - box.height);
+  p.style.left = `${Math.max(gap, Math.min(badge.left, innerWidth - box.width - gap))}px`;
+  p.style.top = `${top}px`;
+}
+
 // ── 页面上我们加的东西：每张卡片一个 Shadow DOM 宿主（徽章、提示、按钮、结果）──
 
 const CSS = `
 :host { all: initial; display: block; margin: 8px 0 2px; }
 .row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font: 500 12px/1.4 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; color: #536471; }
 :host([data-theme="dark"]) .row { color: #8b98a5; }
+.badges { display: inline-flex; gap: 6px; }
 .badge { box-sizing: border-box; padding: 0 8px; border: 1px solid currentColor; border-radius: 999px; white-space: nowrap; cursor: default; }
 .badge[data-kind="reply"] { color: #1d9bf0; }
 .badge[data-kind="quote"] { color: #7856ff; }
@@ -806,7 +1052,19 @@ const CSS = `
 .badge[data-kind="thread-middle"] { color: #c2710c; }
 :host([data-theme="dark"]) .badge[data-kind="thread-middle"] { color: #e8a13a; }
 .badge[data-kind="unknown"] { border-style: dashed; }
+.badge[data-peek] { cursor: help; }
 .hint { white-space: nowrap; }
+.peek { position: fixed; inset: auto; margin: 0; box-sizing: border-box; width: 340px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow: hidden; padding: 10px 12px; border: 1px solid rgba(120, 134, 148, .4); border-radius: 12px; background: #fff; color: #0f1419; box-shadow: 0 4px 18px rgba(0, 0, 0, .18); font: 400 13px/1.5 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; cursor: auto; }
+:host([data-theme="dark"]) .peek { background: #16181c; color: #e7e9ea; }
+.peek p { margin: 0 0 6px; overflow-wrap: anywhere; }
+.peek p:last-child { margin-bottom: 0; }
+.peek b { font-weight: 600; }
+.peek .body { white-space: pre-line; }
+.peek img { display: block; max-width: 100%; max-height: 160px; margin: 0 0 6px; border-radius: 8px; object-fit: cover; }
+.peek .foot { font-size: 12px; color: #536471; }
+:host([data-theme="dark"]) .peek .foot { color: #8b98a5; }
+.peek a { color: #1d9bf0; text-decoration: none; }
+.peek a:hover { text-decoration: underline; }
 button { all: unset; box-sizing: border-box; cursor: pointer; padding: 1px 10px; border-radius: 999px; background: rgba(120, 134, 148, .16); color: inherit; font: inherit; white-space: nowrap; }
 button:hover { background: rgba(120, 134, 148, .3); }
 button:focus-visible { outline: 2px solid #1d9bf0; outline-offset: 1px; }
@@ -832,6 +1090,11 @@ button[disabled] { cursor: default; opacity: .6; }
 
 interface Ui {
   host: HTMLElement;
+  /** 徽章那一格：放一个或并排两个徽章 */
+  badges: HTMLSpanElement;
+  /** 「转帖」徽章：外层是转帖时才放进去 */
+  repost: HTMLSpanElement;
+  /** 帖子自己的类型徽章：转帖的里面是独立帖时不放 */
   badge: HTMLSpanElement;
   hint: HTMLSpanElement;
   go: HTMLButtonElement;
@@ -840,6 +1103,10 @@ interface Ui {
   id: string | undefined;
   /** 这条帖子的作者（卡片作者栏里的那个人）：查作者背景用 */
   author: XAuthor;
+  /** 这条帖子自己的链接（回复预览用）；没有是空的 */
+  href: string;
+  /** 「回复」徽章的预览卡：第一次要显示时才建 */
+  peek: HTMLDivElement | undefined;
   /** 上一次画的内容：一样就不动页面 */
   painted: string;
 }
@@ -863,14 +1130,19 @@ function makeUi(): Ui {
   const style = el('style');
   style.textContent = CSS;
   const row = el('div', 'row');
+  const badges = el('span', 'badges');
+  const repost = el('span', 'badge', X_REPOST_LABEL);
+  repost.dataset.kind = 'repost';
   const badge = el('span', 'badge');
   const hint = el('span', 'hint', X_THREAD_MIDDLE_HINT);
   const go = el('button');
   go.type = 'button';
   const panel = el('div', 'panel');
-  row.append(badge, hint, go);
+  row.append(badges, hint, go);
   root.append(style, row, panel);
-  const ui: Ui = { host, badge, hint, go, panel, id: undefined, author: { name: '', handle: '' }, painted: '' };
+  const ui: Ui = { host, badges, repost, badge, hint, go, panel, id: undefined, author: { name: '', handle: '' }, href: '', peek: undefined, painted: '' };
+  badge.addEventListener('pointerenter', (e) => peekEnter(ui, e));
+  badge.addEventListener('pointerleave', () => peekLeave(ui));
   go.addEventListener('click', () => onGo(ui));
   for (const type of ISOLATED) host.addEventListener(type, (e) => e.stopPropagation());
   uis.set(host, ui);
@@ -999,16 +1271,33 @@ function paint(ui: Ui, v: CardView, theme: string): void {
   const c = { id: v.card.id, verdict: v.verdict };
   const state = c.id ? runs.get(c.id) : undefined;
   const author = v.card.author;
-  const key = JSON.stringify([c.id, c.verdict, theme, state, settings.authorBackground, author, author.handle ? authors.get(xAuthorKey(author.handle)) : undefined]);
+  const peekable = settings.replyPreview && c.verdict.kind === 'reply' && !!c.id;
+  const key = JSON.stringify([c.id, c.verdict, theme, state, peekable, settings.authorBackground, author, author.handle ? authors.get(xAuthorKey(author.handle)) : undefined]);
   ui.id = c.id;
   ui.author = author;
+  ui.href = v.card.href;
   if (ui.painted === key) return;
   ui.painted = key;
   ui.host.dataset.theme = theme;
-  ui.host.dataset.kind = c.verdict.kind;
+  const badges = xBadges(c.verdict);
+  ui.host.dataset.kind = badges.map((b) => b.kind).join(' ');
+  const title = xBadgeTitle(c.verdict);
+  ui.repost.title = title;
   ui.badge.dataset.kind = c.verdict.kind;
   ui.badge.textContent = X_KIND_LABEL[c.verdict.kind];
-  ui.badge.title = xBadgeTitle(c.verdict);
+  // 有预览的徽章不再带浏览器自己的悬停提示（两个会叠在一起）：判定依据写在预览的最后一行
+  if (peekable) {
+    ui.badge.removeAttribute('title');
+    ui.badge.setAttribute('aria-description', title);
+    ui.badge.dataset.peek = '';
+  } else {
+    ui.badge.title = title;
+    ui.badge.removeAttribute('aria-description');
+    delete ui.badge.dataset.peek;
+  }
+  const chips = badges.map((b) => (b.kind === 'repost' ? ui.repost : ui.badge));
+  // 换了才动：鼠标正停在徽章上时不把它拿下来重放
+  if (chips.length !== ui.badges.childElementCount || chips.some((b, i) => ui.badges.children[i] !== b)) ui.badges.replaceChildren(...chips);
   ui.hint.hidden = c.verdict.kind !== 'thread-middle';
   // 没有帖子链接的（广告）不解读
   ui.go.hidden = !c.id;
@@ -1152,11 +1441,15 @@ function stale(article: HTMLElement, card: CardRead): boolean {
 
 function scan(): void {
   if (!alive()) return teardown();
-  if (!settings.enabled || !isXTimelineUrl(location.href, X_PAGES)) return removeAll();
+  if (!settings.enabled || !isXTimelineUrl(location.href, X_PAGES)) {
+    clearTimeout(peekTimer);
+    closePeek();
+    return removeAll();
+  }
   const changed = dirty;
   dirty = new Set();
   // 先全部读完（量位置），再动页面：不来回触发排版
-  const articles = [...document.querySelectorAll<HTMLElement>(SEL.card)];
+  const articles = cardsIn(document);
   let moved = false;
   const fresh = new Set<HTMLElement>();
   const read = (article: HTMLElement): CardRead | undefined => {
@@ -1192,6 +1485,7 @@ function scan(): void {
     around.set(article, now);
   });
   const views = survey(articles, reads);
+  rememberPosts(views);
   if (moved) settleLater();
   const now = theme();
   const shownIn = new Set<HTMLElement>();
@@ -1204,6 +1498,8 @@ function scan(): void {
       noteError(e);
     }
   }
+  // 预览开着的那张卡片滚没了、或换成了另一条帖子：收起来
+  if (peeking && (!peeking.ui.host.isConnected || peeking.ui.id !== peeking.id || peeking.ui.badge.dataset.peek === undefined)) closePeek();
   // 抓不到卡片骨架：不显示徽章（原来有的拿掉）
   for (const article of articles) {
     if (shownIn.has(article)) continue;
@@ -1367,11 +1663,12 @@ function shapeOf(article: HTMLElement, view: CardView | undefined): { key: strin
 }
 
 function diagnose(): XDiagReport {
-  const kinds: Record<XCardKind, number> = { standalone: 0, reply: 0, quote: 0, repost: 0, 'thread-middle': 0, unknown: 0 };
+  const kinds: Record<XCardKind, number> = { standalone: 0, reply: 0, quote: 0, 'thread-middle': 0, unknown: 0 };
   const report: XDiagReport = {
     enabled: settings.enabled,
     timeline: isXTimelineUrl(location.href, X_PAGES),
     articles: 0,
+    nested: 0,
     marked: 0,
     read: 0,
     badges: 0,
@@ -1379,6 +1676,7 @@ function diagnose(): XDiagReport {
     author: { mark: 0, link: 0 },
     anchor: { group: 0, buttons: 0, column: 0 },
     kinds,
+    dual: { reply: 0, quote: 0, 'thread-middle': 0, unknown: 0 },
     noAvatar: 0,
     noText: 0,
     signals: { repost: 0, reply: 0, quote: 0, above: 0, below: 0, stray: 0 },
@@ -1397,6 +1695,7 @@ function diagnose(): XDiagReport {
   articles.forEach((article, i) => {
     const index = ++report.articles;
     if (article.matches(SEL.cardMark)) report.marked++;
+    if (article.querySelector(SEL.card)) report.nested++;
     const rect = article.getBoundingClientRect();
     const onScreen = rect.bottom > 0 && rect.top < screen;
     const view = reads[i] ? viewOf.get(article) : undefined;
@@ -1411,6 +1710,7 @@ function diagnose(): XDiagReport {
     report.author[card.via.author]++;
     report.anchor[card.via.anchor]++;
     kinds[view.verdict.kind]++;
+    if (view.verdict.repost && view.verdict.kind !== 'standalone') report.dual[view.verdict.kind]++;
     const g = view.signals;
     if (g.connectorAbove === null) {
       report.noAvatar++;
@@ -1427,7 +1727,9 @@ function diagnose(): XDiagReport {
     if (g.borrowedAbove) report.connectors.borrowedAbove++;
     if (g.borrowedBelow) report.connectors.borrowedBelow++;
     for (const d of view.drawn) report.connectors.drawn[d]++;
-    seen.push({ article, index, status: `读出来了，判为「${X_KIND_LABEL[view.verdict.kind]}」（${view.verdict.basis.join('；')}）`, failed: false, view, onScreen });
+    seen.push({ article, index, status: `读出来了，判为${xBadges(view.verdict)
+        .map((b) => `「${b.label}」`)
+        .join('')}（${view.verdict.basis.join('；')}）`, failed: false, view, onScreen });
   });
   report.badges = document.querySelectorAll(`[${ATTR}="${HOST}"]`).length;
   // 结构摘要：先给读不出来的一张；再挑"长得不一样"的——每次挑带着还没给过的特征最多的那张（一样多时先给屏幕上看得见的）；
@@ -1487,7 +1789,7 @@ const observer = new MutationObserver((records) => {
     if (ours(r.target) || (r.type === 'childList' && [...r.addedNodes, ...r.removedNodes].every(ours))) continue;
     relevant = true;
     // 卡片里面动了（DOM、class、style、链接、文字）：这一张重读。卡片外面动了（包装层、两张之间）：不用记——卡片外面的连接线和相邻关系每一轮都重新对
-    const article = (r.target instanceof Element ? r.target : r.target.parentElement)?.closest<HTMLElement>(SEL.card);
+    const article = topCard(r.target instanceof Element ? r.target : r.target.parentElement);
     if (article) dirty.add(article);
   }
   if (relevant) schedule();
@@ -1498,6 +1800,7 @@ function teardown(): void {
   dead = true;
   observer.disconnect();
   clearTimeout(settle);
+  forgetPeeks();
   try {
     removeAll();
   } catch {
@@ -1508,6 +1811,7 @@ function teardown(): void {
 function applySettings(raw: unknown): void {
   const x = (raw as { xContext?: Partial<XContextSettings> } | undefined)?.xContext;
   settings = { ...DEFAULT_SETTINGS.xContext, ...(x && typeof x === 'object' ? x : {}) };
+  if (!settings.enabled || !settings.replyPreview) forgetPeeks();
   schedule(0);
 }
 
@@ -1523,4 +1827,6 @@ chrome.storage.onChanged.addListener((changes, area) => {
 observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'href'] });
 window.addEventListener('popstate', () => schedule());
 window.addEventListener('resize', () => schedule());
+// 页面一滚，预览就和徽章对不上了：收起来（滚动本身只是看，不拦）
+window.addEventListener('scroll', () => peeking && closePeek(), { capture: true, passive: true });
 schedule();

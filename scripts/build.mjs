@@ -569,9 +569,9 @@ if (imgOrigins.some((o) => /(^|\.)(muse|meta)\.ai$/i.test(new URL(o).hostname)))
 // 2026-12-22（DECISIONS §121）：真实页面上卡片不带任何 data-testid：认法改成只看结构（链接的网址类别、带 lang 的块、块的位置大小颜色），下面这些检查一条不变
 // 2026-12-22（DECISIONS §122）：连接线也到卡片外面那几层包装、两张卡片之间的空块里找，伪元素 / 边线 / 渐变背景画的也认（仍然只读样式和位置）；
 // MutationObserver 多看 class / style / href / 文字有没有变（只当"该重看了"的信号）。下面这些检查一条不变
+// 2026-12-24（DECISIONS §128，用户要求放宽）：回复徽章的悬停预览要同源取一次帖子页——fetch 只许有一处，而且只许是那一种写法（只取网址的来源 + 路径、不跟跳转）；别的联网办法照旧一律不许
 const xContextScript = readFileSync(join(outdir, 'content-xcontext.js'), 'utf8');
 for (const bad of [
-  /\bfetch\(/,
   /XMLHttpRequest/,
   /\bWebSocket\b/,
   /sendBeacon/,
@@ -596,7 +596,11 @@ for (const bad of [
   if (bad.test(xContextScript)) fail(`X 上下文解读脚本里出现了不允许的操作（${bad}）：它只能在时间线的卡片上贴类型徽章、放「解读」按钮，把你点的那一条交给后台。`);
 }
 if ((xContextScript.match(/insertBefore\(/g) ?? []).length !== 1) fail('X 上下文解读脚本只能有一处往 X 的页面里放东西（insertBefore：自己那一块放到操作栏上方，认不出操作栏时放在卡片内容的末尾）。');
-// 扩展不向 X 网站发任何请求（X 的数据只走官方 API：api.x.com）：x.com / twitter.com 本身不进 connect-src / host_permissions / img-src
+const xFetches = xContextScript.match(/\bfetch\([^\n]*/g) ?? [];
+if (xFetches.length !== 1 || !/^fetch\(url\.origin \+ url\.pathname, \{ method: "GET", credentials: "include", redirect: "error", signal: /.test(xFetches[0] ?? '')) {
+  fail(`X 上下文解读脚本只能有一处网络请求（回复徽章的悬停预览：同源 GET 这条回复的帖子页，DECISIONS §128），现在是 ${xFetches.length} 处：${xFetches.join(' | ').slice(0, 300)}`);
+}
+// 扩展后台和侧边栏不向 X 网站发任何请求（X 的数据只走官方 API：api.x.com；页面脚本里的那一处同源请求见上）：x.com / twitter.com 本身不进 connect-src / host_permissions / img-src
 if ([...origins, ...imgOrigins].some((o) => /^(x|twitter)\.com$/i.test(new URL(o).hostname))) fail('x.com 不应出现在网络出口里：扩展只向 X 的官方 API（api.x.com）发请求，网站本身只注入脚本（DECISIONS §118）。');
 
 // eMails（2026-11-04 新增，DECISIONS §44）：注入 Gmail 的脚本只读打开的这封邮件：不得发网络请求、不得写页面（一个元素都不加）、
