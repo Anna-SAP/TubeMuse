@@ -613,7 +613,7 @@ describe('解读的结果：固定三行', () => {
 
 describe('设置与任务', () => {
   it('默认开着；旧的设置里没有这一项时补上默认值，关掉的保持关掉', () => {
-    expect(DEFAULT_SETTINGS.xContext).toEqual({ enabled: true, authorBackground: true, replyPreview: true });
+    expect(DEFAULT_SETTINGS.xContext).toEqual({ enabled: true, authorBackground: true, replyPreview: true, hideAds: true });
     expect(mergeSettings(undefined).xContext.enabled).toBe(true);
     expect(mergeSettings({ llm: { provider: 'openai' } }).xContext.enabled).toBe(true);
     expect(mergeSettings({ xContext: { enabled: false } }).xContext.enabled).toBe(false);
@@ -802,6 +802,7 @@ describe('X 上下文解读：检查 X 页面', () => {
     noText: 0,
     signals: { repost: 2, reply: 2, quote: 1, above: 2, below: 2, stray: 0 },
     connectors: { adjacent: 7, borrowedAbove: 1, borrowedBelow: 0, both: { same: 1, other: 0, unknown: 0 }, doubt: { avatar: 0, suspect: 0, neighbor: 0 }, drawn: { block: 2, border: 0, gradient: 0, pseudo: 0, outside: 0 } },
+    ads: { on: true, hidden: 0, total: 0, shown: 0, linkless: 0, labelled: 0 },
     placeErrors: 0,
     lastError: '',
     sample: '── 第 1 张：读出来了\n<article role="none">\n «12字»\n',
@@ -871,6 +872,7 @@ describe('X 上下文解读：检查 X 页面', () => {
       noText: 2,
       signals: { repost: 3, reply: 0, quote: 0, above: 0, below: 0, stray: 0 },
       connectors: { adjacent: 5, borrowedAbove: 0, borrowedBelow: 1, both: { same: 1, other: 0, unknown: 0 }, doubt: { avatar: 0, suspect: 2, neighbor: 0 }, drawn: { block: 0, border: 0, gradient: 0, pseudo: 0, outside: 0 } },
+      ads: { on: false, hidden: 0, total: 0, shown: 0, linkless: 0, labelled: 0 },
       placeErrors: 3,
       lastError: `NotFoundError: ${'x'.repeat(200 - 'NotFoundError: '.length)}`,
       sample: 'a'.repeat(X_CONTEXT.diagSampleChars),

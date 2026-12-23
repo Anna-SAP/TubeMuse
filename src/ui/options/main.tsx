@@ -967,7 +967,7 @@ function App() {
         </p>
         <label class="inline">
           <input type="checkbox" data-testid="xcontext-enabled" checked={settings.xContext.enabled} onChange={(e) => updateSection('xContext', { enabled: e.currentTarget.checked })} />
-          启用 X 上下文解读（关掉后时间线上的徽章和「解读」按钮都拿掉，脚本不再读时间线）
+          启用 X 上下文解读（关掉后时间线上的徽章和「解读」按钮都拿掉，藏起来的广告帖恢复显示，脚本不再读时间线）
         </label>
         <label class="inline">
           <input
@@ -981,6 +981,19 @@ function App() {
         </label>
         <p class="muted small" data-testid="xcontext-preview-note">
           预览里有原帖的作者、正文前 {X_CONTEXT.peek.maxChars} 字、第一张图和发布时间。原帖在这一页上显示过、并且和这条回复用竖线连着的，直接用，不发请求；否则由页面脚本向 x.com 取一次这条回复自己的帖子页（和你点开它时浏览器取的是同一个网址，用的是你在 X 的登录状态），从里面找出原帖。只在你停上去的时候取那一条，不预取、不批量；同一条只取一次，结果只在那个标签页的内存里。不带帖子内容出去，不用 Key，不调用付费的 X API，不花钱。取不到（已删除、受保护、认不出来）时写"原帖取不到"，给一个打开会话的链接，不猜。
+        </p>
+        <label class="inline">
+          <input
+            type="checkbox"
+            data-testid="xcontext-hide-ads"
+            checked={settings.xContext.hideAds}
+            disabled={!settings.xContext.enabled}
+            onChange={(e) => updateSection('xContext', { hideAds: e.currentTarget.checked })}
+          />
+          隐藏广告帖（时间线上的广告整张收起，不留空白；关掉后立即恢复）
+        </label>
+        <p class="muted small" data-testid="xcontext-hide-ads-note">
+          两条都满足才藏：卡片里没有带发布时间的帖子链接，而且作者栏右边、"…"按钮旁边写着「广告」（英文界面是 Ad 或 Promoted，日文界面是 広告 或 プロモーション）。只满足一条的不藏，也不加徽章；别的界面语言还没有把握，广告照旧显示。帖子的名字、正文、引用、链接卡片里出现"广告"不算。只是在你的页面上收起来，不点 X 的任何东西，不发请求。藏了几张，点下面的「检查 X 页面」看。
         </p>
         <h3>作者背景（第四项，联网搜索）</h3>
         <p class="muted small" data-testid="xcontext-author-note">
