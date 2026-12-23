@@ -569,7 +569,7 @@ describe('解读的结果：固定三行', () => {
 
 describe('设置与任务', () => {
   it('默认开着；旧的设置里没有这一项时补上默认值，关掉的保持关掉', () => {
-    expect(DEFAULT_SETTINGS.xContext).toEqual({ enabled: true, authorBackground: true });
+    expect(DEFAULT_SETTINGS.xContext).toEqual({ enabled: true, authorBackground: true, replyPreview: true });
     expect(mergeSettings(undefined).xContext.enabled).toBe(true);
     expect(mergeSettings({ llm: { provider: 'openai' } }).xContext.enabled).toBe(true);
     expect(mergeSettings({ xContext: { enabled: false } }).xContext.enabled).toBe(false);

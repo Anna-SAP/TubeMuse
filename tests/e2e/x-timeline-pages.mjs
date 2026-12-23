@@ -249,7 +249,50 @@ export const X_TL_NESTED = {
   repostQuote: { id: '2130000000000000505', el: 'n-repost-quote', user: 'nested_quoter2', name: '引用的人乙', text: '补充一句。', nested: true, reposter: { user: 'nested_rt2', name: '转发者乙' }, quote: { id: '2130000000000000605', user: 'nested_quoted2', name: '被引用的人乙', text: '里层的原帖正文乙。', as: 'article' } },
   nameOnly: { id: '2130000000000000506', el: 'n-name-only', user: 'nested_author3', name: '原帖作者丙', text: '提示行没有链接的转帖。', nested: true, ctxNoLink: true, reposter: { user: '', name: '转发者丙' } },
   pinned: { id: '2130000000000000507', el: 'n-pinned', user: 'nested_pinned', name: '认不出提示的', text: '外层那一行不是转发提示。', nested: true, stray: true },
+  // 回复徽章的悬停预览（DECISIONS §128）：前两条用连接线连着（原帖就在页面上）；后面几条页面上只有"回复 @某某"，要去帖子页取
+  peekRoot: { id: '2130000000000000508', el: 'n-peek-root', user: 'nested_root', name: '开头的人', text: '页面上就有的原帖。', below: true },
+  peekLinked: { id: '2130000000000000509', el: 'n-peek-linked', user: 'nested_linked', name: '接话的人', text: '接在上面那条的下面。' },
+  peekFar: { id: '2130000000000000510', el: 'n-peek-far', user: 'nested_far', name: '回复远处的人', text: '嗯。', noLang: true, replyTo: ['nested_origin'] },
+  peekGone: { id: '2130000000000000511', el: 'n-peek-gone', user: 'nested_gone', name: '回复已删除的', text: '原帖没了的回复。', replyTo: ['nested_deleted'] },
+  peekOdd: { id: '2130000000000000512', el: 'n-peek-odd', user: 'nested_odd', name: '会话认不出的', text: '帖子页换了写法的回复。', replyTo: ['nested_unknown'] },
+  peekOff: { id: '2130000000000000513', el: 'n-peek-off', user: 'nested_off', name: '关掉之后的', text: '关掉预览之后再停上来的回复。', replyTo: ['nested_origin'] },
 };
+/** 去帖子页取到的那条原帖：正文带着 HTML 写法的文字（核对只当文字显示）、超过 280 字、有图 */
+export const X_PEEK_ORIGIN = { id: '2130000000000000499', user: 'nested_origin', name: '远处的原作者', text: `<b>不是粗体</b> & <img src=x onerror="window.__xss=1"> 原帖第一行。\n第二行。${'很长的正文'.repeat(60)}`, at: Date.UTC(2026, 11, 23, 4, 5) };
+
+/**
+ * 仿 X 的帖子页（/xpage/<用户>/status/<ID>）：照真实页面（2026-12-24 实测）把会话数据写在 <script> 里的 JSON 字符串中，
+ * 只留了用得到的字段。别的帖子返回 undefined（交给片段录制那一页的 mock）。
+ * @param {string} path
+ * @param {string} origin
+ */
+export function xPeekStatusPage(path, origin) {
+  const m = /^\/xpage\/(\w+)\/status\/(\d+)$/.exec(path);
+  const N = X_TL_NESTED;
+  const c = m && [N.peekLinked, N.peekFar, N.peekGone, N.peekOdd, N.peekOff, N.repostReply].find((x) => x.id === m[2] && x.user === m[1]);
+  if (!c) return undefined;
+  /** @type {(id: string, user: string, name: string, text: string, more?: Record<string, unknown>) => Record<string, unknown>} */
+  const post = (id, user, name, text, more = {}) => ({
+    __typename: 'Tweet',
+    rest_id: id,
+    core: { user_results: { result: { __typename: 'User', rest_id: '1', core: { name, screen_name: user } } } },
+    details: { full_text: text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') },
+    media_entities2: [],
+    url_entities: [],
+    ...more,
+  });
+  const o = X_PEEK_ORIGIN;
+  const origPost = post(o.id, o.user, o.name, o.text, { media_entities2: [{ __typename: 'ApiMediaEntity', type: 'photo', media_url_https: `${origin}/xpage/media/peek.png` }] });
+  const details = /** @type {Record<string, unknown>} */ (origPost.details);
+  details.created_at_ms = o.at;
+  const gone = c === N.peekGone;
+  const self = post(c.id, c.user, c.name, c.text, { reply_to_results: gone ? { rest_id: '2130000000000000498', result: { __typename: 'TweetTombstone' } } : { rest_id: o.id } });
+  const entries = [...(gone ? [] : [origPost]), self].map((result) => ({ content: { itemContent: { tweet_results: { rest_id: result.rest_id, result } } } }));
+  const data = { data: { threaded_conversation_with_injections_v2: { instructions: [{ entries }] } } };
+  const literal = JSON.stringify(JSON.stringify(data)).replace(/</g, '\\x3C');
+  const script = c === N.peekOdd ? 'window.__NEW_FORMAT__ = [1, 2, 3];' : `($R => $R[1].next($R[2] = { kind: 1, data: ${literal} }))({});`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>X</title></head><body><main>帖子页</main><script>void 0 && ${script}</script></body></html>`;
+}
 
 const PIXEL = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
 const ICON = '<svg role="img" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18"></svg>';

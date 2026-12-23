@@ -6,7 +6,9 @@
 // 2. 手动解读：徽章旁边一个「解读」按钮。只有你点某一条时，才读那一条的作者和正文，以及页面上已经有的引用原帖、回复对象、
 //    同一作者相邻的帖子，交给扩展后台调一次大模型；三行结果显示在那条帖子下面（操作栏上方）。不随滚动自动解读，不批量解读。
 // 3. 串帖提示：判定为串帖中段时，徽章旁写"这是串帖中间一条"；解读时带上同一作者相邻的、已经渲染在页面上的帖子。
-// 红线（构建时检查）：不发任何网络请求、不读写 Cookie / 页面存储、不点击或模拟点击 X 的任何按钮（不展开串帖、不点"显示更多"）、
+// 4. 回复预览（2026-12-24，DECISIONS §128）：鼠标在「回复」徽章上停满 0.4 秒，弹出它回复的那一条。先用这一页上已经显示过的卡片；没有才
+//    同源取一次这条回复自己的帖子页（x.com 上的 GET，不带任何帖子内容），从里面找出它接的那一条。设置里可以关掉。
+// 红线（构建时检查）：除了第 4 条那一处之外不发任何网络请求、不读写 Cookie / 页面存储、不点击或模拟点击 X 的任何按钮（不展开串帖、不点"显示更多"）、
 // 不滚动页面、不写扩展存储；写页面只用 createElement + textContent，自己的东西放在 Shadow DOM 里。
 // X 的页面结构会变：所有选择器集中在下面的 SEL；抓不到卡片骨架（作者、放徽章的位置）或读的时候出错，就不显示徽章，
 // 不报错、不往控制台写任何东西（用户 2026-12-21 定的）。抓到了骨架但信号不够判定的，显示「未知」。
@@ -28,7 +30,8 @@
 // 读过的卡片记着不重读，但这几样变了就重读：卡片里的 DOM / class / style / 链接 / 文字、帖子链接、卡片和头像的大小位置、紧挨着的是哪一张。
 
 import { DEFAULT_SETTINGS, X_CONTEXT } from '../config/defaults';
-import { X_PAGES } from '../config/endpoints';
+import { X_MEDIA_ORIGINS, X_PAGES } from '../config/endpoints';
+import { formatDateTime } from '../core/time';
 import { X_AUTHOR_LABEL, X_AUTHOR_MSG, sanitizeXAuthorReply, xAuthorDiagNote, xAuthorKey, xAuthorNote, xAuthorTtlMs, xAuthorWhyNote, type XAuthorReply } from '../core/x-author';
 import {
   X_CONTEXT_MSG,
@@ -47,6 +50,7 @@ import {
   xCostNote,
   xHandleFromHref,
   xLinkKind,
+  xLinked,
   xRepostNotice,
   xStatusHandleFromHref,
   xStatusIdFromAnyHref,
@@ -64,6 +68,7 @@ import {
   type XInterpretReply,
   type XPostText,
 } from '../core/x-context';
+import { parseXReplyParent, xPeekImage, xPeekText, xPostedAt, type XPeekPost, type XPeekResult } from '../core/x-reply-peek';
 
 // ── 选择器：X 改版时只改这里 ──
 
@@ -95,6 +100,8 @@ const SEL = {
   time: 'time',
   /** 图片、视频、链接卡片的标记（只看在不在） */
   media: '[data-testid="tweetPhoto"], [data-testid="videoPlayer"], [data-testid="card.wrapper"]',
+  /** 没有标记的正文块（几个字的正文，X 认不出语言时不带 lang）：只给回复预览用 */
+  plainText: 'div[dir="auto"]:not([lang])',
   /** 没有标记时：够大的图、视频（只看在不在） */
   picture: 'img, video',
   link: 'a[href]',
@@ -823,6 +830,213 @@ function lookupAuthor(author: XAuthor, postId: string, retry: boolean, fresh = f
     });
 }
 
+// ── 回复徽章的悬停预览（DECISIONS §128）──
+// 只在鼠标停满 hoverMs 之后才动：先看这一页上显示过的卡片（零请求），没有才取一次。不预取、不批量、不重复取。都只在这个标签页的内存里
+
+/** 这一页上显示过的帖子（帖子 ID → 预览要用的几样）；关掉预览就不记 */
+const posts = new Map<string, XPeekPost>();
+/** 回复 → 它接的那一条：只记页面上用连接线紧挨着连在一起的（和「解读」找父帖是同一个依据） */
+const parents = new Map<string, string>();
+type PeekState = { status: 'pending' } | { status: 'done'; result: XPeekResult } | { status: 'failed'; at: number };
+/** 取过的（回复的帖子 ID → 结果） */
+const peeks = new Map<string, PeekState>();
+
+function keep<V>(map: Map<string, V>, key: string, value: V, max: number): void {
+  map.delete(key);
+  map.set(key, value);
+  for (const k of map.keys()) {
+    if (map.size <= max) break;
+    map.delete(k);
+  }
+}
+
+/** 一张卡片 → 预览要用的几样；读不到文字也没有图时返回 undefined（不拿空的当原帖） */
+function toPeekPost(c: CardRead): XPeekPost | undefined {
+  if (!c.id || !c.author.handle) return undefined;
+  const own = (e: Element): boolean => !(c.quote?.contains(e) ?? false) && !e.closest(`[${ATTR}]`) && !c.head.contains(e) && !(c.bar?.contains(e) ?? false);
+  const text = c.text ?? [...c.article.querySelectorAll(SEL.plainText)].find((e) => own(e) && follows(c.head, e) && !e.closest('a, button'));
+  const body = xPeekText(readText(text));
+  const image = [...c.article.querySelectorAll<HTMLImageElement | HTMLVideoElement>(SEL.picture)]
+    .filter(own)
+    .map((e) => xPeekImage(e instanceof HTMLImageElement ? e.currentSrc || e.src : e.poster, X_MEDIA_ORIGINS))
+    .find((u) => !!u);
+  return body || image ? { id: c.id, name: c.author.name, handle: c.author.handle, text: body, image: image ?? '', at: xPostedAt(c.id) } : undefined;
+}
+
+/** 每一轮扫描之后：记下新出现的卡片，和哪条回复接着哪一条 */
+function rememberPosts(views: readonly CardView[]): void {
+  if (!settings.replyPreview) return;
+  const at = (v: CardView) => ({ handle: v.card.author.handle, connectorAbove: v.signals.connectorAbove === true, connectorBelow: v.signals.connectorBelow === true, adjacentToPrev: v.adjacentToPrev });
+  views.forEach((v, i) => {
+    const id = v.card.id;
+    if (!id) return;
+    if (!posts.has(id)) {
+      const p = toPeekPost(v.card);
+      if (p) keep(posts, id, p, X_CONTEXT.peek.maxPosts);
+    }
+    const prev = views[i - 1];
+    if (!prev?.card.id || !xLinked(at(prev), at(v))) return;
+    // 写着"回复 @某某"、而上面那条不是这个人发的：对不上，不当成原帖
+    const to = v.card.replyHandles.map((h) => h.toLowerCase());
+    if (!to.length || to.includes(prev.card.author.handle.toLowerCase())) keep(parents, id, prev.card.id, X_CONTEXT.peek.maxPosts);
+  });
+}
+
+/** 现在开着的预览：哪一块、为哪条帖子 */
+let peeking: { ui: Ui; id: string } | undefined;
+let peekTimer: ReturnType<typeof setTimeout> | undefined;
+let unpeekTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** 只收起开着的这一张；正在等满时间的另一个徽章照常等（从一个徽章挪到另一个、中间页面滚了一下时，不能把后一个也作废） */
+function closePeek(): void {
+  clearTimeout(unpeekTimer);
+  const p = peeking?.ui.peek;
+  peeking = undefined;
+  if (p?.matches(':popover-open')) p.hidePopover();
+}
+
+/** 关掉预览：收起来，记着的都丢掉 */
+function forgetPeeks(): void {
+  clearTimeout(peekTimer);
+  closePeek();
+  posts.clear();
+  parents.clear();
+  peeks.clear();
+}
+
+/** 只认真的鼠标 / 触控笔（页面脚本造的事件、手指点一下带出来的不算） */
+function peekEnter(ui: Ui, e: PointerEvent): void {
+  if (dead || !e.isTrusted || e.pointerType === 'touch' || !settings.replyPreview || ui.badge.dataset.peek === undefined || !ui.id) return;
+  const id = ui.id;
+  // 回到开着的这一张：不收了。去的是别的徽章：开着的那张照常收，不等新的弹出来
+  if (peeking?.ui === ui && peeking.id === id) return clearTimeout(unpeekTimer);
+  clearTimeout(peekTimer);
+  peekTimer = setTimeout(() => {
+    if (dead || !alive() || !settings.replyPreview || !ui.host.isConnected || ui.id !== id) return;
+    closePeek();
+    peeking = { ui, id };
+    requestParent(ui, id);
+    paintPeek();
+  }, X_CONTEXT.peek.hoverMs);
+}
+
+/** 移开：没满时间的作废；已经弹出来的稍等一下再收，来得及移进预览里 */
+function peekLeave(ui: Ui): void {
+  clearTimeout(peekTimer);
+  if (peeking?.ui !== ui) return;
+  clearTimeout(unpeekTimer);
+  unpeekTimer = setTimeout(closePeek, X_CONTEXT.peek.leaveMs);
+}
+
+/** 这一页上显示过的原帖 */
+const localParent = (id: string): XPeekPost | undefined => posts.get(parents.get(id) ?? '');
+
+/** 需要的话取一次：显示过原帖的、取过的、正在取的都不再取；上次没取成的隔一会儿才重试 */
+function requestParent(ui: Ui, id: string): void {
+  const known = peeks.get(id);
+  if (localParent(id) || known?.status === 'pending' || known?.status === 'done' || (known && Date.now() - known.at < X_CONTEXT.peek.retryMs)) return;
+  keep(peeks, id, { status: 'pending' }, X_CONTEXT.peek.maxResults);
+  void fetchParent(ui.href, id)
+    .catch(() => undefined)
+    .then((result) => {
+      if (dead || !settings.replyPreview) return;
+      keep(peeks, id, result ? { status: 'done', result } : { status: 'failed', at: Date.now() }, X_CONTEXT.peek.maxResults);
+      if (peeking?.id === id) paintPeek();
+    });
+}
+
+/**
+ * 整个脚本唯一的网络请求（构建时检查只有这一处）：同源取这条回复自己的帖子页，和你点开它时浏览器取的是同一个网址。
+ * 不带任何参数和内容、不跟着跳转去别处；取回来的 HTML 只当文字解析，不放进页面。返回 undefined = 没取成
+ */
+async function fetchParent(href: string, id: string): Promise<XPeekResult | undefined> {
+  const url = new URL(href);
+  if (url.origin !== location.origin || xStatusIdFromHref(href, X_PAGES) !== id) return undefined;
+  const res = await fetch(url.origin + url.pathname, { method: 'GET', credentials: 'include', redirect: 'error', signal: AbortSignal.timeout(X_CONTEXT.peek.timeoutMs) });
+  if (res.status === 404 || res.status === 410) return { status: 'gone' };
+  if (!res.ok) return undefined;
+  const html = await res.text();
+  return html.length > X_CONTEXT.peek.maxPageChars ? { status: 'unparsed' } : parseXReplyParent(html, id, X_MEDIA_ORIGINS);
+}
+
+/** 预览里的内容：全部用文字写进去 */
+function peekParts(ui: Ui, id: string): HTMLElement[] {
+  const local = localParent(id);
+  const state = peeks.get(id);
+  const basis = el('p', 'foot', ui.badge.getAttribute('aria-description') ?? '');
+  const post = local ?? (state?.status === 'done' && state.result.status === 'found' ? state.result.post : undefined);
+  if (post) {
+    const who = el('p');
+    who.dataset.peekLine = 'author';
+    who.append(el('b', undefined, post.name || `@${post.handle}`), document.createTextNode(post.name ? ` @${post.handle}` : ''));
+    const parts: HTMLElement[] = [who];
+    if (post.text) {
+      const p = el('p', 'body', post.text);
+      p.dataset.peekLine = 'text';
+      parts.push(p);
+    }
+    if (post.image) {
+      const img = el('img');
+      img.alt = '原帖的第一张图片';
+      img.referrerPolicy = 'no-referrer';
+      img.addEventListener('load', placePeek);
+      // 图取不到：拿掉，不留一个破图标
+      img.addEventListener('error', () => {
+        img.remove();
+        placePeek();
+      });
+      img.src = post.image;
+      parts.push(img);
+    }
+    const when = post.at ? `发布于 ${formatDateTime(post.at, Intl.DateTimeFormat().resolvedOptions().timeZone)}` : '发布时间没读到';
+    const time = el('p', 'foot', `${when} · ${local ? '这一页上显示过的，没有发请求' : '向 x.com 取的'}`);
+    time.dataset.peekLine = 'time';
+    return [...parts, time, basis];
+  }
+  if (!state || state.status === 'pending') return [el('p', 'foot', '正在向 x.com 取它回复的那一条…')];
+  const why = state.status === 'failed' ? '没连上 x.com，或者它没有正常应答；过一会儿再停上来会重试' : state.status === 'done' && state.result.status === 'gone' ? 'X 没有给出它回复的那一条：可能已删除、受保护，或账号停用' : 'X 返回的页面里没认出这段会话';
+  const p = el('p', undefined, '原帖取不到');
+  p.dataset.peekLine = 'missing';
+  const link = el('a', undefined, '打开原帖会话');
+  link.href = ui.href;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  const go = el('p');
+  go.append(link);
+  return [p, el('p', 'foot', why), go, basis];
+}
+
+function paintPeek(): void {
+  if (!peeking) return;
+  const { ui, id } = peeking;
+  if (!ui.host.isConnected || ui.id !== id) return closePeek();
+  if (!ui.peek) {
+    // 放在浏览器的顶层（popover）：时间线的每一格各有自己的层叠顺序，不这样会被下面的卡片盖住；也不占位置、不推动页面
+    const p = el('div', 'peek');
+    p.popover = 'manual';
+    p.addEventListener('pointerenter', () => clearTimeout(unpeekTimer));
+    p.addEventListener('pointerleave', () => peekLeave(ui));
+    ui.host.shadowRoot?.append(p);
+    ui.peek = p;
+  }
+  ui.peek.replaceChildren(...peekParts(ui, id));
+  if (!ui.peek.matches(':popover-open')) ui.peek.showPopover();
+  placePeek();
+}
+
+/** 放在徽章下面；下面放不下就放上面 */
+function placePeek(): void {
+  const p = peeking?.ui.peek;
+  if (!peeking || !p) return;
+  const badge = peeking.ui.badge.getBoundingClientRect();
+  const box = p.getBoundingClientRect();
+  const gap = 6;
+  const below = badge.bottom + gap;
+  const top = below + box.height <= innerHeight - gap ? below : Math.max(gap, badge.top - gap - box.height);
+  p.style.left = `${Math.max(gap, Math.min(badge.left, innerWidth - box.width - gap))}px`;
+  p.style.top = `${top}px`;
+}
+
 // ── 页面上我们加的东西：每张卡片一个 Shadow DOM 宿主（徽章、提示、按钮、结果）──
 
 const CSS = `
@@ -838,7 +1052,19 @@ const CSS = `
 .badge[data-kind="thread-middle"] { color: #c2710c; }
 :host([data-theme="dark"]) .badge[data-kind="thread-middle"] { color: #e8a13a; }
 .badge[data-kind="unknown"] { border-style: dashed; }
+.badge[data-peek] { cursor: help; }
 .hint { white-space: nowrap; }
+.peek { position: fixed; inset: auto; margin: 0; box-sizing: border-box; width: 340px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow: hidden; padding: 10px 12px; border: 1px solid rgba(120, 134, 148, .4); border-radius: 12px; background: #fff; color: #0f1419; box-shadow: 0 4px 18px rgba(0, 0, 0, .18); font: 400 13px/1.5 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; cursor: auto; }
+:host([data-theme="dark"]) .peek { background: #16181c; color: #e7e9ea; }
+.peek p { margin: 0 0 6px; overflow-wrap: anywhere; }
+.peek p:last-child { margin-bottom: 0; }
+.peek b { font-weight: 600; }
+.peek .body { white-space: pre-line; }
+.peek img { display: block; max-width: 100%; max-height: 160px; margin: 0 0 6px; border-radius: 8px; object-fit: cover; }
+.peek .foot { font-size: 12px; color: #536471; }
+:host([data-theme="dark"]) .peek .foot { color: #8b98a5; }
+.peek a { color: #1d9bf0; text-decoration: none; }
+.peek a:hover { text-decoration: underline; }
 button { all: unset; box-sizing: border-box; cursor: pointer; padding: 1px 10px; border-radius: 999px; background: rgba(120, 134, 148, .16); color: inherit; font: inherit; white-space: nowrap; }
 button:hover { background: rgba(120, 134, 148, .3); }
 button:focus-visible { outline: 2px solid #1d9bf0; outline-offset: 1px; }
@@ -877,6 +1103,10 @@ interface Ui {
   id: string | undefined;
   /** 这条帖子的作者（卡片作者栏里的那个人）：查作者背景用 */
   author: XAuthor;
+  /** 这条帖子自己的链接（回复预览用）；没有是空的 */
+  href: string;
+  /** 「回复」徽章的预览卡：第一次要显示时才建 */
+  peek: HTMLDivElement | undefined;
   /** 上一次画的内容：一样就不动页面 */
   painted: string;
 }
@@ -910,7 +1140,9 @@ function makeUi(): Ui {
   const panel = el('div', 'panel');
   row.append(badges, hint, go);
   root.append(style, row, panel);
-  const ui: Ui = { host, badges, repost, badge, hint, go, panel, id: undefined, author: { name: '', handle: '' }, painted: '' };
+  const ui: Ui = { host, badges, repost, badge, hint, go, panel, id: undefined, author: { name: '', handle: '' }, href: '', peek: undefined, painted: '' };
+  badge.addEventListener('pointerenter', (e) => peekEnter(ui, e));
+  badge.addEventListener('pointerleave', () => peekLeave(ui));
   go.addEventListener('click', () => onGo(ui));
   for (const type of ISOLATED) host.addEventListener(type, (e) => e.stopPropagation());
   uis.set(host, ui);
@@ -1039,9 +1271,11 @@ function paint(ui: Ui, v: CardView, theme: string): void {
   const c = { id: v.card.id, verdict: v.verdict };
   const state = c.id ? runs.get(c.id) : undefined;
   const author = v.card.author;
-  const key = JSON.stringify([c.id, c.verdict, theme, state, settings.authorBackground, author, author.handle ? authors.get(xAuthorKey(author.handle)) : undefined]);
+  const peekable = settings.replyPreview && c.verdict.kind === 'reply' && !!c.id;
+  const key = JSON.stringify([c.id, c.verdict, theme, state, peekable, settings.authorBackground, author, author.handle ? authors.get(xAuthorKey(author.handle)) : undefined]);
   ui.id = c.id;
   ui.author = author;
+  ui.href = v.card.href;
   if (ui.painted === key) return;
   ui.painted = key;
   ui.host.dataset.theme = theme;
@@ -1051,7 +1285,16 @@ function paint(ui: Ui, v: CardView, theme: string): void {
   ui.repost.title = title;
   ui.badge.dataset.kind = c.verdict.kind;
   ui.badge.textContent = X_KIND_LABEL[c.verdict.kind];
-  ui.badge.title = title;
+  // 有预览的徽章不再带浏览器自己的悬停提示（两个会叠在一起）：判定依据写在预览的最后一行
+  if (peekable) {
+    ui.badge.removeAttribute('title');
+    ui.badge.setAttribute('aria-description', title);
+    ui.badge.dataset.peek = '';
+  } else {
+    ui.badge.title = title;
+    ui.badge.removeAttribute('aria-description');
+    delete ui.badge.dataset.peek;
+  }
   const chips = badges.map((b) => (b.kind === 'repost' ? ui.repost : ui.badge));
   // 换了才动：鼠标正停在徽章上时不把它拿下来重放
   if (chips.length !== ui.badges.childElementCount || chips.some((b, i) => ui.badges.children[i] !== b)) ui.badges.replaceChildren(...chips);
@@ -1198,7 +1441,11 @@ function stale(article: HTMLElement, card: CardRead): boolean {
 
 function scan(): void {
   if (!alive()) return teardown();
-  if (!settings.enabled || !isXTimelineUrl(location.href, X_PAGES)) return removeAll();
+  if (!settings.enabled || !isXTimelineUrl(location.href, X_PAGES)) {
+    clearTimeout(peekTimer);
+    closePeek();
+    return removeAll();
+  }
   const changed = dirty;
   dirty = new Set();
   // 先全部读完（量位置），再动页面：不来回触发排版
@@ -1238,6 +1485,7 @@ function scan(): void {
     around.set(article, now);
   });
   const views = survey(articles, reads);
+  rememberPosts(views);
   if (moved) settleLater();
   const now = theme();
   const shownIn = new Set<HTMLElement>();
@@ -1250,6 +1498,8 @@ function scan(): void {
       noteError(e);
     }
   }
+  // 预览开着的那张卡片滚没了、或换成了另一条帖子：收起来
+  if (peeking && (!peeking.ui.host.isConnected || peeking.ui.id !== peeking.id || peeking.ui.badge.dataset.peek === undefined)) closePeek();
   // 抓不到卡片骨架：不显示徽章（原来有的拿掉）
   for (const article of articles) {
     if (shownIn.has(article)) continue;
@@ -1550,6 +1800,7 @@ function teardown(): void {
   dead = true;
   observer.disconnect();
   clearTimeout(settle);
+  forgetPeeks();
   try {
     removeAll();
   } catch {
@@ -1560,6 +1811,7 @@ function teardown(): void {
 function applySettings(raw: unknown): void {
   const x = (raw as { xContext?: Partial<XContextSettings> } | undefined)?.xContext;
   settings = { ...DEFAULT_SETTINGS.xContext, ...(x && typeof x === 'object' ? x : {}) };
+  if (!settings.enabled || !settings.replyPreview) forgetPeeks();
   schedule(0);
 }
 
@@ -1575,4 +1827,6 @@ chrome.storage.onChanged.addListener((changes, area) => {
 observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'href'] });
 window.addEventListener('popstate', () => schedule());
 window.addEventListener('resize', () => schedule());
+// 页面一滚，预览就和徽章对不上了：收起来（滚动本身只是看，不拦）
+window.addEventListener('scroll', () => peeking && closePeek(), { capture: true, passive: true });
 schedule();

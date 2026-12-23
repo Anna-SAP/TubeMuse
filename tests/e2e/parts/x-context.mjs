@@ -3,7 +3,7 @@
 // 以及这一页的红线（只读：不点 X 的任何东西、不滚动、不往控制台写；不点「解读」就一个字都不发；抓不到结构时什么都不显示）。
 import { join } from 'node:path';
 import { check, FAKE_KEY, MOCK, shots } from '../harness.mjs';
-import { X_TL, X_TL_ALT, X_TL_ALT_PATH, X_TL_APPENDED, X_TL_BARE, X_TL_BARE_PATH, X_TL_CONV, X_TL_CONV_PATH, X_TL_CONV_REUSED, X_TL_NESTED, X_TL_NESTED_PATH, X_TL_PATH } from '../x-timeline-pages.mjs';
+import { X_TL, X_TL_ALT, X_TL_ALT_PATH, X_TL_APPENDED, X_TL_BARE, X_TL_BARE_PATH, X_TL_CONV, X_TL_CONV_PATH, X_TL_CONV_REUSED, X_TL_NESTED, X_TL_NESTED_PATH, X_PEEK_ORIGIN, X_TL_PATH } from '../x-timeline-pages.mjs';
 
 /** @param {import('../harness.mjs').Harness} t */
 export async function xContext(t) {
@@ -25,7 +25,7 @@ export async function xContext(t) {
   const section = (await options.locator('#xcontext').textContent()) ?? '';
   check(section.includes('25. X 上下文解读') && (await options.getByTestId('xcontext-enabled').isChecked()), '设置页"25. X 上下文解读"：默认开着');
   const egress = (await options.locator('#egress').textContent()) ?? '';
-  check(((await options.getByTestId('egress-xcontext-script').textContent()) ?? '').includes('不发任何网络请求'), '"网络出口"写明 X 时间线上的脚本自己不发任何网络请求');
+  check(((await options.getByTestId('egress-xcontext-script').textContent()) ?? '').includes('除此之外它自己不发任何网络请求'), '"网络出口"写明 X 时间线上的脚本除了悬停预览那一种，不发任何网络请求');
   check(!/https:\/\/(x|twitter)\.com/.test(egress.replace(/api\.(x|twitter)\.com/g, '')), '"网络出口"里没有 x.com 网页（只有 X 官方 API）');
 
   console.log('\n[X 上下文解读（DECISIONS §123）：这一项有自己的模型——默认 claude-opus-5-6，设置页看得出、改得了；每日上限可能不够时写明可以调高]');
@@ -67,7 +67,7 @@ export async function xContext(t) {
               has: !!host,
               badge: badge?.textContent ?? '',
               kind: host?.dataset.kind ?? '',
-              title: badge?.title ?? '',
+              title: badge?.title || badge?.getAttribute('aria-description') || '',
               hint: hint && !hint.hidden ? (hint.textContent ?? '') : '',
               button: go && !go.hidden ? (go.textContent ?? '') : '',
               panel: panelEl && !panelEl.hidden ? (panelEl.textContent ?? '') : '',
@@ -463,7 +463,7 @@ export async function xContext(t) {
         const host = /** @type {HTMLElement | null} */ (a.querySelector('[data-tubemuse="x-context"]'));
         const badge = /** @type {HTMLElement | null} */ (host?.shadowRoot?.querySelector('.badge') ?? null);
         const go = /** @type {HTMLButtonElement | null} */ (host?.shadowRoot?.querySelector('.row button') ?? null);
-        return [a.id, host ? { badge: badge?.textContent ?? '', title: badge?.title ?? '', aboveBar: host.nextElementSibling === a.querySelector('[role="group"]'), button: go && !go.hidden ? (go.textContent ?? '') : '' } : null];
+        return [a.id, host ? { badge: badge?.textContent ?? '', title: badge?.title || badge?.getAttribute('aria-description') || '', aboveBar: host.nextElementSibling === a.querySelector('[role="group"]'), button: go && !go.hidden ? (go.textContent ?? '') : '' } : null];
       }),
     ),
   );
@@ -569,7 +569,7 @@ export async function xContext(t) {
       [...document.querySelectorAll('article[id]')].map((a) => {
         const hosts = [...a.querySelectorAll('[data-tubemuse="x-context"]')];
         const chips = [...(hosts[0]?.shadowRoot?.querySelectorAll('.badge') ?? [])];
-        return [a.id, { hosts: hosts.length, badges: chips.map((b) => b.textContent ?? '').join(' + '), title: chips[0]?.getAttribute('title') ?? '', sameRow: new Set(chips.map((b) => Math.round(b.getBoundingClientRect().top))).size === 1 }];
+        return [a.id, { hosts: hosts.length, badges: chips.map((b) => b.textContent ?? '').join(' + '), title: chips[0]?.getAttribute('title') || chips[0]?.getAttribute('aria-description') || '', sameRow: new Set(chips.map((b) => Math.round(b.getBoundingClientRect().top))).size === 1 }];
       }),
     ),
   );
@@ -581,6 +581,9 @@ export async function xContext(t) {
     [N.repostQuote.el]: '转帖 + 引用',
     [N.nameOnly.el]: '转帖',
     [N.pinned.el]: '未知',
+    [N.peekRoot.el]: '独立帖',
+    [N.peekLinked.el]: '回复',
+    [N.peekFar.el]: '回复',
   };
   for (const [el, want] of Object.entries(nestedKinds)) check(nestedRead[el]?.badges === want && nestedRead[el].hosts === 1, `${el}：${want}，只有一块${nestedRead[el]?.badges === want ? '' : `，实际是"${nestedRead[el]?.badges ?? '（没有徽章）'}"（${nestedRead[el]?.hosts} 块）`}`);
   check(nestedRead[N.repostReply.el]?.sameRow === true && nestedRead[N.repostReply.el].title.startsWith('TubeMuse：转帖 + 回复。'), `两个徽章并排在同一行：${nestedRead[N.repostReply.el]?.title}`);
@@ -602,6 +605,104 @@ export async function xContext(t) {
       dn.text.includes('判为「转帖」「回复」'),
     `「检查 X 页面」按最外层数卡片，数得出双标签的张数：${dn.text.split('\n').find((l) => l.startsWith('转帖：'))}`,
   );
+
+  // ───────────────────────── 回复徽章的悬停预览 ─────────────────────────
+  console.log('\n[X 上下文解读（DECISIONS §128）：鼠标在「回复」徽章上停满 0.4 秒弹出原帖；页面上显示过的零请求，没有的只取一次]');
+  await nested.bringToFront();
+  const statusReqs = () => requests.filter((r) => /^\/xpage\/\w+\/status\//.test(r.path));
+  const statusBefore = statusReqs().length;
+  check((await options.getByTestId('xcontext-preview').isChecked()) === true, '设置页"悬停预览原帖"默认勾着');
+  const chip = (/** @type {string} */ el) => nested.locator(`#${el} ${HOST} .badge[data-kind="reply"]`);
+  const card = (/** @type {string} */ el) => nested.locator(`#${el} ${HOST} .peek`);
+  const away = () => nested.mouse.move(880, 5);
+  const shownPeek = (/** @type {string} */ el) => card(el).waitFor({ state: 'visible', timeout: 5000 });
+  const lineOf = async (/** @type {string} */ el, /** @type {string} */ key) => (await card(el).locator(`[data-peek-line="${key}"]`).textContent()) ?? '';
+  await nested.waitForTimeout(700);
+  check(statusReqs().length === statusBefore, '只是显示徽章：不预取，一个请求都没有');
+  await chip(N.peekFar.el).hover();
+  await nested.waitForTimeout(120);
+  await away();
+  await nested.waitForTimeout(700);
+  check(statusReqs().length === statusBefore && (await nested.locator('.peek:popover-open').count()) === 0, '停了不到 0.4 秒就移开：不弹出，也不发请求');
+
+  await chip(N.peekLinked.el).hover();
+  await shownPeek(N.peekLinked.el);
+  check((await lineOf(N.peekLinked.el, 'author')) === `${N.peekRoot.name} @${N.peekRoot.user}` && (await lineOf(N.peekLinked.el, 'text')).startsWith(N.peekRoot.text), `原帖就在页面上（连接线连着）：直接用，${await lineOf(N.peekLinked.el, 'author')}`);
+  check((await lineOf(N.peekLinked.el, 'time')).includes('没有发请求') && statusReqs().length === statusBefore, '页面上显示过的：零请求');
+  await away();
+  await card(N.peekLinked.el).waitFor({ state: 'hidden', timeout: 3000 });
+  check(true, '移开就收起');
+
+  // 从开着的预览挪到另一个「回复」徽章，没停满又走了：前一张要收，后一张不弹
+  await chip(N.peekLinked.el).hover();
+  await shownPeek(N.peekLinked.el);
+  const hop = await nested.evaluate((open) => {
+    for (const host of document.querySelectorAll('[data-tubemuse="x-context"]')) {
+      const r = host.shadowRoot?.querySelector('.badge[data-kind="reply"]')?.getBoundingClientRect();
+      const at = r && { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
+      if (at && host.closest('article[id]')?.id !== open && document.elementFromPoint(at.x, at.y) === host) return at;
+    }
+    return undefined;
+  }, N.peekLinked.el);
+  await nested.mouse.move(hop?.x ?? 0, hop?.y ?? 0);
+  await nested.waitForTimeout(120);
+  await away();
+  await nested.waitForTimeout(700);
+  check(!!hop && (await nested.locator('.peek:popover-open').count()) === 0 && statusReqs().length === statusBefore, '从开着的预览挪到另一个徽章又马上走开：前一张收了，后一张没弹、没发请求');
+
+  await chip(N.peekFar.el).hover();
+  await shownPeek(N.peekFar.el);
+  await card(N.peekFar.el).locator('[data-peek-line="author"]').waitFor({ timeout: 5000 });
+  const far = { author: await lineOf(N.peekFar.el, 'author'), text: await lineOf(N.peekFar.el, 'text'), time: await lineOf(N.peekFar.el, 'time') };
+  check(far.author === `${X_PEEK_ORIGIN.name} @${X_PEEK_ORIGIN.user}` && /发布于 2026\/12\/2\d \d\d:05/.test(far.time) && far.time.includes('向 x.com 取的'), `页面上没有的：取来作者、发布时间（${far.author}，${far.time}）`);
+  check(far.text.startsWith('<b>不是粗体</b> & <img src=x onerror="window.__xss=1"> 原帖第一行。') && far.text.endsWith('…') && [...far.text].length === 281, `正文只当文字显示，截到 280 字（${[...far.text].length - 1}）`);
+  const inside = await card(N.peekFar.el).evaluate((p) => ({ b: p.querySelectorAll('p.body *').length, imgs: [...p.querySelectorAll('img')].map((i) => i.src), xss: /** @type {any} */ (window).__xss }));
+  check(inside.b === 0 && inside.xss === undefined && inside.imgs.length === 1 && inside.imgs[0] === `${MOCK}/xpage/media/peek.png?name=small`, `原帖的 HTML 没有进页面；第一张图的缩略图：${inside.imgs.join(' ')}`);
+  const sent = statusReqs().slice(statusBefore);
+  check(sent.length === 1 && sent[0]?.method === 'GET' && sent[0].path === `/xpage/${N.peekFar.user}/status/${N.peekFar.id}` && Object.keys(sent[0].query).length === 0 && sent[0].body === '' && !JSON.stringify(sent[0].headers).includes(FAKE_KEY), `只发了一个请求：GET 这条回复自己的帖子页，不带参数、内容和 Key（${sent.map((r) => `${r.method} ${r.path}`).join(' ')}）`);
+  const box = await nested.evaluate((el) => {
+    const host = /** @type {HTMLElement} */ (document.getElementById(el)?.querySelector('[data-tubemuse="x-context"]'));
+    const p = /** @type {HTMLElement} */ (host.shadowRoot?.querySelector('.peek'));
+    const r = p.getBoundingClientRect();
+    return { onScreen: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, onTop: document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2) === host };
+  }, N.peekFar.el);
+  check(box.onScreen && box.onTop, '预览整个在屏幕里，盖在别的卡片上面');
+  await nested.screenshot({ path: join(shots, 'x-context-08-peek.png') });
+  await away();
+  await card(N.peekFar.el).waitFor({ state: 'hidden', timeout: 3000 });
+  await chip(N.peekFar.el).hover();
+  await shownPeek(N.peekFar.el);
+  check((await lineOf(N.peekFar.el, 'author')) === far.author && statusReqs().length === statusBefore + 1, '同一条再停上来：用记着的结果，不再发请求');
+  await away();
+
+  for (const [c, why] of /** @type {const} */ ([[N.peekGone, '可能已删除、受保护，或账号停用'], [N.peekOdd, '没认出这段会话']])) {
+    await chip(c.el).hover();
+    await card(c.el).locator('[data-peek-line="missing"]').waitFor({ timeout: 5000 });
+    const text = (await card(c.el).textContent()) ?? '';
+    const link = await card(c.el).locator('a').evaluate((a) => ({ text: a.textContent, href: /** @type {HTMLAnchorElement} */ (a).href, rel: /** @type {HTMLAnchorElement} */ (a).rel, target: /** @type {HTMLAnchorElement} */ (a).target }));
+    check(text.startsWith('原帖取不到') && text.includes(why) && link.text === '打开原帖会话' && link.href === `${MOCK}/xpage/${c.user}/status/${c.id}` && link.target === '_blank' && link.rel === 'noopener noreferrer', `${c.el}：照实写"原帖取不到"，给打开会话的链接（${text.slice(0, 60)}）`);
+    // 鼠标移进预览里：不收起，点得到链接
+    const at = await card(c.el).locator('a').boundingBox();
+    await nested.mouse.move((at?.x ?? 0) + 4, (at?.y ?? 0) + 4);
+    await nested.waitForTimeout(400);
+    check(await card(c.el).isVisible(), `${c.el}：鼠标移进预览里不收起`);
+    await away();
+    await card(c.el).waitFor({ state: 'hidden', timeout: 3000 });
+  }
+  check(statusReqs().length === statusBefore + 3, `每条各取一次（${statusReqs().length - statusBefore}）`);
+
+  console.log('\n[X 上下文解读（DECISIONS §128）：在设置里关掉悬停预览 → 停上来什么都不弹、一个请求都不发，徽章照旧]');
+  await options.bringToFront();
+  await options.getByTestId('xcontext-preview').uncheck();
+  await nested.bringToFront();
+  await nested.waitForFunction((el) => !!document.getElementById(el)?.querySelector('[data-tubemuse="x-context"]')?.shadowRoot?.querySelector('.badge[title]'), N.peekOff.el, { timeout: 5000 });
+  await chip(N.peekOff.el).hover();
+  await nested.waitForTimeout(900);
+  check(statusReqs().length === statusBefore + 3 && (await nested.locator('.peek:popover-open').count()) === 0 && (await chip(N.peekOff.el).textContent()) === '回复', '关掉后：没有预览、没有请求，徽章还在，悬停提示回到判定依据');
+  await options.bringToFront();
+  await options.getByTestId('xcontext-preview').check();
+  const peekSide = await nested.evaluate(() => ({ logs: /** @type {any} */ (window).__logs, clicks: /** @type {any} */ (window).__nativeClicks, opened: /** @type {any} */ (window).__opened }));
+  check(peekSide.logs === 0 && peekSide.clicks === 0 && peekSide.opened === 0, `预览不往控制台写东西、不点 X 的东西、不打开帖子：${JSON.stringify(peekSide)}`);
   await nested.close();
 
   // ───────────────────────── 分组对话：回复不再标成独立帖 ─────────────────────────
@@ -618,7 +719,7 @@ export async function xContext(t) {
           const host = /** @type {HTMLElement | null} */ (a.querySelector('[data-tubemuse="x-context"]'));
           const badge = /** @type {HTMLElement | null} */ (host?.shadowRoot?.querySelector('.badge') ?? null);
           const hint = /** @type {HTMLElement | null} */ (host?.shadowRoot?.querySelector('.hint') ?? null);
-          return [a.id, { badge: badge?.textContent ?? '', title: badge?.title ?? '', hint: !!hint && !hint.hidden, state: host?.dataset.state ?? '' }];
+          return [a.id, { badge: badge?.textContent ?? '', title: badge?.title || badge?.getAttribute('aria-description') || '', hint: !!hint && !hint.hidden, state: host?.dataset.state ?? '' }];
         }),
       ),
     );
