@@ -830,9 +830,10 @@ export async function xContext(t) {
   check(vm.type === '回复' && vm.replyTo?.post?.author === who(V.talkRoot) && typeof vm.thread !== 'object', `对话组中间的回复：类型是回复，带上它回复的那条引用帖，楼主在下面的回复不当成串帖（${JSON.stringify({ type: vm.type, thread: vm.thread })}）`);
   const vo = await convGo(V.mixOwn1.el);
   check(vo.type === '回复' && vo.replyTo?.post?.author === who(V.mixRoot) && vo.thread?.before?.length === 0 && vo.thread.after?.[0]?.startsWith(V.mixOwn2.text), '接在别人下面又自己续了一条：回复对象是上面那条，自己续的那条照样当下文带上');
+  const kolQuote = /** @type {{ name: string; user: string; text: string }} */ (V.kol3.quote);
   const vk = await convGo(V.kol3.el);
   check(
-    vk.type === '串帖续帖 + 引用' && String(vk.selfThread).startsWith('是') && vk.quotes === who(V.kol3.quote) && vk.quote?.text?.startsWith(V.kol3.quote.text) && vk.thread?.before?.length === 2 && vk.thread.before[1].startsWith(V.kol2.text),
+    vk.type === '串帖续帖 + 引用' && String(vk.selfThread).startsWith('是') && vk.quotes === who(kolQuote) && vk.quote?.text?.startsWith(kolQuote.text) && vk.thread?.before?.length === 2 && vk.thread.before[1].startsWith(V.kol2.text),
     `串帖续帖又引用了别人：解读输入写着接着自己写的、引用了谁、串帖的前两条（${JSON.stringify({ type: vk.type, selfThread: vk.selfThread, quotes: vk.quotes })}）`,
   );
   const vr = await convGo(V.reply.el);
