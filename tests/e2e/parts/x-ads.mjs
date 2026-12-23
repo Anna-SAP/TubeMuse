@@ -140,6 +140,8 @@ export async function xAds(t) {
   check(((await read())[X_ADS_REUSED.el]?.height ?? 0) > 100, '外面那一层没换、里面换成另一条正常帖：恢复显示');
   await page.evaluate(([id, label]) => /** @type {any} */ (window).__toAd(id, label), [K.first.el, '广告']);
   await hiddenNow([K.first.el]);
+  // 藏是页面一变就做的，拿掉徽章要等下一轮扫描（最多晚 0.25 秒）：等到它真的没了，等不到就算失败
+  await page.waitForFunction((id) => !document.getElementById(id)?.querySelector('[data-tubemuse="x-context"]'), K.first.el, { timeout: 8000 });
   check(((await read())[K.first.el]?.badge ?? '') === '', '正常帖的元素换成了广告：藏起来，徽章也拿掉');
 
   console.log('\n[隐藏广告帖：关掉开关立即恢复，正常帖和徽章不受影响；再打开又藏]');
