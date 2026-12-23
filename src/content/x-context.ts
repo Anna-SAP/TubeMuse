@@ -29,6 +29,8 @@
 // 1. 每张卡片量自己的（readCard → marks）：卡片里细的块、块的左右边线、头像栏上的渐变背景、::before / ::after；
 // 2. 每一轮把页面上的卡片放在一起看（survey）：卡片外面那一格的包装层、两张卡片之间隔着的空块也量；紧挨着的两张，
 //    一头测到线、另一头就也算有（core 的 reconcileXConnectors）。那个位置上有画出来、又认不出是不是线的东西 → 看不出来 → 未知。
+// 别人的回复被标成串帖中段（2026-12-24，用户在真实页面上看到的，见 DECISIONS §130）：对话组中间那条回复上下也都连着线。
+// 所以上下都连着时再比一次作者：上面那条和这一条是同一个人发的才是串帖中段。
 // 读过的卡片记着不重读，但这几样变了就重读：卡片里的 DOM / class / style / 链接 / 文字、帖子链接、卡片和头像的大小位置、紧挨着的是哪一张。
 
 import { DEFAULT_SETTINGS, X_CONTEXT } from '../config/defaults';
@@ -48,6 +50,7 @@ import {
   pickThreadContext,
   reconcileXConnectors,
   sanitizeXInterpretReply,
+  xAboveAuthor,
   xBadgeTitle,
   xBadges,
   xCostNote,
@@ -58,6 +61,7 @@ import {
   xStatusHandleFromHref,
   xStatusIdFromAnyHref,
   xStatusIdFromHref,
+  type XAboveAuthor,
   type XAuthor,
   type XBox,
   type XCardKind,
@@ -70,6 +74,7 @@ import {
   type XInterpretInput,
   type XInterpretReply,
   type XPostText,
+  type XThreadCard,
 } from '../core/x-context';
 import { parseXReplyParent, xPeekImage, xPeekText, xPostedAt, type XPeekPost, type XPeekResult } from '../core/x-reply-peek';
 
@@ -757,6 +762,20 @@ function cellOf(article: HTMLElement, height: number): Element {
   return cell;
 }
 
+/** 一张卡片 → 判定相邻、找父帖要用的几样 */
+const threadCard = (v: CardView): XThreadCard => ({
+  handle: v.card.author.handle,
+  connectorAbove: v.signals.connectorAbove === true,
+  connectorBelow: v.signals.connectorBelow === true,
+  adjacentToPrev: v.adjacentToPrev,
+});
+
+/**
+ * 帖子 ID → 上面连着的那一条是不是同一作者发的：看清过一次就记着（只记这一样，在这个标签页的内存里）。
+ * 时间线是虚拟滚动，滚过去的卡片会被 X 拿掉：串帖中间那条的上一条没了，也不该跟着从「串帖中段」变成「回复」。
+ */
+const aboveAuthors = new Map<string, XAboveAuthor>();
+
 /**
  * 页面上的卡片（按页面顺序；读不出骨架的是 undefined，它隔开前后两张）→ 每张读得出来的卡片这一轮的信号和判定。
  * 连接线三处都看：卡片里面的（读卡片时记下的）、那一格的包装层上的、紧挨着的两张卡片之间的空块里的；再把相邻两张对一遍账。
@@ -818,12 +837,20 @@ function survey(articles: readonly HTMLElement[], reads: readonly (CardRead | un
     });
   });
   const reconciled = reconcileXConnectors(rows.map((r) => r.probe));
-  return rows.map((r, i): CardView => {
+  const views: CardView[] = [];
+  rows.forEach((r, i) => {
     const v = reconciled[i] ?? { above: null, below: null, borrowedAbove: false, borrowedBelow: false, doubt: 'avatar' as const };
-    const signals: XCardSignals = { ...r.card.base, connectorAbove: v.above, connectorBelow: v.below, borrowedAbove: v.borrowedAbove, borrowedBelow: v.borrowedBelow, connectorDoubt: v.doubt };
+    const me: XThreadCard = { handle: r.card.author.handle, connectorAbove: v.above === true, connectorBelow: v.below === true, adjacentToPrev: r.probe.adjacentToPrev };
+    const id = r.card.id;
+    const upper = views.at(-1);
+    const seen = xAboveAuthor(upper && threadCard(upper), me);
+    if (seen && id) keep(aboveAuthors, id, seen, X_CONTEXT.peek.maxPosts);
+    const aboveAuthor = seen ?? (v.above && id ? aboveAuthors.get(id) : undefined) ?? null;
+    const signals: XCardSignals = { ...r.card.base, connectorAbove: v.above, connectorBelow: v.below, borrowedAbove: v.borrowedAbove, borrowedBelow: v.borrowedBelow, aboveAuthor, connectorDoubt: v.doubt };
     const drawn = [...new Set([...r.above, ...r.below].map((m): XConnectorDrawn => (m.outside ? 'outside' : m.how)))];
-    return { card: r.card, signals, verdict: classifyXCard(signals), adjacentToPrev: r.probe.adjacentToPrev, drawn, geo: r.geo };
+    views.push({ card: r.card, signals, verdict: classifyXCard(signals), adjacentToPrev: r.probe.adjacentToPrev, drawn, geo: r.geo });
   });
+  return views;
 }
 
 /** 页面上现在的卡片，全部重新读一遍（你点「解读」时、「检查 X 页面」时；读一张出错不影响别的） */
@@ -849,10 +876,7 @@ function buildInput(views: readonly CardView[], index: number): XInterpretInput 
   const c = v?.card;
   const post = c ? readPost(c, 'own') : undefined;
   if (!v || !c || !post) return undefined;
-  const pick = pickThreadContext(
-    views.map((x) => ({ handle: x.card.author.handle, connectorAbove: x.signals.connectorAbove === true, connectorBelow: x.signals.connectorBelow === true, adjacentToPrev: x.adjacentToPrev })),
-    index,
-  );
+  const pick = pickThreadContext(views.map(threadCard), index);
   const at = (i: number): XPostText[] => {
     const p = views[i] ? readPost(views[i].card, 'own') : undefined;
     return p ? [p] : [];
@@ -975,7 +999,6 @@ function toPeekPost(c: CardRead): XPeekPost | undefined {
 /** 每一轮扫描之后：记下新出现的卡片，和哪条回复接着哪一条 */
 function rememberPosts(views: readonly CardView[]): void {
   if (!settings.replyPreview) return;
-  const at = (v: CardView) => ({ handle: v.card.author.handle, connectorAbove: v.signals.connectorAbove === true, connectorBelow: v.signals.connectorBelow === true, adjacentToPrev: v.adjacentToPrev });
   views.forEach((v, i) => {
     const id = v.card.id;
     if (!id) return;
@@ -984,7 +1007,7 @@ function rememberPosts(views: readonly CardView[]): void {
       if (p) keep(posts, id, p, X_CONTEXT.peek.maxPosts);
     }
     const prev = views[i - 1];
-    if (!prev?.card.id || !xLinked(at(prev), at(v))) return;
+    if (!prev?.card.id || !xLinked(threadCard(prev), threadCard(v))) return;
     // 写着"回复 @某某"、而上面那条不是这个人发的：对不上，不当成原帖
     const to = v.card.replyHandles.map((h) => h.toLowerCase());
     if (!to.length || to.includes(prev.card.author.handle.toLowerCase())) keep(parents, id, prev.card.id, X_CONTEXT.peek.maxPosts);
@@ -1708,7 +1731,8 @@ function geometryNote(v: CardView): string {
   lines.push(`位置：卡片 ${n(g.rect.right - g.rect.left)}×${n(g.rect.bottom - g.rect.top)}；${face}；${prev}；卡片外面只包着它的有 ${layers} 层`);
   const s = v.signals;
   const side = (on: boolean | null, borrowed: boolean, from: string): string => (on ? (borrowed ? `有（靠${from}对出来的）` : '有（自己测到的）') : on === null ? '看不出来' : '没有');
-  lines.push(`连接线：头像上方${side(s.connectorAbove, s.borrowedAbove, '上一张卡片')}，下方${side(s.connectorBelow, s.borrowedBelow, '下一张卡片')}`);
+  const above = s.connectorAbove ? `；上面连着的那一条：${s.aboveAuthor === 'same' ? '同一作者发的' : s.aboveAuthor === 'other' ? '别人发的' : '认不出是谁发的'}` : '';
+  lines.push(`连接线：头像上方${side(s.connectorAbove, s.borrowedAbove, '上一张卡片')}，下方${side(s.connectorBelow, s.borrowedBelow, '下一张卡片')}${above}`);
   // 认出来的、认不出是不是线的：各写怎么画的、多大、相对头像（没有头像就相对卡片）在哪儿
   const origin = g.avatar ?? g.rect;
   const marks = g.marks.slice(0, 12).map((m) => {
@@ -1795,7 +1819,7 @@ function diagnose(): XDiagReport {
     noAvatar: 0,
     noText: 0,
     signals: { repost: 0, reply: 0, quote: 0, above: 0, below: 0, stray: 0 },
-    connectors: { adjacent: 0, borrowedAbove: 0, borrowedBelow: 0, doubt: { avatar: 0, suspect: 0, neighbor: 0 }, drawn: { block: 0, border: 0, gradient: 0, pseudo: 0, outside: 0 } },
+    connectors: { adjacent: 0, borrowedAbove: 0, borrowedBelow: 0, both: { same: 0, other: 0, unknown: 0 }, doubt: { avatar: 0, suspect: 0, neighbor: 0 }, drawn: { block: 0, border: 0, gradient: 0, pseudo: 0, outside: 0 } },
     ads: { ...NO_X_ADS, on: settings.hideAds, total: adsSeen.size },
     placeErrors,
     lastError,
@@ -1851,6 +1875,7 @@ function diagnose(): XDiagReport {
     if (view.adjacentToPrev) report.connectors.adjacent++;
     if (g.borrowedAbove) report.connectors.borrowedAbove++;
     if (g.borrowedBelow) report.connectors.borrowedBelow++;
+    if (g.connectorAbove && g.connectorBelow) report.connectors.both[g.aboveAuthor ?? 'unknown']++;
     for (const d of view.drawn) report.connectors.drawn[d]++;
     seen.push({ article, index, status: `读出来了，判为${xBadges(view.verdict)
         .map((b) => `「${b.label}」`)

@@ -902,7 +902,7 @@ try {
     )
   );
   check(
-    altBadges[X_TL_ALT.noMark.el] === '独立帖' && altBadges[X_TL_ALT.altUserName.el] === '回复' && altBadges[X_TL_ALT.noGroup.el] === '独立帖' && altBadges[X_TL_ALT.plainBar.el] === '串帖中段' && altBadges[X_TL_ALT.everything.el] === '引用' && altBadges[X_TL_ALT.splitBar.el] === '独立帖',
+    altBadges[X_TL_ALT.noMark.el] === '独立帖' && altBadges[X_TL_ALT.altUserName.el] === '回复' && altBadges[X_TL_ALT.noGroup.el] === '独立帖' && altBadges[X_TL_ALT.plainBar.el] === '回复' && altBadges[X_TL_ALT.everything.el] === '引用' && altBadges[X_TL_ALT.splitBar.el] === '独立帖',
     `卡片、作者栏、操作栏换了标记的六张照样认得出：${Object.values(altBadges).filter(Boolean).join(' / ')}`,
   );
   check(altBadges[X_TL_ALT.ghost.el] === '' && altBadges[X_TL_ALT.lost.el] === '', '认不出作者的、找不到地方放的：没有徽章');
@@ -956,7 +956,11 @@ try {
     [CV.pseudoReply, CV.flowReply, CV.borderReply, CV.gradientReply, CV.filledReply, CV.wrapperReply, CV.gapReply, CV.upReply].every((c) => convBadges[c.el] === '回复'),
     `Firefox 里连接线的几种画法都认得出（伪元素、边线、渐变背景、不空的细块、画在卡片外面、两张之间）：${[CV.pseudoReply, CV.flowReply, CV.borderReply, CV.gradientReply, CV.filledReply, CV.wrapperReply, CV.gapReply, CV.upReply].map((c) => convBadges[c.el]).join(' / ')}`,
   );
-  check(convBadges[CV.spanMiddle.el] === '串帖中段' && convBadges[CV.thr1.el] === '独立帖' && convBadges[CV.thr2.el] === '串帖中段' && convBadges[CV.thr3.el] === '回复', '串帖（线只画在头像下方 / 整条从头像后面穿过去）：中间的仍是串帖中段');
+  check(convBadges[CV.thr1.el] === '独立帖' && convBadges[CV.thr2.el] === '串帖中段' && convBadges[CV.thr3.el] === '回复' && convBadges[CV.mixOwn2.el] === '串帖中段', '同一作者的串帖：中间的仍是串帖中段');
+  check(
+    convBadges[CV.talkRoot.el] === '引用' && convBadges[CV.talkMiddle.el] === '回复' && convBadges[CV.talkLast.el] === '回复' && convBadges[CV.spanMiddle.el] === '回复' && convBadges[CV.mixOwn1.el] === '回复' && convBadges[CV.hidOwn1.el] === '回复',
+    '对话组中间别人的回复、上面那条认不出是谁发的（DECISIONS §130）：上下都连着也是「回复」，不是「串帖中段」',
+  );
   check(convBadges[CV.soloA.el] === '独立帖' && convBadges[CV.soloB.el] === '独立帖' && convBadges[CV.farReply.el] === '独立帖' && convBadges[CV.tail.el] === '独立帖' && convBadges[CV.ring.el] === '独立帖', '普通的独立帖、隔着"显示更多回复"的那一张、头像外面套着一圈渐变色的边的：仍是独立帖');
   check(convBadges[CV.svgReply.el] === '未知' && convBadges[CV.svgAbove.el] === '未知' && convBadges[CV.noFaceReply.el] === '未知', '看不出有没有连接线的（认不出的画法、上一张没有头像）：标「未知」，不标「独立帖」');
   await b.exec(`window.__drawLate(); return true;`);
