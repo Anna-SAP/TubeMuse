@@ -1053,6 +1053,23 @@ textarea.input {
 .panel > label.inline input[type='radio'] {
   margin-top: 3px;
 }
+.xglossary-list {
+  max-height: 320px;
+  overflow-y: auto;
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+.xglossary-list .row {
+  padding: 2px 0;
+}
+.xglossary-list .input {
+  flex: 1 1 0;
+}
+.xglossary-list .row span {
+  flex: 0 0 84px;
+}
 .danger-zone {
   border: 1px solid var(--no);
   border-radius: var(--radius);

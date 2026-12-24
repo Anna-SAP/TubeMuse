@@ -26,6 +26,7 @@ import { emptyVoiceSwapState, sanitizeVoiceSwapSettings, sanitizeVoiceSwapState,
 import { dubSubsKey, sanitizeDubSubStyle, sanitizeDubSubsDoc, type DubSubsDoc } from '../core/dub-subs';
 import { dubAsrKey, sanitizeDubAsrDoc, type DubAsrDoc } from '../core/dub-asr';
 import { normalizeZoom } from '../core/zoom';
+import { emptyXGlossary, sanitizeXGlossary, type XGlossaryState, type XGlossarySync } from '../core/x-glossary';
 import { sanitizeXTranslateDelay, sanitizeXTranslateTo } from '../core/x-translate';
 import type {
   Adjustment,
@@ -294,6 +295,10 @@ export const stores = {
    * 同一位作者 cacheDays 天内再解读直接用，不再搜索、不再收费。只有作者背景，没有帖子内容。
    */
   xAuthors: new Store<XAuthorState>('xAuthors', emptyXAuthorState, sanitizeXAuthorState),
+  /** 悬停翻译的术语表（DECISIONS §135）：只有你的改动（加的、改的、删的记号），没动过的预置条目不存。同时放一份进浏览器的同步存储 */
+  xGlossary: new Store<XGlossaryState>('xGlossary', emptyXGlossary, sanitizeXGlossary),
+  /** 术语表最近一次同步的结果；还没同步过是空的 */
+  xGlossarySync: new Store<XGlossarySync | null>('xGlossarySync', () => null),
   /** YouTube 授权：访问令牌、刷新令牌与续期状态（不进导出） */
   youtubeAuth: new Store<YouTubeAuthState | null>('youtubeAuth', () => null),
   /** 最近一次连接 / 重新授权：何时开始、是否结束、失败原因（不进导出） */

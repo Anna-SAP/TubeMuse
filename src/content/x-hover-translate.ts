@@ -4,10 +4,13 @@
 // - 译好的按"帖子 + 目标语言 + 正文"记在这个标签页的内存里，再停上来不再要；同一时间只译最新停上的那一条（后台把前一条停掉）。
 // - 浮层放在这张卡片自己那块 Shadow DOM 里、用浏览器的顶层（popover）显示：不占位置，不改动 X 的元素；全部用文字写入。
 //   卡片被 X 拿走，浮层跟着没了；X 把同一个元素换成别的帖子时收起来——迟到的译文只画给它自己那一条。
+// - 「加术语」（DECISIONS §135）：译文下面的小按钮，点了在浮层里填原文词和译法，交给后台存进术语表，存好就按新术语重译。填的时候浮层不自己收，
+//   打的字不传给 X（X 的单键快捷键不会被触发）。术语表一变——这里存的、设置页改的、别的电脑同步来的——译过的全部作废重译。
 // - 「回复」徽章的原帖预览开着、或鼠标在 TubeMuse 自己的徽章和按钮上时不弹，两个浮层不会叠在一起。
 
-import { X_CONTEXT, X_TRANSLATE } from '../config/defaults';
+import { X_CONTEXT, X_GLOSSARY, X_TRANSLATE } from '../config/defaults';
 import { hashString } from '../core/text';
+import { X_GLOSSARY_MSG } from '../core/x-glossary';
 import {
   X_TRANSLATE_MSG,
   placeXTranslation,
@@ -53,8 +56,8 @@ export interface HoverDeps {
 }
 
 export const HOVER_CSS = `
-.tip { position: fixed; inset: auto; margin: 0; box-sizing: border-box; overflow-y: auto; overscroll-behavior: contain; padding: 10px 12px; border: 1px solid rgba(120, 134, 148, .4); border-radius: 12px; background: #fff; color: #0f1419; box-shadow: 0 4px 18px rgba(0, 0, 0, .18); font: 400 14px/1.6 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; cursor: auto; pointer-events: none; }
-.tip[data-enter] { pointer-events: auto; }
+.tip { position: fixed; inset: auto; margin: 0; box-sizing: border-box; overflow-y: auto; padding: 10px 12px; border: 1px solid rgba(120, 134, 148, .4); border-radius: 12px; background: #fff; color: #0f1419; box-shadow: 0 4px 18px rgba(0, 0, 0, .18); font: 400 14px/1.6 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; cursor: auto; pointer-events: none; }
+.tip[data-enter="all"], .tip[data-enter] button { pointer-events: auto; }
 :host([data-theme="dark"]) .tip { background: #16181c; color: #e7e9ea; }
 .tip p { margin: 0 0 6px; overflow-wrap: anywhere; }
 .tip p:last-child { margin-bottom: 0; }
@@ -62,6 +65,16 @@ export const HOVER_CSS = `
 .tip .label { font-size: 12px; font-weight: 600; color: #536471; }
 .tip .body + .label, .tip .foot + .label { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(120, 134, 148, .3); }
 .tip .foot { font-size: 12px; color: #536471; }
+.tip[data-scroll] { overscroll-behavior: contain; }
+.tip .term-add { font-size: 12px; }
+.tip .term { display: grid; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(120, 134, 148, .3); font-size: 13px; }
+.tip .term label { display: grid; grid-template-columns: 64px 1fr; align-items: center; gap: 8px; }
+.tip .term input { all: unset; box-sizing: border-box; min-width: 0; width: 100%; padding: 3px 8px; border: 1px solid rgba(120, 134, 148, .6); border-radius: 8px; font: inherit; cursor: text; }
+.tip .term input:focus { border-color: #1d9bf0; }
+.tip .term input::placeholder { color: #8b98a5; }
+.tip .term .tools { display: flex; gap: 8px; }
+.tip .term .err { margin: 0; color: #c0392b; }
+:host([data-theme="dark"]) .tip .term .err { color: #ff7b72; }
 :host([data-theme="dark"]) .tip .label, :host([data-theme="dark"]) .tip .foot { color: #8b98a5; }
 `;
 
@@ -76,12 +89,18 @@ interface Showing {
   parts: XSegmentReply[] | undefined;
   /** 后台没应答：扩展刚更新过 */
   orphaned: boolean;
-  /** 里面有东西可点、或要滚动着看：鼠标可以移进去 */
-  enterable: boolean;
+  /** 鼠标能不能移进去。all = 整个；button = 只有按钮，别处穿得过去（窄屏上浮层盖着下一条，不能挡着它） */
+  enter: 'all' | 'button' | undefined;
+  /** 移开时不管往哪边都等一下再收（要点「去设置页」、要滚动着看）；不然只在往浮层那边移时等 */
+  patient: boolean;
+  /** 正在填「加术语」：浮层不自己收、不重画 */
+  form: { save: () => void; cancel: () => void } | undefined;
+  /** 刚在这里存下的词：重译回来没用上时说一声 */
+  saved: string | undefined;
   box: XRect;
 }
 
-const within = (r: XRect, p: { x: number; y: number }): boolean => p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom;
+const within = (r: XRect, p: { x: number; y: number }, by = 0): boolean => p.x >= r.left - by && p.x <= r.right + by && p.y >= r.top - by && p.y <= r.bottom + by;
 
 function line(cls: string, text: string): HTMLParagraphElement {
   const p = document.createElement('p');
@@ -90,7 +109,16 @@ function line(cls: string, text: string): HTMLParagraphElement {
   return p;
 }
 
-export function installHoverTranslate(deps: HoverDeps): { sync: () => void; reset: () => void } {
+function button(text: string, onClick: () => void): HTMLButtonElement {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = text;
+  // 只认你自己点的：页面脚本造的点击不算
+  b.addEventListener('click', (e) => e.isTrusted && onClick());
+  return b;
+}
+
+export function installHoverTranslate(deps: HoverDeps): { sync: () => void; reset: () => void; glossaryChanged: (rev: unknown) => void } {
   /** 要过的译文：pending = 正在译 */
   const cache = new Map<string, 'pending' | XSegmentReply[]>();
   const pointer = { x: -1, y: -1 };
@@ -98,6 +126,12 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
   let over: HTMLElement | undefined;
   let showing: Showing | undefined;
   let retries = 0;
+  /** 术语表现在是第几版（后台每写一次加一）；还没变过时不知道 */
+  let rev: unknown;
+  /** 术语表变过几次（只在这个标签页里数）：等着的译文回来时对一下，变过就不要了 */
+  let changes = 0;
+  /** 填了一半、浮层没了（X 把那张卡片拿走了）：下次点「加术语」接着填 */
+  let draft = { source: '', target: '' };
   let armTimer: ReturnType<typeof setTimeout> | undefined;
   let leaveTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -110,11 +144,11 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
     showing?.tip.remove();
     showing = undefined;
   };
-  /** 移开：平常立刻收；浮层里有东西可点、可滚的稍等一下，来得及移进去 */
+  /** 移开：平常立刻收；浮层里有东西可点、可滚的稍等一下，来得及移进去。只有「加术语」可点时，往浮层那边移才等 */
   const leave = (): void => {
-    if (!showing) return;
-    if (!showing.enterable) close();
-    else leaveTimer ??= setTimeout(close, X_TRANSLATE.leaveMs);
+    if (!showing || showing.form) return;
+    if (showing.enter && (showing.patient || within(showing.box, pointer, X_TRANSLATE.nearPx))) leaveTimer ??= setTimeout(close, X_TRANSLATE.leaveMs);
+    else close();
   };
   const disarm = (): void => clearTimeout(armTimer);
   const arm = (ms: number = deps.settings().delayMs): void => {
@@ -132,7 +166,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
   /** 停满了：看清鼠标下面现在是哪一张，该译的才弹 */
   function open(): void {
     const { on, to } = deps.settings();
-    if (!on) return;
+    if (!on || showing?.form) return;
     if (deps.busy()) return arm();
     const hit = document.elementFromPoint(pointer.x, pointer.y);
     const article = hit ? deps.cardAt([hit]) : undefined;
@@ -154,8 +188,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
     const tip = document.createElement('div');
     tip.className = 'tip';
     tip.popover = 'manual';
-    tip.setAttribute('role', 'tooltip');
-    showing = { article, card, key, to, plan, tip, parts: known === 'pending' ? undefined : known, orphaned: false, enterable: false, box: { left: 0, top: 0, right: 0, bottom: 0 } };
+    showing = { article, card, key, to, plan, tip, parts: known === 'pending' ? undefined : known, orphaned: false, enter: undefined, patient: false, form: undefined, saved: undefined, box: { left: 0, top: 0, right: 0, bottom: 0 } };
     card.root.append(tip);
     tip.showPopover();
     paint();
@@ -164,6 +197,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
 
   function request(key: string, segments: XSegment[], to: string): void {
     remember(key, 'pending');
+    const asked = changes;
     chrome.runtime
       .sendMessage({ type: X_TRANSLATE_MSG.translate, segments, to })
       .then(
@@ -171,6 +205,8 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
         () => undefined,
       )
       .then((reply) => {
+        // 等着的时候术语表变了：这份是按旧术语译的，不要（变的时候已经重新要过了）
+        if (asked !== changes) return;
         const mine = showing?.key === key ? showing : undefined;
         // 全译成了才记着：语言包没下载之类的，下次停上来要重新问
         if (reply && 'parts' in reply && reply.parts.every((p) => p.ok)) remember(key, reply.parts);
@@ -196,13 +232,15 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
   }
 
   function paint(): void {
-    if (!showing) return;
-    const { plan, card, parts, to, tip, orphaned } = showing;
+    if (!showing || showing.form) return;
+    const { plan, card, parts, to, tip, orphaned, saved } = showing;
     const target = xLangName(to, true);
     const out: HTMLElement[] = [];
     /** 没译成的那几块缺的是哪种原文（带去设置页） */
     let missing: string | undefined;
     const done: XPlanPart[] = [];
+    const used = new Set<string>();
+    const missed = new Set<string>();
     let at = 0;
     for (const p of plan) {
       if (plan.length > 1 || p.role === 'quote') out.push(line('label', p.role === 'post' ? '正文' : card.quoteHandle ? `引用 @${card.quoteHandle}` : '引用的帖子'));
@@ -219,6 +257,8 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
         body.dataset.tipPart = p.role;
         out.push(body);
         done.push(p);
+        reply.used?.forEach((t) => used.add(t));
+        reply.missed?.forEach((t) => missed.add(t));
       } else {
         const why = line('foot', xTranslateProblem(reply.reason, p.source, to, IS_FIREFOX));
         why.dataset.tipProblem = reply.reason;
@@ -228,15 +268,13 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
     }
     if (orphaned) out.push(line('foot', 'TubeMuse 刚更新或重新加载过，刷新这个页面后再停上来'));
     if (missing) {
-      const go = document.createElement('button');
-      go.type = 'button';
-      go.textContent = '去设置页';
       const source = missing;
-      go.addEventListener('click', () => {
-        void chrome.runtime.sendMessage({ type: X_TRANSLATE_MSG.settings, source }).catch(() => undefined);
-        close();
-      });
-      out.push(go);
+      out.push(
+        button('去设置页', () => {
+          void chrome.runtime.sendMessage({ type: X_TRANSLATE_MSG.settings, source }).catch(() => undefined);
+          close();
+        }),
+      );
     }
     if (done.length) {
       const from = [...new Set(done.map((p) => xLangName(p.source)))].join('、');
@@ -245,17 +283,156 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
         done.some((p) => p.guessed) && '原文语言是按文字猜的',
         card.truncated && '帖子折叠着，只译了露出来的部分',
         done.some((p) => p.cut) && `太长，只译了前 ${X_TRANSLATE.maxChars} 字`,
+        used.size && `按术语表：${[...used].join('、')}`,
+        missed.size && `这几个术语没换成，用了普通译文：${[...missed].join('、')}`,
+        saved && parts && !used.has(saved) && !missed.has(saved) && `已存「${saved}」，这一条里没有找到这个词`,
       ].filter((n): n is string => !!n);
       const foot = line('foot', notes.join(' · '));
       foot.dataset.tipFoot = '';
       out.push(foot);
+      const add = button('加术语', edit);
+      add.className = 'term-add';
+      add.title = '这里有词译错了？填上正确的译法，存进术语表，马上重译';
+      out.push(add);
     }
+    tip.setAttribute('role', 'tooltip');
     tip.replaceChildren(...out);
-    place(!!missing);
+    place(missing ? 'must' : done.length ? 'may' : 'no');
   }
 
-  /** 放在卡片旁边：不盖正文、不压鼠标（见 core 的 placeXTranslation） */
-  function place(clickable: boolean): void {
+  // ── 加术语（DECISIONS §135）──
+
+  /** 你在这条正文里选中的几个字（先选中错译的原文词，再停上来点「加术语」，就不用再打一遍） */
+  function selected(texts: readonly Element[]): string {
+    const sel = getSelection();
+    const text = sel?.anchorNode && texts.some((t) => t.contains(sel.anchorNode)) ? sel.toString().trim() : '';
+    return text.length <= X_GLOSSARY.maxTermChars && !text.includes('\n') ? text : '';
+  }
+
+  function edit(): void {
+    if (!showing || showing.form) return;
+    stay();
+    disarm();
+    const mine = showing;
+    const { tip, to } = mine;
+    const form = document.createElement('div');
+    form.className = 'term';
+    form.dataset.tipTerm = '';
+    const field = (label: string, value: string, hint: string): HTMLInputElement => {
+      const row = document.createElement('label');
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.maxLength = X_GLOSSARY.maxTermChars;
+      input.placeholder = hint;
+      input.value = value;
+      input.autocomplete = 'off';
+      input.spellcheck = false;
+      const name = document.createElement('span');
+      name.textContent = label;
+      row.append(name, input);
+      form.append(row);
+      return input;
+    };
+    const source = field('原文词', draft.source || selected(mine.card.texts), '例如 LLM');
+    const target = field('正确译法', draft.target, '想保留原文就再填一遍原文');
+    // 打开时光标直接进第一个空着的格子（浏览器显示浮层时认这个属性）
+    (source.value ? target : source).autofocus = true;
+    for (const i of [source, target]) i.addEventListener('input', () => (draft = { source: source.value, target: target.value }));
+    const err = line('err', '');
+    err.setAttribute('role', 'alert');
+    err.hidden = true;
+    const save = (): void => {
+      if (go.disabled) return;
+      go.disabled = true;
+      chrome.runtime
+        .sendMessage({ type: X_GLOSSARY_MSG.add, source: source.value, target: target.value, to })
+        .then(
+          (raw: unknown) => (raw && typeof raw === 'object' ? raw : {}) as { ok?: unknown; rev?: unknown; problem?: unknown },
+          () => ({ ok: false, rev: undefined, problem: 'TubeMuse 刚更新或重新加载过，刷新这个页面后再加' }),
+        )
+        .then((reply) => {
+          go.disabled = false;
+          if (reply.ok !== true) {
+            err.textContent = typeof reply.problem === 'string' ? reply.problem : '没存成，再点一次试试';
+            err.hidden = false;
+            if (showing === mine) place('must');
+            return;
+          }
+          draft = { source: '', target: '' };
+          mine.form = undefined;
+          mine.saved = source.value.trim();
+          // 术语表变了的通知可能先到（那时还在填，没有重译）、也可能后到：都只重译一次
+          if (reply.rev !== rev) glossaryChanged(reply.rev);
+          else if (showing === mine) again();
+        });
+    };
+    const cancel = (): void => {
+      draft = { source: '', target: '' };
+      mine.form = undefined;
+      if (showing !== mine) return;
+      if (mine.parts) paint();
+      else again();
+    };
+    const go = button('保存并重译', save);
+    go.dataset.tipSave = '';
+    const back = button('取消', cancel);
+    back.dataset.tipCancel = '';
+    const tools = document.createElement('div');
+    tools.className = 'tools';
+    tools.append(go, back);
+    form.append(err, tools);
+    tip.setAttribute('role', 'dialog');
+    tip.querySelector('.term-add')?.remove();
+    tip.append(form);
+    mine.form = { save, cancel };
+    // 重新显示一次：浏览器把光标放进带 autofocus 的格子
+    tip.hidePopover();
+    tip.showPopover();
+    place('must');
+  }
+
+  /** 开着的这一条按现在的术语表再要一次；内存里已经有了就直接画 */
+  function again(): void {
+    if (!showing || showing.form) return;
+    const { key, to, plan } = showing;
+    const known = cache.get(key);
+    showing.parts = known === 'pending' ? undefined : known;
+    showing.orphaned = false;
+    paint();
+    if (!known) request(key, plan.flatMap((p) => p.segment ?? []), to);
+  }
+
+  /** 术语表变了（这里存的、设置页或别的标签页改的、别的电脑同步来的）：译过的全部作废，开着的重译 */
+  function glossaryChanged(next: unknown): void {
+    if (next === rev && next !== undefined) return;
+    rev = next;
+    changes++;
+    cache.clear();
+    if (showing) showing.parts = undefined;
+    again();
+  }
+
+  // 在浮层里打字：在最外层就拦下，X 挂在页面上的单键快捷键（j、l、n、/…）收不到。字照样打得进去——拦的是通知，不是输入
+  for (const type of ['keydown', 'keypress', 'keyup'] as const) {
+    window.addEventListener(
+      type,
+      (e) => {
+        const mine = showing;
+        if (!mine?.form || !e.isTrusted) return;
+        const path = e.composedPath();
+        if (!path.includes(mine.tip)) return;
+        e.stopImmediatePropagation();
+        // 输入法选字时的回车、Esc 是给输入法的
+        if (type !== 'keydown' || e.isComposing || e.keyCode === 229) return;
+        if (e.key === 'Escape') mine.form.cancel();
+        else if (e.key === 'Enter' && path[0] instanceof HTMLInputElement) mine.form.save();
+      },
+      { capture: true },
+    );
+  }
+
+  /** 放在卡片旁边：不盖正文、不压鼠标（见 core 的 placeXTranslation）。reach：里面有没有要点的东西——must 不点不行的，may 可点可不点的（加术语） */
+  function place(reach: 'must' | 'may' | 'no'): void {
     if (!showing) return;
     const { tip, article, card } = showing;
     const view = { width: document.documentElement.clientWidth, height: innerHeight };
@@ -268,8 +445,12 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
     tip.style.maxHeight = `${spot.maxHeight}px`;
     tip.style.left = `${spot.left}px`;
     tip.style.top = `${spot.top}px`;
-    showing.enterable = clickable || height > spot.maxHeight;
-    tip.toggleAttribute('data-enter', showing.enterable);
+    const scrolls = height > spot.maxHeight;
+    showing.patient = scrolls || reach === 'must';
+    showing.enter = showing.patient || (reach === 'may' && side !== 'none') ? 'all' : reach === 'may' ? 'button' : undefined;
+    if (showing.enter) tip.dataset.enter = showing.enter;
+    else delete tip.dataset.enter;
+    tip.toggleAttribute('data-scroll', scrolls);
     showing.box = { left: spot.left, top: spot.top, right: spot.left + width, bottom: spot.top + Math.min(height, spot.maxHeight) };
   }
 
@@ -285,7 +466,12 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
       pointer.x = e.clientX;
       pointer.y = e.clientY;
       // 浮层在卡片里面（卡片比屏幕还高）而鼠标移到了它下面：让开
-      if (showing && !showing.enterable && within(showing.box, pointer)) place(false);
+      if (showing && !showing.enter && within(showing.box, pointer)) place('no');
+      // 只有按钮点得到的浮层：鼠标正穿过它往按钮去，等着
+      if (leaveTimer !== undefined && showing?.enter === 'button' && within(showing.box, pointer)) {
+        stay();
+        leaveTimer = setTimeout(close, X_TRANSLATE.leaveMs);
+      }
     },
     LISTEN,
   );
@@ -296,7 +482,12 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
       pointer.x = e.clientX;
       pointer.y = e.clientY;
       const path = e.composedPath();
-      if (showing && path.includes(showing.tip)) return stay();
+      if (showing && (showing.form || path.includes(showing.tip))) {
+        stay();
+        disarm();
+        over = undefined;
+        return;
+      }
       const next = deps.cardAt(path);
       if (showing) {
         if (next === showing.article) stay();
@@ -320,7 +511,8 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
   document.addEventListener(
     'pointerdown',
     (e) => {
-      if (showing && e.composedPath().includes(showing.tip)) return;
+      // 正在填术语时点别处也不收（多半是去正文里选那个词）；要收就点「取消」或按 Esc
+      if (showing && (showing.form || e.composedPath().includes(showing.tip))) return;
       disarm();
       close();
     },
@@ -330,6 +522,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
   window.addEventListener(
     'scroll',
     () => {
+      if (showing?.form) return;
       close();
       if (over && deps.settings().on) arm();
     },
@@ -348,5 +541,6 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
       over = undefined;
       if (!deps.settings().on) cache.clear();
     },
+    glossaryChanged,
   };
 }

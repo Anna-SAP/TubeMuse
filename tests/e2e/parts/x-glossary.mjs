@@ -1,0 +1,166 @@
+// @ts-check
+// 悬停翻译的术语表（DECISIONS §135）：预置术语直接生效、浮层里「加术语」（打字不触发页面的快捷键、填的时候不自己收、存好马上重译）、
+// 设置页里改 / 删 / 恢复 / 导入导出、别的电脑同步来的、核对不过时退回普通译文。翻译接口是假的（和 x-translate.mjs 一样）。
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { check, MOCK, shots } from '../harness.mjs';
+import { X_TG, X_TG_PATH } from '../x-translate-page.mjs';
+
+/** @param {import('../harness.mjs').Harness} t */
+export async function xGlossary(t) {
+  const { context, options, requests, consoleErrors, sw } = t;
+  const panel = await t.openPanel();
+  const HOST = '[data-tubemuse="x-context"]';
+
+  await sw.evaluate(() => {
+    const g = /** @type {any} */ (globalThis);
+    g.__tg = [];
+    g.Translator = {
+      availability: async () => 'available',
+      create: async () => ({
+        translate: async (/** @type {string} */ s) => {
+          g.__tg.push(s);
+          if (s.startsWith('BROKEN')) return '这个词坏了。';
+          const m = /^An (.+) can run many (.+)\.$/.exec(s);
+          return m ? `${m[1] === 'LLM' ? '法学硕士' : m[1]}可以运行许多${m[2] === 'agents' ? '代理人' : m[2]}。` : `【${s}】`;
+        },
+      }),
+    };
+  });
+  const asked = () => /** @type {Promise<string[]>} */ (sw.evaluate(() => /** @type {any} */ (globalThis).__tg));
+
+  const [page] = await Promise.all([context.waitForEvent('page'), panel.evaluate((u) => /** @type {any} */ (globalThis).chrome.tabs.create({ url: u, active: true }), `${MOCK}${X_TG_PATH}`)]);
+  page.on('pageerror', (e) => consoleErrors.push(`x-glossary pageerror: ${e.message}`));
+  page.on('console', (m) => m.type() === 'error' && consoleErrors.push(`x-glossary: ${m.text()}`));
+  await page.waitForLoadState('load');
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await page.waitForFunction((n) => document.querySelectorAll('[data-tubemuse="x-context"]').length === n, Object.keys(X_TG).length, { timeout: 8000 });
+  await page.waitForTimeout(600);
+  const before = requests.length;
+  const text = (/** @type {{ el: string }} */ c) => page.locator(`#${c.el} .text`);
+  const tip = (/** @type {{ el: string }} */ c) => page.locator(`#${c.el} ${HOST} .tip`);
+  const away = () => page.mouse.move(1190, 890);
+  /** 停上去，等到译文是 want */
+  const reads = async (/** @type {string} */ want, /** @type {string} */ msg) => {
+    await page.bringToFront();
+    await away();
+    await page.waitForTimeout(100);
+    await text(X_TG.llm).hover();
+    const body = tip(X_TG.llm).locator('[data-tip-part="post"]');
+    await body.filter({ hasText: want }).waitFor({ timeout: 5000 }).catch(() => undefined);
+    const got = await body.textContent().catch(() => '（没有浮层）');
+    check(got === want, `${msg}：${got}`);
+  };
+  const row = (/** @type {string} */ source) => options.locator(`[data-testid="xglossary-row"][data-source="${source}"]`);
+
+  console.log('\n[术语表（DECISIONS §135）：预置的直接生效；浮层里「加术语」]');
+  const preset = await options.getByTestId('xglossary-row').count();
+  check(preset >= 30 && (await row('LLM').getAttribute('data-origin')) === 'seed', `设置页列着 ${preset} 条预置术语`);
+  await reads('大语言模型可以运行许多智能体。', '预置术语：LLM、agents（复数、整词）换成了表里的译法');
+  check(((await tip(X_TG.llm).locator('[data-tip-foot]').textContent()) ?? '').includes('按术语表：LLM、agent'), '小字写明用了哪几个术语');
+  await away();
+  await page.waitForTimeout(100);
+  check((await page.locator('.tip').count()) === 0, '有了「加术语」按钮，往别处移开还是立刻收');
+
+  await text(X_TG.llm).hover();
+  const add = tip(X_TG.llm).getByRole('button', { name: '加术语' });
+  await add.waitFor({ timeout: 5000 });
+  const at = await add.boundingBox();
+  // 先停在卡片右边沿上，再从缝里移到按钮：来得及
+  const cardBox = await page.locator(`#${X_TG.llm.el}`).boundingBox();
+  await page.mouse.move((cardBox?.x ?? 0) + (cardBox?.width ?? 0) - 3, (at?.y ?? 0) + 5);
+  await page.mouse.move((at?.x ?? 0) + 5, (at?.y ?? 0) + 5, { steps: 6 });
+  await page.waitForTimeout(500);
+  check(await add.isVisible(), '往浮层移过去：来得及点按钮');
+  await add.click();
+  const form = tip(X_TG.llm).locator('[data-tip-term]');
+  await form.waitFor({ timeout: 3000 });
+  check((await page.evaluate((id) => /** @type {any} */ (document.querySelector(`#${id} [data-tubemuse="x-context"]`))?.shadowRoot.activeElement?.placeholder, X_TG.llm.el)) === '例如 LLM', '光标已经在"原文词"格子里');
+  await page.keyboard.type('agent');
+  await away();
+  await page.mouse.wheel(0, 30);
+  await page.waitForTimeout(600);
+  await text(X_TG.broken).hover();
+  await page.waitForTimeout(1000);
+  check((await form.isVisible()) && (await page.locator('.tip').count()) === 1, '填着的时候：移开、滚动、停到别的帖子上都不收，也不弹别的');
+  await page.keyboard.press('Enter');
+  await form.locator('.err').filter({ hasText: '还没填译法' }).waitFor({ timeout: 3000 });
+  check(true, '没填译法就按回车：说明缺什么，不收');
+  await page.keyboard.press('Tab');
+  await page.keyboard.type('<b>代理程序</b>');
+  check((await page.evaluate(() => /** @type {any} */ (window).__keys.length)) === 0, '在浮层里打的字，页面的快捷键一个都没收到');
+  await page.screenshot({ path: join(shots, 'x-glossary-01-form.png') });
+  const n = (await asked()).length;
+  await page.keyboard.press('Enter');
+  const body = tip(X_TG.llm).locator('[data-tip-part="post"]');
+  await body.filter({ hasText: '代理程序' }).waitFor({ timeout: 5000 });
+  check((await body.textContent()) === '大语言模型可以运行许多<b>代理程序</b>。' && (await body.locator('*').count()) === 0, `存好马上按新术语重译，填的内容只当文字：${await body.textContent()}`);
+  check((await asked()).slice(n).join('|') === 'An 大语言模型 can run many <b>代理程序</b>.', '只重译了一次');
+  check((await form.count()) === 0 && (await row('agent').getAttribute('data-origin')) === 'edited', '表单收起；设置页里这一条变成"预置，你改过"');
+  const synced = await sw.evaluate(async () => {
+    const { sync } = /** @type {any} */ (globalThis).chrome.storage;
+    for (let i = 0; i < 50 && !Object.keys(await sync.get(null)).length; i++) await new Promise((done) => setTimeout(done, 100));
+    return /** @type {Record<string, any>} */ (await sync.get(null));
+  });
+  check(JSON.stringify(Object.values(synced).map((v) => [v.source, v.target, v.to])) === '[["agent","<b>代理程序</b>","zh"]]' && Object.keys(synced).every((k) => k.startsWith('xg:')), `同步存储里只有这一条改动：${JSON.stringify(synced)}`);
+
+  console.log('\n[术语表：Esc 取消；窄屏上也点得到按钮]');
+  await page.setViewportSize({ width: 640, height: 900 });
+  await page.mouse.move(635, 890);
+  await page.waitForTimeout(400);
+  await text(X_TG.llm).hover();
+  await add.waitFor({ timeout: 5000 });
+  const low = await add.boundingBox();
+  await page.mouse.move((low?.x ?? 0) + 8, (low?.y ?? 0) + 8, { steps: 8 });
+  await add.click();
+  await form.waitFor({ timeout: 3000 });
+  await page.keyboard.press('Escape');
+  await form.waitFor({ state: 'detached', timeout: 3000 });
+  check((await body.textContent())?.includes('代理程序') === true, 'Esc：收起表单，译文还在');
+  await page.setViewportSize({ width: 1200, height: 900 });
+
+  console.log('\n[术语表：设置页里改、删、恢复 → X 页面不用刷新，译过的也重译]');
+  const llmTarget = row('LLM').locator('input').nth(1);
+  await options.bringToFront();
+  await llmTarget.fill('大模型');
+  await llmTarget.blur();
+  await options.locator('[data-source="LLM"][data-origin="edited"]').waitFor({ timeout: 3000 });
+  await reads('大模型可以运行许多<b>代理程序</b>。', '改了译法');
+  await options.bringToFront();
+  await row('agent').getByTestId('xglossary-remove').click();
+  await row('agent').waitFor({ state: 'detached', timeout: 3000 });
+  await reads('大模型可以运行许多代理人。', '删掉预置的 agent：照普通译法');
+  await options.bringToFront();
+  await options.getByTestId('xglossary-restore').click();
+  await options.locator('[data-source="agent"][data-origin="seed"]').waitFor({ timeout: 3000 });
+  await reads('大语言模型可以运行许多智能体。', '一键恢复预置术语');
+
+  console.log('\n[术语表：导入导出；别的电脑同步来的]');
+  await options.bringToFront();
+  await options.getByTestId('xglossary-file').setInputFiles({ name: 'terms.json', mimeType: 'application/json', buffer: Buffer.from('[{"source":"agents of change","target":"甲"},{"source":"LLM","target":"语言大模型"},{"source":""}]') });
+  await options.getByTestId('xglossary-result').filter({ hasText: '新加 1 条，改了 1 条' }).waitFor({ timeout: 3000 });
+  check(((await options.getByTestId('xglossary-result').textContent()) ?? '').includes('1 条不能用'), '导入：新加、改了、跳过的各有几条');
+  const [file] = await Promise.all([options.waitForEvent('download'), options.getByTestId('xglossary-export').click()]);
+  const out = JSON.parse(readFileSync(await file.path(), 'utf8'));
+  check(/^tubemuse-x-glossary-\d{4}-\d\d-\d\d\.json$/.test(file.suggestedFilename()) && out.terms.length === preset + 1 && out.terms.some((/** @type {any} */ x) => x.source === 'LLM' && x.target === '语言大模型' && x.to === 'zh'), `导出 ${out.terms?.length} 条`);
+  await options.screenshot({ path: join(shots, 'x-glossary-02-options.png') });
+  await sw.evaluate(async () => {
+    const { sync } = /** @type {any} */ (globalThis).chrome.storage;
+    const find = async () => Object.entries(await sync.get(null)).find(([, v]) => v.source === 'LLM' && v.target === '语言大模型');
+    for (let i = 0; i < 50 && !(await find()); i++) await new Promise((done) => setTimeout(done, 100));
+    const [key] = /** @type {[string, any]} */ (await find());
+    await sync.set({ [key]: { source: 'llm', to: 'zh', state: 'set', target: '远端模型', at: Date.now() + 5000 } });
+  });
+  await options.locator('[data-testid="xglossary-row"][data-source="llm"]').waitFor({ timeout: 5000 });
+  await reads('远端模型可以运行许多智能体。', '另一台电脑改得更晚的：收过来，马上生效');
+
+  console.log('\n[术语表：核对不过 → 普通译文，没有占位符残骸，写明哪个没换成]');
+  await away();
+  await text(X_TG.broken).hover();
+  await tip(X_TG.broken).locator('[data-tip-part="post"]').waitFor({ timeout: 5000 });
+  const broken = (await tip(X_TG.broken).textContent()) ?? '';
+  check(broken.startsWith('这个词坏了。') && broken.includes('没换成，用了普通译文：prompt') && !/ZQ|QX|XJ/.test(broken), broken);
+
+  check(requests.length === before, `整个过程没有任何请求：${requests.slice(before).map((r) => r.path).join(' ')}`);
+  await page.close();
+}

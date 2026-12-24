@@ -9,6 +9,7 @@ import { IS_FIREFOX } from '../../platform';
 import { downloadLanguagePack, type LocalAvailability } from '../../services/local-translator';
 import type { Settings } from '../../services/repo';
 import { appCtx } from '../shared/app';
+import { XGlossary } from './XGlossary';
 
 type XContextSettings = Settings['xContext'];
 
@@ -62,9 +63,10 @@ export function XHoverTranslate({ settings, update }: { settings: XContextSettin
         !off && <Packs key={settings.translateTo} target={settings.translateTo} />
       ) : (
         <p class="warn-text small" data-testid="xtranslate-missing">
-          {IS_FIREFOX ? 'Firefox 没有给扩展用的本机翻译接口' : '这个浏览器没有自带的本机翻译（要电脑版 Chrome 138 或更新的版本）'}：停在外文帖子上时，浮层只会说明用不了。不想看到它就取消上面的勾选。
+          {IS_FIREFOX ? 'Firefox 没有给扩展用的本机翻译接口（术语表也因此用不上，这里不显示）' : '这个浏览器没有自带的本机翻译（要电脑版 Chrome 138 或更新的版本）'}：停在外文帖子上时，浮层只会说明用不了。不想看到它就取消上面的勾选。
         </p>
       )}
+      {!IS_FIREFOX && <XGlossary to={settings.translateTo} />}
     </div>
   );
 }
