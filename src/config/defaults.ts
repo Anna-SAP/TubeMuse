@@ -358,6 +358,8 @@ export const DEFAULT_SETTINGS = {
    * hoverTranslate（2026-12-24 新增，用户要求，见 DECISIONS §134）：鼠标在一张外文帖子的卡片上停一会儿，旁边弹出正文的译文。只用 Chrome 自带的
    * 本机翻译，文字不离开电脑；关掉后不读、不译、不弹。translateTo 是译成哪种语言（Translator API 的代码），translateDelayMs 是停多久才弹。
    * highlightTerms（2026-12-24 新增，用户要求，见 DECISIONS §137）：译文里按术语表换上的译法加底色；只管浮层里怎么显示，关掉不影响译文。
+   * slangHint（2026-12-24 新增，用户要求，见 DECISIONS §138）：译完看原文里有没有像俚语、机器多半译不准的词，有就在译文下面提醒一行，给「查 UD」和「解释」。
+   * 判定在本机，不发请求；只有你点「解释」时才把那一条发给解读用的大模型。关掉后不判定、不提醒。
    */
   xContext: {
     enabled: true,
@@ -368,6 +370,7 @@ export const DEFAULT_SETTINGS = {
     translateTo: 'zh',
     translateDelayMs: 600,
     highlightTerms: true,
+    slangHint: true,
   },
   /**
    * 故事（2026-11-18 新增，用户要求，见 DECISIONS §88）：读你停留的新闻 / 帖子页面，联网调研它的来龙去脉。
@@ -1386,6 +1389,127 @@ export const X_GLOSSARY = {
   maxImport: 5_000,
   formatVersion: 1,
 } as const;
+
+/** 俚语种子名单的一条（DECISIONS §138） */
+export interface XSlangSeed {
+  /** 查 Urban Dictionary 时用的词条 */
+  term: string;
+  /**
+   * 怎样才算这个词的俚语用法。不写 = 出现这个词（含复数）就算。写了的是正则，圆括号里是要列给你看的那个词；可以用这几个记号：
+   * {IT} 说的是某样东西（this、it、这首歌…）；{WHO} 说的是人；{BE} is / 's / were…；{VERY} so、absolutely… 可有可无；{END} 说到这里就停了（句末、标点、表情）
+   */
+  in?: string;
+  /** 整条帖子只有这一个词时也算；only = 只有这样才算 */
+  alone?: true | 'only';
+  /** 原文标成别的（用拉丁字母的）语言时也认：X 常把一个词的英语帖标成别的语言。只给不会和别的语言撞上的词 */
+  any?: true;
+  /** 分大小写（GOAT 是俚语，goat 是羊） */
+  caps?: true;
+  /** 词是现拼的（looksmaxxing、AGI-pilled）：查词条时用帖子里的写法 */
+  open?: true;
+}
+
+/** 悬停翻译的疑似俚语提醒（DECISIONS §138）。名单另放在下面三个常量里：页面脚本用不着，打包时就不带进去 */
+export const X_SLANG = {
+  /** 查词条的网址，后面接编过码的词。只在你点「查 UD」时由浏览器在新标签页打开；扩展自己不向它发请求，所以不在网络出口（ENDPOINTS）里 */
+  lookupUrl: 'https://www.urbandictionary.com/define.php?term=',
+  /** 一张卡片最多列几个可疑词：宁可少报 */
+  maxWords: 3,
+  /** 一个词最多多少字（和术语表的上限一样：要能存进去） */
+  maxWordChars: 60,
+  /** 「解释」的思考强度：只解释一个词，要快 */
+  effort: 'low',
+  /** 解释最多显示多少字；发给大模型的机器译文最多多少字 */
+  maxMeaningChars: 400,
+  maxTranslationChars: 1_000,
+  /** 解释过的在那个标签页的内存里最多留多少个（花过钱的，留着不重复花） */
+  maxCached: 200,
+  /** "很短的帖子"最多几个词 */
+  shortWords: 3,
+  /** 很短的帖子，译文超过 base + 每个词 perWord 个字就算长度对不上（一个汉字算一个字，别的文字一个词算两个；日文字多，放宽一倍） */
+  shortLimit: { base: 6, perWord: 4 },
+  /** "原样没译"的词最多几个：再多就是代码、命令，或整句没译，不是俚语 */
+  maxKept: 2,
+} as const;
+
+/**
+ * 种子名单，英语。取舍：只收机器翻译常译错、而且非母语读者多半看不出是俚语的。fire、mid、cooked 这些平常有本义的词，只认俚语才有的句式
+ * （"this is fire"算，"on fire""fire hazard"不算），认不准的宁可漏掉。
+ */
+export const X_SLANG_SEEDS: readonly XSlangSeed[] = [
+  { term: 'banger', in: '\\b(bangers?)\\b(?! and mash| rac(?:ing|es?)\\b)', any: true },
+  { term: 'bussin', any: true },
+  { term: 'rizz', in: '\\b(rizz(?:ler|ed)?)\\b', any: true },
+  { term: 'goated', any: true },
+  { term: 'lowkey', any: true },
+  { term: 'no cap', in: '\\b(no cap)\\b(?! (?:on|to|for|space|at|yet)\\b)' },
+  { term: 'ngl', any: true },
+  { term: 'iykyk', any: true },
+  { term: 'LFG', any: true },
+  { term: 'delulu', any: true },
+  { term: 'copium', any: true },
+  { term: 'wagmi', any: true },
+  { term: 'ngmi', any: true },
+  { term: 'yeet', in: '\\b(yeet(?:ed|ing|s)?)\\b', any: true },
+  { term: 'skibidi', any: true },
+  { term: 'ragebait', in: '\\b(rage[- ]?bait(?:ing|ed|er|ers)?)\\b', any: true },
+  { term: 'brainrot', in: '\\b(brain[- ]?rot)\\b', any: true },
+  { term: 'rug pull', in: '\\b(rug[- ]?pull(?:s|ed|ing)?)\\b', any: true },
+  { term: 'maxxing', in: '\\b(\\p{L}+[- ]?maxx(?:ing|ed))\\b', any: true, open: true },
+  { term: 'pilled', in: '\\b((?:red|black|blue|white|[\\p{L}\\p{N}]+-)pilled)\\b', any: true, open: true },
+  { term: 'aura farming', in: '\\b(aura[- ]farm(?:ing|er|ers)?)\\b', any: true },
+  { term: 'degen', in: '\\b(degens?)\\b' },
+  { term: 'mogged', in: '\\b(mogged|mogging|mogs)\\b' },
+  { term: 'deadass' },
+  { term: 'simp', in: '\\b(simp|simps|simping)\\b' },
+  { term: 'sus', in: '\\b([Ss]us)\\b', caps: true },
+  { term: 'ratioed', in: "\\b(ratioed|ratio'd)\\b" },
+  { term: 'glow up', in: '\\b(glow[- ]?up)\\b(?! (?:at|in|when|the|under|like)\\b)' },
+  { term: 'crash out', in: '\\b(crash(?:ing|ed|es)? out)\\b(?! of\\b)' },
+  { term: 'goes hard', in: '\\b((?:goes|go|went|going) (?:(?:so|this|that|too|way too|kinda|insanely|absolutely|extremely|pretty) )?hard)\\b(?! (?:on|at|against|for|into|to|or)\\b)' },
+  { term: 'hits different', in: '\\b((?:hits|hit|hitting) different)\\b(?:{END}|(?= (?:when|after|at|in|on|now|with)\\b))' },
+  { term: 'touch grass', in: '\\b((?:touch|touching|touched) (?:some )?grass)\\b' },
+  { term: 'rent free', in: "\\b(rent[- ]free) in (?:my|your|his|her|their|our|\\p{L}+'s) (?:heads?|minds?|brains?)\\b" },
+  { term: 'spill the tea', in: '\\b(spill(?:ing|ed|s)? the tea)\\b' },
+  { term: 'left no crumbs', in: '\\b((?:left|leaves|leaving) no crumbs)\\b' },
+  { term: 'let him cook', in: '\\b(let \\p{L}+ cook){END}' },
+  { term: 'cooked', in: '\\b{WHO}{BE}{VERY} (cooked){END}|\\bso (cooked){END}', alone: true },
+  { term: 'cracked', in: '\\b(cracked) (?:engineers?|devs?|developers?|teams?|founders?|researchers?|coders?|programmers?|builders?|hackers?|kids?)\\b|\\b{WHO}{BE}{VERY} (cracked){END}' },
+  {
+    term: 'fire',
+    in: '\\b{IT}{BE}{VERY} (fire){END}|(?<!\\bon )\\b(?:straight|pure|absolute|so|fucking|lowkey) (fire){END}|\\b(fire) (?:tracks?|beats?|songs?|albums?|verses?|mixtapes?|outfits?|fits?|playlists?|lyrics|memes?|edits?)\\b',
+    alone: true,
+  },
+  { term: 'slaps', in: '\\b{IT}(?: (?:still|really|absolutely|actually|just|lowkey|always|truly))? (slaps|slapped)(?:{END}|(?= (?:so )?hard\\b))', alone: true },
+  { term: 'mid', in: '\\b(?:{IT}|{WHO}){BE}{VERY} (mid){END}|\\b(?:so|kinda|pretty|super) (mid){END}|\\b(mid) (?:af|at best)\\b', alone: true },
+  { term: 'cap', in: "\\b(?:this|that|it){BE}(?: all| pure| straight)? (cap){END}|\\bstop (?:the )?(cap|capping){END}", alone: true },
+  { term: 'based', in: '(?<!\\bwhere )\\b(?:this|that|{WHO}){BE}{VERY} (based){END}|\\b(?:so|incredibly|extremely|insanely|unbelievably|absolutely) (based){END}|\\b(based) and \\p{L}+[- ]?pilled\\b', alone: true },
+  { term: 'bet', alone: 'only' },
+  { term: 'GOAT', in: "\\b(GOATs?|GOATED)\\b|(?:\\bis|'s|\\bwas|\\bare) the (goat){END}", caps: true },
+  { term: 'slay', in: '\\b(slay),? (?:queen|girl|bestie|mama)\\b|\\b(?:she|they|you|he)(?: absolutely| really)? (slayed|slays){END}', alone: true },
+  { term: 'weird flex', in: '\\b(weird flex)\\b' },
+  { term: 'W', in: '\\b((?:[Hh]uge|[Mm]assive|[Bb]ig|[Aa]bsolute|[Ee]asy|[Cc]ommon|[Aa]nother) W)\\b(?![.-]\\p{L})|\\b(W (?:take|post|tweet|thread|move))\\b', caps: true },
+  { term: 'L', in: '\\b((?:[Hh]uge|[Mm]assive|[Bb]ig|[Aa]bsolute|[Tt]ake the|[Tt]ook the|[Tt]aking the|[Hh]old this|[Tt]ake this) L)\\b(?![.-]\\p{L}| train\\b)|\\b(L (?:take|post|tweet))\\b', caps: true },
+  { term: 'cope', in: '\\b(?:pure|massive|absolute|total|peak) (cope){END}|\\b(cope) (?:harder|and seethe)\\b', alone: true },
+  { term: 'slop', in: '\\bAI (slop)\\b|\\b(slop) (?:posts?|content|accounts?|farms?)\\b' },
+  { term: 'glazing', in: "\\b(?:stop|quit|you're|they're|he's|she's|everyone's) (glazing)\\b(?! (?:the |a )?(?:windows?|donuts?|doughnuts?|ham|pots?|bowls?|cakes?)\\b)" },
+  { term: 'stan', in: '\\b(?:we|i) (stan)\\b' },
+  { term: 'locked in', in: '\\b(?:i|we|he|she|they|you|bro){BE}{VERY} (locked in){END}|\\btime to (lock in){END}' },
+  { term: 'crashout', in: '\\b(crashouts?)\\b', any: true },
+];
+
+/** 平常就写小写英文、翻译也常原样留着的词（技术词、单位、外来词）：留着不算"没译" */
+export const X_SLANG_KEPT_OK: readonly string[] = [
+  ...['json', 'yaml', 'toml', 'html', 'bash', 'curl', 'grep', 'sudo', 'node', 'rust', 'deno', 'react', 'docker', 'tmux', 'nginx', 'redis', 'linux', 'ubuntu', 'python', 'java', 'golang', 'swift', 'kubernetes', 'kubectl', 'localhost', 'async', 'await', 'regex', 'webhook', 'token', 'tokens', 'tokenizer', 'prompt', 'prompts', 'agent', 'agents', 'cache', 'repo', 'repos', 'commit', 'commits', 'diff', 'merge', 'rebase', 'branch', 'pull', 'push', 'main', 'master', 'root', 'boolean', 'string', 'null', 'true', 'false', 'undefined', 'void', 'const', 'import', 'export', 'class', 'function', 'array', 'float', 'debug', 'config', 'plugin', 'widget', 'server', 'kernel', 'shell', 'embedding', 'embeddings', 'transformer', 'transformers', 'softmax', 'dropout', 'logits', 'loss', 'batch', 'epoch', 'benchmark', 'evals', 'eval', 'harness', 'scaffold'],
+  ...['claude', 'chatgpt', 'openai', 'codex', 'gemini', 'grok', 'llama', 'mistral', 'cursor', 'github', 'google', 'twitter', 'youtube', 'tiktok', 'reddit', 'discord', 'slack', 'notion', 'figma', 'vercel', 'supabase', 'spotify', 'iphone', 'android', 'windows', 'bitcoin', 'crypto', 'solana'],
+  ...['email', 'emoji', 'blog', 'blogs', 'vlog', 'podcast', 'podcasts', 'newsletter', 'demo', 'demos', 'beta', 'alpha', 'cosplay', 'anime', 'manga', 'remix', 'karaoke', 'wifi', 'http', 'https', 'vibe', 'vibes', 'offer', 'case', 'live', 'show', 'party', 'fans'],
+];
+
+/** 本来就是音译的正经中文词：译文里有它不算生造 */
+export const X_SLANG_LOANWORDS: readonly string[] = [
+  ...['咖啡', '巧克力', '沙发', '披萨', '比萨', '吉他', '逻辑', '幽默', '雷达', '坦克', '卡路里', '马拉松', '萨拉米', '拿铁', '摩卡', '布丁', '沙拉', '沙律', '三明治', '汉堡', '巴士', '伏特加', '威士忌', '白兰地', '香槟', '芝士', '派对', '迷你', '克隆', '基因', '维他命', '荷尔蒙', '歇斯底里', '乌托邦', '模特', '麦克风', '高尔夫', '保龄', '探戈', '桑巴', '芭蕾', '爵士', '朋克', '嘻哈', '吉普', '拷贝', '伽马', '贝塔', '阿尔法', '比基尼', '蕾丝', '夹克', '苏打', '可可', '可乐', '休克', '马达', '卡通', '拉力', '贝果', '曲奇', '芒果', '塔罗', '瑜伽', '纳米', '伏特', '瓦特', '焦耳', '安培', '欧姆', '赫兹', '加仑', '品脱', '盎司', '卢布', '卢比', '比索', '法郎', '阿司匹林', '尼古丁', '吗啡', '海洛因', '可卡因', '大麻', '尼龙', '凡士林', '马赛克', '桑拿', '黑客', '极客', '博客', '播客', '脱口秀', '秀', '托福', '雅思', '巴黎', '纽约', '摩托', '卡车', '卡片', '丁克', '粉丝', '罗曼蒂克', '罗曼史', '蒙太奇', '沙龙', '图腾', '费尔', '马克杯', '马克', '史诗', '法西斯', '纳粹', '吉普赛', '卡其', '蒙版', '比特', '费米', '开尔文', '费城', '意大利', '多巴胺', '内啡肽', '胰岛素', '阿片'],
+  ...['巴士拉', '加密', '加班', '格局', '特色', '特价', '特别', '特定', '多半', '多多', '基本', '里面', '那里', '普通', '普普通通', '万一', '万万', '通通', '同伴', '马上', '明明', '平平', '公平', '和平', '贝壳', '费用', '免费', '法律', '丰富', '丰满', '安全', '安静', '索要', '里程', '里程碑', '基金', '杰出', '奇特', '奇怪', '新奇'],
+];
 
 /** X 时间线「上下文解读」的内部参数（DECISIONS §118） */
 export const X_CONTEXT = {

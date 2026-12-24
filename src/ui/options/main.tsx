@@ -4,7 +4,7 @@ import { requestedOrigins } from '../shared/host-access';
 import { render } from 'preact';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { BROWSER_SPEECH_LANGS, DEFAULT_SETTINGS, GOOGLE_OAUTH, GOOGLE_OAUTH_SCOPE, LLM_TASKS, MULTI_CC, MULTI_CC_LANGS, SUBTITLE_LANGS, WEB_SEARCH_USD_PER_CALL, XHS, XYZ_FOLLOW, X_CONTEXT, type BrowserSpeechLang, type LlmTask, type LlmTier, type SubtitleLang } from '../../config/defaults';
+import { BROWSER_SPEECH_LANGS, DEFAULT_SETTINGS, GOOGLE_OAUTH, GOOGLE_OAUTH_SCOPE, LLM_TASKS, MULTI_CC, MULTI_CC_LANGS, SUBTITLE_LANGS, WEB_SEARCH_USD_PER_CALL, XHS, XYZ_FOLLOW, X_CONTEXT, X_SLANG, type BrowserSpeechLang, type LlmTask, type LlmTier, type SubtitleLang } from '../../config/defaults';
 import { ORIGINAL } from '../../core/multi-captions';
 import { asrPrice, formatUsd, hourlyEstimateUsd, llmPrice, localPreparePairs } from '../../core/subtitles';
 import { estimateXyzUsd } from '../../core/xyz';
@@ -961,7 +961,7 @@ function App() {
           徽章旁边有一个「解读」按钮：只有你点某一条时，才把那一条的正文、作者，和页面上读得到的引用原帖、回复对象、同一作者相邻的帖子发给大模型（花费记在"AI $"里，受每日预算约束），在那条帖子下面显示三项：在回应什么、梗或背景是什么（术语和机制讲清楚）、作者立场是什么（分主张、证据、未经核实的部分）。页面上没有的上下文会注明缺了什么。不随滚动自动解读，不批量解读。
         </p>
         <p class="muted small" data-testid="xcontext-model">
-          解读现在用的模型：<code>{taskModel(settings, 'xContext').model}</code>（在上面"1. 大模型"的"X 帖子解读"那一项里改，可以换成 claude-sonnet-5-6 或 claude-haiku-5-5）。第一次点「解读」思考强度 {X_CONTEXT.effort.first}；结果下面的「重新解读」是深挖：同一个模型、思考强度升到 {X_CONTEXT.effort.deep}，慢一些、贵一些。都不联网核实，结果下面会注明。
+          解读现在用的模型：<code>{taskModel(settings, 'xContext').model}</code>（在上面"1. 大模型"的"X 帖子解读"那一项里改，可以换成 claude-sonnet-5-6 或 claude-haiku-5-5）。第一次点「解读」思考强度 {X_CONTEXT.effort.first}；结果下面的「重新解读」是深挖：同一个模型、思考强度升到 {X_CONTEXT.effort.deep}，慢一些、贵一些。都不联网核实，结果下面会注明。悬停翻译里疑似俚语的「解释」也用它（思考强度 {X_SLANG.effort}）。
         </p>
         <p class="muted small">
           页面上的脚本除了下面的"悬停预览原帖"那一种，不发任何网络请求；不点击 X 的任何按钮（不点赞、不关注、不发帖、不点"显示更多"、不展开串帖），不滚动页面，不碰登录状态。帖子链接、互动数据、图片和视频不发给大模型；前三项的解读结果只留在那个标签页的内存里，刷新就没了，不存本机。
@@ -1112,6 +1112,7 @@ function App() {
           开着"作者背景"时，它另外把这条帖子作者的显示名和 @用户名交给后台，由大模型用服务方自带的联网搜索去查（搜索是服务方做的，扩展自己不连别的地址）；来源链接只在你点的时候由浏览器在新标签页打开。
           开着"悬停预览原帖"时，你的鼠标在「回复」徽章上停一会儿、而原帖没在这一页上显示过，它会向 x.com 同源取一次这条回复的帖子页（只有这一种请求，不带任何内容；原帖的第一张图由页面从 {X_MEDIA_ORIGINS[0]} 加载）。
           开着"悬停翻译帖子"时，你的鼠标在一张外文帖子上停满时间，它读那一条的正文和引用的原文，经扩展内部消息交给后台，由后台用浏览器自带的本机翻译译好：文字不离开这台电脑，没有新的网络出口（语言包由 Chrome 自己下载，只在你点设置页的按钮时）。
+          译文下面提醒了疑似俚语、你点某个词的"解释"时，它把那个词、译文、这条帖子和页面上读得到的上下文（和"解读"同一份）交给后台，由后台发给你选的大模型；你点"查 UD"时，由浏览器在新标签页打开 {new URL(X_SLANG.lookupUrl).host} 的词条，扩展自己不连那个网站，网址里只有那个词。
           你在译文下面点"加术语"时，它把你填的原文词和译法交给后台存进术语表：存在本机和浏览器的同步存储里，扩展自己不发请求；开着浏览器同步的话，由浏览器把术语表带到你别的电脑上。
           除此之外它自己不发任何网络请求，不点击 X 的任何按钮，不滚动页面，不读写 Cookie 与本地存储；扩展的后台和侧边栏不向 x.com 发任何请求（X 的数据仍只走官方 API）。
         </p>

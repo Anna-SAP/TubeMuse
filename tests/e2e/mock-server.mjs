@@ -12,7 +12,7 @@ import { shortsMediaSeconds, shortsPage } from './shorts-pages.mjs';
 import { xMediaSeconds, xPage } from './x-pages.mjs';
 import { xAdsPage } from './x-ads-page.mjs';
 import { xPostPage } from './x-post-pages.mjs';
-import { X_TG, xTranslatePage, xTranslateStatusPage } from './x-translate-page.mjs';
+import { X_TG, X_TS, xSlangAnswer, xSlangGate, xTranslatePage, xTranslateStatusPage } from './x-translate-page.mjs';
 import { xAuthorResearch, xContextAnswer, xPeekStatusPage, xTimelinePage } from './x-timeline-pages.mjs';
 import { xhsMediaSeconds, xhsPage } from './xhs-pages.mjs';
 import { gmailPage } from './email-pages.mjs';
@@ -509,6 +509,7 @@ function llmAnswer(/** @type {string} */ system, /** @type {string} */ user) {
   }
   if (system.includes('故事整理员')) return storyBriefAnswer();
   if (system.includes('X 帖子解读员')) return xContextAnswer(user);
+  if (system.includes('X 俚语解释员')) return xSlangAnswer(user);
   if (system.includes('只回复')) return { ok: true };
   if (system.includes('你是字幕校对。输入是一段中文配音音频')) {
     // 配音字幕校对：每句末尾加一个"（校）"标记，便于断言校对过没有、哪句对哪句
@@ -763,7 +764,7 @@ export function startMockServer() {
         // ?tl=ctx / ?tl=alt / ?tl=bare / ?tl=conv：「X 上下文解读」用的时间线（x-timeline-pages.mjs；alt 是 X 改了标记之后的，bare 是真实页面那种不带任何标记的，
         // conv 是分组对话——父帖在上、回复紧挨在下，nested 是转帖、引用套着两层 <article> 的，ads 是带广告、虚拟滚动的，见 x-ads-page.mjs，post 是从首页点进帖子页的，见 x-post-pages.mjs，tr 是悬停翻译用的，见 x-translate-page.mjs）；不带的是片段录制用的那一页
         const tl = p === '/xpage/home' ? url.searchParams.get('tl') : null;
-        const html = tl === 'ads' ? xAdsPage() : tl === 'post' ? xPostPage(p) : tl === 'tr' ? xTranslatePage() : tl === 'tg' ? xTranslatePage(X_TG) : tl === 'ctx' || tl === 'alt' || tl === 'bare' || tl === 'conv' || tl === 'nested' ? xTimelinePage(tl) : ((p === '/xpage/home' ? undefined : xPostPage(p)) ?? xPeekStatusPage(p, ORIGIN) ?? xTranslateStatusPage(p) ?? xPage(p));
+        const html = tl === 'ads' ? xAdsPage() : tl === 'post' ? xPostPage(p) : tl === 'tr' ? xTranslatePage() : tl === 'tg' ? xTranslatePage(X_TG) : tl === 'ts' ? xTranslatePage(X_TS) : tl === 'ctx' || tl === 'alt' || tl === 'bare' || tl === 'conv' || tl === 'nested' ? xTimelinePage(tl) : ((p === '/xpage/home' ? undefined : xPostPage(p)) ?? xPeekStatusPage(p, ORIGIN) ?? xTranslateStatusPage(p) ?? xPage(p));
         if (!html) return send(404, {});
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         return res.end(html);
@@ -1027,7 +1028,7 @@ export function startMockServer() {
           });
         }
         const out = llmAnswer(String(b.system ?? ''), String(b.messages?.[0]?.content ?? ''));
-        return send(200, {
+        const reply = () => send(200, {
           id: 'msg_e2e',
           type: 'message',
           role: 'assistant',
@@ -1037,6 +1038,8 @@ export function startMockServer() {
           stop_sequence: null,
           usage: { input_tokens: 100, output_tokens: 100 },
         });
+        // 俚语的「解释」：测试放行了才答
+        return String(b.system ?? '').includes('X 俚语解释员') ? void xSlangGate.ready.then(reply) : reply();
       }
       if (p === '/e2e/token-mode') {
         if (url.searchParams.get('mode') === 'revoked') liveRefresh.clear();

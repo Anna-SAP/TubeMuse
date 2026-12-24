@@ -26,6 +26,21 @@ export const X_TG = {
   broken: { id: '2130000000000000902', el: 'tg-broken', user: 'tg_broken', name: 'Broken', lang: 'fr', html: '<span>BROKEN prompt</span>' },
   ea: { id: '2130000000000000903', el: 'tg-ea', user: 'tg_ea', name: 'EA Person', lang: 'fr', html: '<span>All part of the EA-fueled marketing plan.</span>' },
 };
+/** 疑似俚语提醒（DECISIONS §138）用的另一页：/xpage/home?tl=ts。标成西班牙语：一来 X 常把一个词的英语帖标错语言，二来换一对语言才会用上这一部分的假翻译 */
+export const X_TS_PATH = '/xpage/home?tl=ts';
+/** @satisfies {Record<string, TrCard>} */
+export const X_TS = {
+  banger: { id: '2130000000000000911', el: 'ts-banger', user: 'ts_banger', name: 'Banger Person', lang: 'es', html: '<span>Banger.</span>' },
+  plain: { id: '2130000000000000912', el: 'ts-plain', user: 'ts_plain', name: 'Plain', lang: 'es', html: '<span>Nothing to see here.</span>' },
+  late: { id: '2130000000000000913', el: 'ts-late', user: 'ts_late', name: 'Late', lang: 'es', html: '<span>so much rizz today</span>' },
+  wordy: { id: '2130000000000000914', el: 'ts-wordy', user: 'ts_wordy', name: 'Wordy', lang: 'es', html: '<span>they are delulu again</span>' },
+};
+/** 假大模型对「解释」的回答：等 ready 放行才答（测连点、迟到的结果） */
+export const xSlangGate = { ready: Promise.resolve() };
+export function xSlangAnswer(/** @type {string} */ user) {
+  const { word } = JSON.parse(user.slice(user.indexOf('\n') + 1));
+  return word === 'delulu' ? { meaning: '自嘲式地说人沉浸在幻想里', suggestion: '他们又一次陷入了自己编织出来的不切实际的美好幻想之中' } : { meaning: `<b>「${word}」</b>在这里是夸它非常出色`, suggestion: '神作' };
+}
 export const X_TR_REUSED = { id: '2130000000000000799', user: 'tr_reused', text: 'A different post now.' };
 
 const PIC = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';

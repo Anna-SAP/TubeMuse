@@ -13,6 +13,7 @@
 //    只给那一格加一条行内样式 display: none，不删、不改 X 的元素；卡片换成别的帖子、关掉开关、离开时间线时原样恢复。
 // 6. 悬停翻译（2026-12-24，DECISIONS §134）：鼠标在一张外文帖子的卡片上停满时间，旁边弹出正文的译文。计时和浮层在 x-hover-translate.ts，
 //    译的活在扩展后台用 Chrome 自带的本机翻译做，文字不离开这台电脑。设置里可以关掉。
+//    译文下面的疑似俚语提醒（DECISIONS §138）也在后台本机判；只有你点某个词的「解释」时，才和「解读」一样把这一条交给后台调一次大模型。
 // 红线（构建时检查）：除了第 4 条那一处之外不发任何网络请求、不读写 Cookie / 页面存储、不点击或模拟点击 X 的任何按钮（不展开串帖、不点"显示更多"）、
 // 不滚动页面、不写扩展存储；写页面只用 createElement + textContent，自己的东西放在 Shadow DOM 里。
 // X 的页面结构会变：所有选择器集中在下面的 SEL；抓不到卡片骨架（作者、放徽章的位置）或读的时候出错，就不显示徽章，
@@ -1383,10 +1384,21 @@ function hoverCard(article: HTMLElement): HoverCard | 'wait' | undefined {
 }
 
 const hover = installHoverTranslate({
-  settings: () => ({ on: !dead && settingsReady && alive() && settings.enabled && settings.hoverTranslate, to: settings.translateTo, delayMs: settings.translateDelayMs, highlight: settings.highlightTerms }),
+  settings: () => ({ on: !dead && settingsReady && alive() && settings.enabled && settings.hoverTranslate, to: settings.translateTo, delayMs: settings.translateDelayMs, highlight: settings.highlightTerms, slang: settings.slangHint }),
   cardAt: hoveredCard,
   read: hoverCard,
   busy: () => !!peeking,
+  context: (host) => {
+    try {
+      const { views } = readAll();
+      return buildInput(
+        views,
+        views.findIndex((v) => v.card.article.contains(host)),
+      );
+    } catch {
+      return undefined;
+    }
+  },
 });
 
 // ── 页面上我们加的东西：每张卡片一个 Shadow DOM 宿主（徽章、提示、按钮、结果）──

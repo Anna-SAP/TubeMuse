@@ -6,11 +6,15 @@
 //   卡片被 X 拿走，浮层跟着没了；X 把同一个元素换成别的帖子时收起来——迟到的译文只画给它自己那一条。
 // - 「加术语」（DECISIONS §135）：译文下面的小按钮，点了在浮层里填原文词和译法，交给后台存进术语表，存好就按新术语重译。存之前先看这个词在眼前这条帖子里
 //   套不套得上，套不上就地说明、不存（§136）；重译后没用上的也写明。译文里换上的译法加底色（§137，设置里能关）。填的时候浮层不自己收，打的字不传给 X（X 的单键快捷键不会被触发）。术语表一变——这里存的、设置页改的、别的电脑同步来的——译过的全部作废重译。
+// - 疑似俚语（DECISIONS §138）：后台译完顺手判出来的可疑词，在译文下面提醒一行，各带「查 UD」（后台开新标签页）和「解释」（点了才把这一条发给解读用的大模型）。
+//   解释按"帖子 + 目标语言 + 正文 + 词"记在内存里：连点、移开再停上来都不重复花钱，迟到的只画给它自己那一条。推荐译法看过、点了才存，走加术语的同一套核对。没有可疑词时浮层和原来一样。
 // - 「回复」徽章的原帖预览开着、或鼠标在 TubeMuse 自己的徽章和按钮上时不弹，两个浮层不会叠在一起。
 
-import { X_CONTEXT, X_GLOSSARY, X_TRANSLATE } from '../config/defaults';
+import { X_CONTEXT, X_GLOSSARY, X_SLANG, X_TRANSLATE } from '../config/defaults';
 import { hashString } from '../core/text';
+import { xCostNote, type XInterpretInput } from '../core/x-context';
 import { X_GLOSSARY_MSG, checkTipTerm } from '../core/x-glossary';
+import { X_SLANG_MSG, sanitizeXSlangReply, type XSlang, type XSlangReply } from '../core/x-slang';
 import {
   X_TRANSLATE_MSG,
   markedPieces,
@@ -48,13 +52,15 @@ export interface HoverCard {
 }
 
 export interface HoverDeps {
-  settings: () => { on: boolean; to: string; delayMs: number; highlight: boolean };
+  settings: () => { on: boolean; to: string; delayMs: number; highlight: boolean; slang: boolean };
   /** 事件路径 → 停在哪张帖子卡片上；停在 TubeMuse 自己的东西、回复框上时没有 */
   cardAt: (path: readonly EventTarget[]) => HTMLElement | undefined;
   /** wait = 徽章那一块还没跟上，过一会儿再看；undefined = 这一张不归我们管 */
   read: (article: HTMLElement) => HoverCard | 'wait' | undefined;
   /** 原帖预览开着 */
   busy: () => boolean;
+  /** 「解释」要带的上下文：这一条和页面上读得到的（和「解读」同一份）。host = 这张卡片上 TubeMuse 自己那一块 */
+  context: (host: Element) => XInterpretInput | undefined;
 }
 
 export const HOVER_CSS = `
@@ -80,7 +86,12 @@ export const HOVER_CSS = `
 .tip .term input[aria-invalid="true"] { border-color: #c0392b; }
 .tip .term .err { margin: 0; color: #c0392b; white-space: pre-line; }
 .tip .unused { font-size: 12px; color: #c0392b; }
-:host([data-theme="dark"]) .tip .term .err, :host([data-theme="dark"]) .tip .unused { color: #ff7b72; }
+.tip .slang { margin: 0 0 6px; font-size: 12px; }
+.tip .slang p { margin: 0 0 4px; }
+.tip .slang .word { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 4px; overflow-wrap: anywhere; }
+.tip .slang .means { font-size: 13px; }
+.tip .slang .err { color: #c0392b; }
+:host([data-theme="dark"]) .tip .term .err, :host([data-theme="dark"]) .tip .slang .err, :host([data-theme="dark"]) .tip .unused { color: #ff7b72; }
 :host([data-theme="dark"]) .tip .term input[aria-invalid="true"] { border-color: #ff7b72; }
 :host([data-theme="dark"]) .tip .label, :host([data-theme="dark"]) .tip .foot { color: #8b98a5; }
 `;
@@ -104,10 +115,14 @@ interface Showing {
   form: { save: () => void; cancel: () => void } | undefined;
   /** 刚在这里存下的词：重译回来没用上时说一声 */
   saved: string | undefined;
+  /** 正在把推荐译法存进术语表的那个词；没存成时说为什么 */
+  adopting: { word: string; problem?: string } | undefined;
   /** 刚点了保存：表单收起后浮层变矮、鼠标下面换成了别的东西，但鼠标没动。鼠标还在表单原来占的这块地方时，当作没离开 */
   hold: XRect | undefined;
   box: XRect;
 }
+
+type Explained = { status: 'pending' } | { status: 'done'; reply: Extract<XSlangReply, { ok: true }> } | { status: 'failed'; why: string };
 
 const SAVE = '保存并重译';
 const SAVE_ANYWAY = '仍然保存';
@@ -144,6 +159,10 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
   let changes = 0;
   /** 填了一半、浮层没了（X 把那张卡片拿走了）：下次点「加术语」接着填 */
   let draft = { source: '', target: '' };
+  /** 点过「解释」的词（键见 explainKey） */
+  const explained = new Map<string, Explained>();
+  /** 「疑似俚语提醒」上次看时开没开：关着时译的没有判过，打开后要重译 */
+  let slangOn: boolean | undefined;
   let armTimer: ReturnType<typeof setTimeout> | undefined;
   let leaveTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -200,7 +219,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
     const tip = document.createElement('div');
     tip.className = 'tip';
     tip.popover = 'manual';
-    showing = { article, card, key, to, plan, tip, parts: known === 'pending' ? undefined : known, orphaned: false, enter: undefined, patient: false, form: undefined, saved: undefined, hold: undefined, box: { left: 0, top: 0, right: 0, bottom: 0 } };
+    showing = { article, card, key, to, plan, tip, parts: known === 'pending' ? undefined : known, orphaned: false, enter: undefined, patient: false, form: undefined, saved: undefined, adopting: undefined, hold: undefined, box: { left: 0, top: 0, right: 0, bottom: 0 } };
     card.root.append(tip);
     tip.showPopover();
     paint();
@@ -241,6 +260,14 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
       if (cache.size <= X_TRANSLATE.maxCached) break;
       if (cache.get(k) !== 'pending') cache.delete(k);
     }
+  }
+
+  /** 重画，大小会变、鼠标没动：鼠标还在原来那块地方时当作没离开 */
+  function repaint(): void {
+    if (!showing) return;
+    const was = within(showing.box, pointer) ? showing.box : undefined;
+    paint();
+    if (was) showing.hold = was;
   }
 
   function paint(): void {
@@ -298,6 +325,8 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
         }),
       );
     }
+    const slang = deps.settings().slang ? suspects(parts) : [];
+    if (slang.length) out.push(slangBlock(showing, slang));
     if (done.length) {
       const from = [...new Set(done.map((p) => xLangName(p.source)))].join('、');
       const notes = [
@@ -318,14 +347,123 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
         note.setAttribute('role', 'status');
         out.push(note);
       }
-      const add = button('加术语', edit);
+      const add = button('加术语', () => edit());
       add.className = 'term-add';
       add.title = '这里有词译错了？填上正确的译法，存进术语表，马上重译';
       out.push(add);
     }
     tip.setAttribute('role', 'tooltip');
     tip.replaceChildren(...out);
-    place(missing ? 'must' : done.length ? 'may' : 'no');
+    const mine = showing;
+    // 点过「解释」：要读、要点，鼠标得进得去整个浮层
+    const reading = slang.some((s) => explained.has(explainKey(mine, s.word)));
+    place(missing || reading ? 'must' : done.length ? 'may' : 'no');
+  }
+
+  // ── 疑似俚语（DECISIONS §138）──
+
+  /** 正文和引用里的可疑词合在一起，同一个词只列一次 */
+  function suspects(parts: readonly XSegmentReply[] | undefined): XSlang[] {
+    const seen = new Set<string>();
+    const all = (parts ?? []).flatMap((p) => (p.ok ? (p.slang ?? []) : []));
+    return all.filter(({ word }) => !seen.has(word.toLowerCase()) && seen.add(word.toLowerCase())).slice(0, X_SLANG.maxWords);
+  }
+
+  const explainKey = (mine: Showing, word: string): string => `${mine.key}/${word.toLowerCase()}`;
+
+  function slangBlock(mine: Showing, words: readonly XSlang[]): HTMLDivElement {
+    const box = document.createElement('div');
+    box.className = 'slang';
+    box.dataset.tipSlang = '';
+    box.append(line('foot', '疑似俚语/黑话，译文不一定准'));
+    for (const { word, look } of words) {
+      const state = explained.get(explainKey(mine, word));
+      const row = document.createElement('div');
+      row.className = 'word';
+      row.dataset.tipWord = word;
+      const name = document.createElement('span');
+      name.textContent = `「${word}」`;
+      const ud = button('查 UD', () => void chrome.runtime.sendMessage({ type: X_SLANG_MSG.lookup, word: look }).catch(() => undefined));
+      ud.title = `在新标签页打开 Urban Dictionary 的「${look}」词条`;
+      row.append(name, ud);
+      if (state?.status !== 'done') {
+        const why = button(state?.status === 'pending' ? '正在解释…' : state ? '重试解释' : '解释', () => void explain(word));
+        why.disabled = state?.status === 'pending';
+        why.title = '把这条帖子发给解读用的大模型，问这个词在这里是什么意思（花费记在 AI $ 里）';
+        row.append(why);
+      }
+      box.append(row);
+      if (state?.status === 'failed') box.append(line('err', state.why));
+      if (state?.status !== 'done') continue;
+      const { meaning, suggestion } = state.reply;
+      const means = line('means', meaning);
+      means.dataset.tipMeans = '';
+      box.append(means);
+      if (suggestion) {
+        const pick = document.createElement('div');
+        pick.className = 'word';
+        const says = document.createElement('span');
+        says.textContent = `推荐译法：${suggestion}`;
+        const take = button('存进术语表', () => adopt(word, suggestion));
+        take.disabled = mine.adopting?.word === word && !mine.adopting.problem;
+        take.title = '以后这个词都按这个译法，这一条马上重译';
+        pick.append(says, take);
+        box.append(pick);
+      }
+      if (mine.adopting?.word === word && mine.adopting.problem) box.append(line('err', mine.adopting.problem));
+      box.append(line('foot', xCostNote(state.reply)));
+    }
+    return box;
+  }
+
+  /** 你点了「解释」：这个词没在问、没问到过才问。发出去之后浮层收了也不要紧，结果记着，再停上来就看得到 */
+  async function explain(word: string): Promise<void> {
+    if (!showing || showing.form || !showing.card.intact()) return;
+    const mine = showing;
+    const key = explainKey(mine, word);
+    const before = explained.get(key);
+    if (before && before.status !== 'failed') return;
+    const input = deps.context(mine.card.root.host);
+    const translation = (mine.parts ?? []).flatMap((p) => (p.ok ? p.text : [])).join('\n');
+    const know = (state: Explained): void => {
+      explained.delete(key);
+      explained.set(key, state);
+      for (const k of explained.keys()) {
+        if (explained.size <= X_SLANG.maxCached) break;
+        if (explained.get(k)?.status !== 'pending') explained.delete(k);
+      }
+      // 只画给它自己那一条：浮层收了、换了帖子、元素被 X 换成别的帖子，都不画
+      if (!showing || explainKey(showing, word) !== key) return;
+      if (showing.card.intact()) repaint();
+      else close();
+    };
+    if (!input) return know({ status: 'failed', why: '没读到这条帖子的内容，刷新 X 页面后再试' });
+    know({ status: 'pending' });
+    let reply: XSlangReply;
+    try {
+      reply = sanitizeXSlangReply(await chrome.runtime.sendMessage({ type: X_SLANG_MSG.explain, word, translation, to: mine.to, input }));
+    } catch {
+      reply = { ok: false, message: 'TubeMuse 刚更新或重新加载过', hint: '刷新这个页面后再点' };
+    }
+    know(reply.ok ? { status: 'done', reply } : { status: 'failed', why: `没解释成：${[reply.message, reply.hint].filter(Boolean).join('。')}` });
+  }
+
+  /** 你点了「存进术语表」：和手填的一样先核对。有要说的（套不上、译法像整句）就打开表单、填好、就地说明，由你改或照存 */
+  function adopt(word: string, target: string): void {
+    if (!showing || showing.form || (showing.adopting && !showing.adopting.problem)) return;
+    const mine = showing;
+    const check = checkTipTerm(word, target, postOf(mine));
+    if (check.problems.length || check.warnings.length) {
+      edit({ source: word, target });
+      mine.form?.save();
+      return;
+    }
+    mine.adopting = { word };
+    repaint();
+    void store(mine, check.source, target).then((problem) => {
+      mine.adopting = problem ? { word, problem } : undefined;
+      if (showing === mine) repaint();
+    });
   }
 
   // ── 加术语（DECISIONS §135、§136）──
@@ -345,12 +483,39 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
     return text.length <= X_GLOSSARY.maxTermChars && !text.includes('\n') ? text : '';
   }
 
-  function edit(): void {
+  /** 存之前核对用的原文：和翻译时找词看的是同一份 */
+  function postOf(mine: Showing): Parameters<typeof checkTipTerm>[2] {
+    const runs = mine.plan.flatMap((p) => p.segment?.runs ?? []);
+    return { texts: xTermTexts(runs), all: runs.map((r) => r.text).join(''), partial: mine.card.truncated || mine.plan.some((p) => p.cut) };
+  }
+
+  /** 交给后台存进术语表；存好就按新术语重译。没存成返回为什么 */
+  async function store(mine: Showing, source: string, target: string): Promise<string | undefined> {
+    let reply: { ok?: unknown; rev?: unknown; problem?: unknown };
+    try {
+      const raw: unknown = await chrome.runtime.sendMessage({ type: X_GLOSSARY_MSG.add, source, target, to: mine.to });
+      reply = raw && typeof raw === 'object' ? raw : {};
+    } catch {
+      return 'TubeMuse 刚更新或重新加载过，刷新这个页面后再加';
+    }
+    if (reply.ok !== true) return typeof reply.problem === 'string' ? reply.problem : '没存成，再点一次试试';
+    mine.form = undefined;
+    mine.adopting = undefined;
+    mine.saved = source;
+    if (within(mine.box, pointer)) mine.hold = mine.box;
+    // 术语表变了的通知可能先到（填着的时候没有重译）、也可能后到：都只重译一次
+    if (reply.rev !== rev) glossaryChanged(reply.rev);
+    else if (showing === mine) again();
+    return undefined;
+  }
+
+  /** prefill = 推荐译法带过来的；不给就是你自己点的「加术语」 */
+  function edit(prefill?: { source: string; target: string }): void {
     if (!showing || showing.form) return;
     stay();
     disarm();
     const mine = showing;
-    const { tip, to } = mine;
+    const { tip } = mine;
     const form = document.createElement('div');
     form.className = 'term';
     form.dataset.tipTerm = '';
@@ -369,8 +534,8 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
       form.append(row);
       return input;
     };
-    const source = field('原文词', draft.source || selected(mine.card.texts), '例如 LLM');
-    const target = field('正确译法', draft.target, '想保留原文就再填一遍原文');
+    const source = field('原文词', prefill?.source ?? (draft.source || selected(mine.card.texts)), '例如 LLM');
+    const target = field('正确译法', prefill?.target ?? draft.target, '想保留原文就再填一遍原文');
     // 打开时光标直接进第一个空着的格子（浏览器显示浮层时认这个属性）
     (source.value ? target : source).autofocus = true;
     /** 提醒过一次、内容没再动：再点就照存。since = 什么时候提醒的（连击、按住回车不算第二次） */
@@ -391,8 +556,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
       err.hidden = false;
       if (showing === mine) place('must');
     };
-    const runs = mine.plan.flatMap((p) => p.segment?.runs ?? []);
-    const post = { texts: xTermTexts(runs), all: runs.map((r) => r.text).join(''), partial: mine.card.truncated || mine.plan.some((p) => p.cut) };
+    const post = postOf(mine);
     const save = (): void => {
       if (go.disabled || (warned && performance.now() - warned.since < X_GLOSSARY.confirmAfterMs)) return;
       const check = checkTipTerm(source.value, target.value, post);
@@ -407,23 +571,11 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
         return refuse([...check.problems, ...check.warnings, ...(blocked ? [] : [`确定要这样，就再点一次「${SAVE_ANYWAY}」`])].join('\n'));
       }
       go.disabled = true;
-      chrome.runtime
-        .sendMessage({ type: X_GLOSSARY_MSG.add, source: check.source, target: target.value, to })
-        .then(
-          (raw: unknown) => (raw && typeof raw === 'object' ? raw : {}) as { ok?: unknown; rev?: unknown; problem?: unknown },
-          () => ({ ok: false, rev: undefined, problem: 'TubeMuse 刚更新或重新加载过，刷新这个页面后再加' }),
-        )
-        .then((reply) => {
-          go.disabled = false;
-          if (reply.ok !== true) return refuse(typeof reply.problem === 'string' ? reply.problem : '没存成，再点一次试试');
-          draft = { source: '', target: '' };
-          mine.form = undefined;
-          mine.saved = check.source;
-          mine.hold = within(mine.box, pointer) ? mine.box : undefined;
-          // 术语表变了的通知可能先到（那时还在填，没有重译）、也可能后到：都只重译一次
-          if (reply.rev !== rev) glossaryChanged(reply.rev);
-          else if (showing === mine) again();
-        });
+      void store(mine, check.source, target.value).then((problem) => {
+        go.disabled = false;
+        if (problem) return refuse(problem);
+        draft = { source: '', target: '' };
+      });
     };
     const cancel = (): void => {
       draft = { source: '', target: '' };
@@ -608,7 +760,15 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
       disarm();
       close();
       over = undefined;
-      if (!deps.settings().on) cache.clear();
+      const { on, slang } = deps.settings();
+      if (!on) cache.clear();
+      if (slang !== slangOn) {
+        slangOn = slang;
+        if (!slang) return;
+        // 关着时译的没有判过：作废，等着的也不要
+        changes++;
+        cache.clear();
+      }
     },
     glossaryChanged,
   };

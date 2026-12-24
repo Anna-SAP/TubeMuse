@@ -816,8 +816,8 @@ describe('查一位作者的背景', () => {
 describe('设置与任务', () => {
   it('作者背景默认开着；旧的设置里没有这一项时补上默认值，关掉的保持关掉，别的 X 设置不动', () => {
     expect(DEFAULT_SETTINGS.xContext.authorBackground).toBe(true);
-    expect(mergeSettings({ xContext: { enabled: false } }).xContext).toEqual({ enabled: false, authorBackground: true, replyPreview: true, hideAds: true, hoverTranslate: true, translateTo: 'zh', translateDelayMs: 600, highlightTerms: true });
-    expect(mergeSettings({ xContext: { authorBackground: false } }).xContext).toEqual({ enabled: true, authorBackground: false, replyPreview: true, hideAds: true, hoverTranslate: true, translateTo: 'zh', translateDelayMs: 600, highlightTerms: true });
+    expect(mergeSettings({ xContext: { enabled: false } }).xContext).toEqual({ enabled: false, authorBackground: true, replyPreview: true, hideAds: true, hoverTranslate: true, translateTo: 'zh', translateDelayMs: 600, highlightTerms: true, slangHint: true });
+    expect(mergeSettings({ xContext: { authorBackground: false } }).xContext).toEqual({ enabled: true, authorBackground: false, replyPreview: true, hideAds: true, hoverTranslate: true, translateTo: 'zh', translateDelayMs: 600, highlightTerms: true, slangHint: true });
   });
   it('"X 作者背景"是单独记账的一类调用，有自己的专用模型（默认 claude-sonnet-5-6）；已有的设置不被盖掉', () => {
     expect(LLM_TASKS.xAuthor.label).toBe('X 作者背景（联网搜索）');
