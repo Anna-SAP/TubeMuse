@@ -292,9 +292,9 @@ describe('Chrome 的接口', () => {
 
 describe('设置和说法', () => {
   it('默认开、译成简体中文、停 0.6 秒；旧设置补默认值，存坏了的纠正', () => {
-    expect(DEFAULT_SETTINGS.xContext).toMatchObject({ hoverTranslate: true, translateTo: 'zh', translateDelayMs: 600 });
+    expect(DEFAULT_SETTINGS.xContext).toMatchObject({ hoverTranslate: true, translateTo: 'zh', translateDelayMs: 600, highlightTerms: true });
     expect(mergeSettings({ xContext: { enabled: true } }).xContext).toMatchObject({ hoverTranslate: true, translateTo: 'zh', translateDelayMs: 600 });
-    expect(mergeSettings({ xContext: { hoverTranslate: false, translateTo: 'ja', translateDelayMs: 1000 } }).xContext).toMatchObject({ hoverTranslate: false, translateTo: 'ja', translateDelayMs: 1000 });
+    expect(mergeSettings({ xContext: { hoverTranslate: false, translateTo: 'ja', translateDelayMs: 1000, highlightTerms: false } }).xContext).toMatchObject({ hoverTranslate: false, translateTo: 'ja', translateDelayMs: 1000, highlightTerms: false });
     expect(mergeSettings({ xContext: { translateTo: '<b>', translateDelayMs: -5 } }).xContext).toMatchObject({ translateTo: 'zh', translateDelayMs: 200 });
   });
 

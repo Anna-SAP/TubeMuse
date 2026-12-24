@@ -60,6 +60,45 @@ export async function xGlossary(t) {
   check(preset >= 30 && (await row('LLM').getAttribute('data-origin')) === 'seed', `设置页列着 ${preset} 条预置术语`);
   await reads('大语言模型可以运行许多智能体。', '预置术语：LLM、agents（复数、整词）换成了表里的译法');
   check(((await tip(X_TG.llm).locator('[data-tip-foot]').textContent()) ?? '').includes('按术语表：LLM、agent'), '小字写明用了哪几个术语');
+
+  console.log('\n[术语高亮（DECISIONS §137）：换上的译法逐个加底色，不改字、不改大小；设置里能关]');
+  const lit = (/** @type {{ el: string }} */ c) => tip(c).locator('[data-tip-part] mark').allTextContents();
+  check((await lit(X_TG.llm)).join('|') === '大语言模型|智能体', `逐个加底色：${(await lit(X_TG.llm)).join('、')}`);
+  const color = (/** @type {string | undefined} */ theme) =>
+    tip(X_TG.llm).locator('mark').first().evaluate((m, want) => {
+      const host = /** @type {HTMLElement} */ (/** @type {ShadowRoot} */ (m.getRootNode()).host);
+      const was = host.dataset.theme;
+      if (want) host.dataset.theme = want;
+      const { backgroundColor, color: text } = getComputedStyle(m);
+      const around = getComputedStyle(/** @type {Element} */ (m.parentElement)).color;
+      if (was === undefined) delete host.dataset.theme;
+      else host.dataset.theme = was;
+      return { backgroundColor, same: text === around };
+    }, theme);
+  const [light, dark] = [await color('light'), await color('dark')];
+  check(light.backgroundColor === 'rgb(255, 243, 163)' && dark.backgroundColor !== light.backgroundColor && light.same && dark.same, `深浅色各有各的底色，字色跟着正文：${light.backgroundColor} / ${dark.backgroundColor}`);
+  check((await page.locator('mark').count()) === (await tip(X_TG.llm).locator('mark').count()), '底色只在浮层里，帖子原文没动');
+  await page.screenshot({ path: join(shots, 'x-glossary-05-highlight.png') });
+  const boxOn = await tip(X_TG.llm).boundingBox();
+  const askedOn = (await asked()).length;
+  /** 设置页的开关拨到 on，等存好 */
+  const highlight = async (/** @type {boolean} */ on) => {
+    await options.bringToFront();
+    await options.getByTestId('xtranslate-highlight').setChecked(on);
+    await sw.evaluate(async (want) => {
+      const { local } = /** @type {any} */ (globalThis).chrome.storage;
+      for (let i = 0; i < 50 && (await local.get('settings')).settings?.xContext?.highlightTerms !== want; i++) await new Promise((done) => setTimeout(done, 100));
+    }, on);
+  };
+  check(await options.getByTestId('xtranslate-highlight').isChecked(), '开关「高亮术语」默认开');
+  await highlight(false);
+  await reads('大语言模型可以运行许多智能体。', '关掉高亮：译文不变');
+  const boxOff = await tip(X_TG.llm).boundingBox();
+  check((await lit(X_TG.llm)).length === 0 && (await asked()).length === askedOn, '关掉后没有底色，也不用重译');
+  check(!!boxOn && boxOn.width === boxOff?.width && boxOn.height === boxOff.height, `有没有底色，浮层一样大：${boxOn?.width}×${boxOn?.height}`);
+  await highlight(true);
+  await reads('大语言模型可以运行许多智能体。', '再打开');
+  check((await lit(X_TG.llm)).length === 2, '底色回来了');
   await away();
   await page.waitForTimeout(100);
   check((await page.locator('.tip').count()) === 0, '有了「加术语」按钮，往别处移开还是立刻收');
@@ -96,7 +135,7 @@ export async function xGlossary(t) {
   await page.keyboard.press('Enter');
   const body = tip(X_TG.llm).locator('[data-tip-part="post"]');
   await body.filter({ hasText: '代理程序' }).waitFor({ timeout: 5000 });
-  check((await body.textContent()) === '大语言模型可以运行许多<b>代理程序</b>。' && (await body.locator('*').count()) === 0, `存好马上按新术语重译，填的内容只当文字：${await body.textContent()}`);
+  check((await body.textContent()) === '大语言模型可以运行许多<b>代理程序</b>。' && (await body.locator(':not(mark)').count()) === 0 && (await lit(X_TG.llm)).join('|') === '大语言模型|<b>代理程序</b>', `存好马上按新术语重译，填的内容只当文字：${await body.textContent()}`);
   check((await asked()).slice(n).join('|') === 'An 大语言模型 can run many <b>代理程序</b>.', '只重译了一次');
   check((await form.count()) === 0 && (await row('agent').getAttribute('data-origin')) === 'edited', '表单收起；设置页里这一条变成"预置，你改过"');
   const synced = await sw.evaluate(async () => {
@@ -161,7 +200,7 @@ export async function xGlossary(t) {
   await text(X_TG.broken).hover();
   await tip(X_TG.broken).locator('[data-tip-part="post"]').waitFor({ timeout: 5000 });
   const broken = (await tip(X_TG.broken).textContent()) ?? '';
-  check(broken.startsWith('这个词坏了。') && broken.includes('没换成，用了普通译文：prompt') && !/ZQ|QX|XJ/.test(broken), broken);
+  check(broken.startsWith('这个词坏了。') && broken.includes('没换成，用了普通译文：prompt') && !/ZQ|QX|XJ/.test(broken) && (await lit(X_TG.broken)).length === 0, `${broken}（没换成的不加底色）`);
 
   console.log('\n[术语表（DECISIONS §136）：浮层里存之前先核对；重译后没用上的写明]');
   /** 打开这张卡片浮层里的表单 */

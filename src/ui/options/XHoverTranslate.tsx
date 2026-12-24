@@ -66,6 +66,12 @@ export function XHoverTranslate({ settings, update }: { settings: XContextSettin
           {IS_FIREFOX ? 'Firefox 没有给扩展用的本机翻译接口（术语表也因此用不上，这里不显示）' : '这个浏览器没有自带的本机翻译（要电脑版 Chrome 138 或更新的版本）'}：停在外文帖子上时，浮层只会说明用不了。不想看到它就取消上面的勾选。
         </p>
       )}
+      {!IS_FIREFOX && (
+        <label class="inline">
+          <input type="checkbox" data-testid="xtranslate-highlight" checked={settings.highlightTerms} disabled={off} onChange={(e) => update({ highlightTerms: e.currentTarget.checked })} />
+          高亮术语（译文里按下面的术语表换上的译法加浅黄底色；没换成的不加，照旧在浮层下面写明）
+        </label>
+      )}
       {!IS_FIREFOX && <XGlossary to={settings.translateTo} />}
     </div>
   );

@@ -357,6 +357,7 @@ export const DEFAULT_SETTINGS = {
    * 两条都满足才藏；关掉立即恢复。
    * hoverTranslate（2026-12-24 新增，用户要求，见 DECISIONS §134）：鼠标在一张外文帖子的卡片上停一会儿，旁边弹出正文的译文。只用 Chrome 自带的
    * 本机翻译，文字不离开电脑；关掉后不读、不译、不弹。translateTo 是译成哪种语言（Translator API 的代码），translateDelayMs 是停多久才弹。
+   * highlightTerms（2026-12-24 新增，用户要求，见 DECISIONS §137）：译文里按术语表换上的译法加底色；只管浮层里怎么显示，关掉不影响译文。
    */
   xContext: {
     enabled: true,
@@ -366,6 +367,7 @@ export const DEFAULT_SETTINGS = {
     hoverTranslate: true,
     translateTo: 'zh',
     translateDelayMs: 600,
+    highlightTerms: true,
   },
   /**
    * 故事（2026-11-18 新增，用户要求，见 DECISIONS §88）：读你停留的新闻 / 帖子页面，联网调研它的来龙去脉。
@@ -1283,6 +1285,8 @@ export const X_TRANSLATE = {
   maxRuns: 400,
   /** 浮层里最多提几个术语（换上的、没换成的各算） */
   maxTermNotes: 30,
+  /** 一块译文里最多给几处术语加底色 */
+  maxMarks: 300,
   /** 译文在那个标签页的内存里最多留多少条 */
   maxCached: 200,
   /** 移开时鼠标离浮层多近（像素）算是要移进去点「加术语」：近的稍等一下再收，别的方向移开立刻收 */

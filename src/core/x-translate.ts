@@ -32,8 +32,11 @@ export interface XSegment {
 /** 在一段原文里找术语：第几个字到第几个字、是术语表里的哪个词、译文里该写什么 */
 export type XTermFinder = (text: string) => { from: number; to: number; source: string; target: string }[];
 
-/** 一块的结果。used / missed：术语表里的哪些词换上了 / 命中了但没换成（核对不过，这一行用了普通译文）。no_api = 浏览器没有本机翻译；need_download = 语言包还没下载；unsupported = 浏览器说这一对用不了；failed = 译的时候出错 */
-export type XSegmentReply = { ok: true; text: string; used?: string[]; missed?: string[] } | { ok: false; reason: 'no_api' | 'need_download' | 'unsupported' | 'failed' };
+/** 译文里的一截：第几个字到第几个字 */
+export type XMark = [from: number, to: number];
+
+/** 一块的结果。used / missed：术语表里的哪些词换上了 / 命中了但没换成（核对不过，这一行用了普通译文）；marks：换上的译法在译文里的位置（浮层拿来加底色）。no_api = 浏览器没有本机翻译；need_download = 语言包还没下载；unsupported = 浏览器说这一对用不了；failed = 译的时候出错 */
+export type XSegmentReply = { ok: true; text: string; used?: string[]; missed?: string[]; marks?: XMark[] } | { ok: false; reason: 'no_api' | 'need_download' | 'unsupported' | 'failed' };
 
 /** 后台的回答。dropped：设置里关着（off），或同一个标签页又要译别的帖子了、这一条没译完（superseded） */
 export type XTranslateReply = { parts: XSegmentReply[] } | { dropped: 'off' | 'superseded' };
@@ -213,6 +216,32 @@ export const xSourceCode = (v: unknown): string | undefined => (typeof v === 'st
 const terms = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, X_TRANSLATE.maxTermNotes) : []);
 const withTerms = (used: string[], missed: string[]): { used?: string[]; missed?: string[] } => ({ ...(used.length ? { used } : {}), ...(missed.length ? { missed } : {}) });
 
+/** 后台报的位置：从前往后、互不重叠、都在译文里面；有一处不对就从那里起都不要 */
+function sanitizeMarks(v: unknown, length: number): XMark[] {
+  const out: XMark[] = [];
+  let at = 0;
+  for (const m of Array.isArray(v) ? (v as unknown[]).slice(0, X_TRANSLATE.maxMarks) : []) {
+    const [from, to] = Array.isArray(m) ? (m as unknown[]) : [];
+    if (!Number.isInteger(from) || !Number.isInteger(to) || (from as number) < at || (to as number) <= (from as number) || (to as number) > length) break;
+    out.push([from as number, to as number]);
+    at = to as number;
+  }
+  return out;
+}
+
+/** 译文按位置切开，拼起来还是原来的字；mark = 这一截是按术语表换上的 */
+export function markedPieces(text: string, marks: readonly XMark[]): { text: string; mark: boolean }[] {
+  const out: { text: string; mark: boolean }[] = [];
+  let at = 0;
+  for (const [from, to] of marks) {
+    if (from > at) out.push({ text: text.slice(at, from), mark: false });
+    out.push({ text: text.slice(from, to), mark: true });
+    at = to;
+  }
+  if (at < text.length) out.push({ text: text.slice(at), mark: false });
+  return out;
+}
+
 const REASONS = ['no_api', 'need_download', 'unsupported', 'failed'] as const;
 
 /** 页面脚本收到的回答；count = 问了几块。对不上的当出错 */
@@ -222,8 +251,11 @@ export function sanitizeXTranslateReply(raw: unknown, count: number): XTranslate
   const parts = Array.isArray(r.parts) ? (r.parts as unknown[]) : [];
   return {
     parts: Array.from({ length: count }, (_, i): XSegmentReply => {
-      const p = (parts[i] && typeof parts[i] === 'object' ? parts[i] : {}) as { ok?: unknown; text?: unknown; reason?: unknown; used?: unknown; missed?: unknown };
-      if (p.ok === true && typeof p.text === 'string') return { ok: true, text: p.text, ...withTerms(terms(p.used), terms(p.missed)) };
+      const p = (parts[i] && typeof parts[i] === 'object' ? parts[i] : {}) as { ok?: unknown; text?: unknown; reason?: unknown; used?: unknown; missed?: unknown; marks?: unknown };
+      if (p.ok === true && typeof p.text === 'string') {
+        const marks = sanitizeMarks(p.marks, p.text.length);
+        return { ok: true, text: p.text, ...withTerms(terms(p.used), terms(p.missed)), ...(marks.length ? { marks } : {}) };
+      }
       return { ok: false, reason: REASONS.find((x) => x === p.reason) ?? 'failed' };
     }),
   };
@@ -355,6 +387,38 @@ async function translateTermLine(line: readonly Piece[], translate: (t: string) 
   return edges(tightenHan(back, targets));
 }
 
+const WORDISH = /[\p{Script=Latin}\p{N}]/u;
+/** 换上的译法在这一行译文里的位置（长的先占）。链接、@、# 里面的不算；英文译法要是个整词，除非整行只有连着写的 */
+function findTargets(line: string, targets: Iterable<string>, keeps: readonly string[]): XMark[] {
+  const taken: XMark[] = [];
+  const free = (from: number, to: number): boolean => taken.every(([a, b]) => to <= a || from >= b);
+  const every = (s: string): XMark[] => {
+    const at: XMark[] = [];
+    for (let i = s ? line.indexOf(s) : -1; i >= 0; i = line.indexOf(s, i + s.length)) at.push([i, i + s.length]);
+    return at;
+  };
+  for (const k of keeps) taken.push(...every(k));
+  const out: XMark[] = [];
+  const joined = (from: number, to: number): boolean => (WORDISH.test(line[from]!) && WORDISH.test(line[from - 1] ?? '')) || (WORDISH.test(line[to - 1]!) && WORDISH.test(line[to] ?? ''));
+  for (const t of [...targets].sort((a, b) => b.length - a.length)) {
+    const all = every(t).filter(([from, to]) => free(from, to));
+    const whole = all.filter(([from, to]) => !joined(from, to));
+    const found = whole.length ? whole : all;
+    out.push(...found);
+    taken.push(...found);
+  }
+  return out.sort(([a], [b]) => a - b);
+}
+
+/** 去掉多余的空行和首尾空白，位置跟着挪 */
+function tidy(text: string, marks: readonly XMark[]): { text: string; marks: XMark[] } {
+  const cuts = [...text.matchAll(/\n{3,}/g)].map((m): XMark => [m.index + 2, m.index + m[0].length]);
+  const short = text.replace(/\n{3,}/g, '\n\n');
+  const lead = short.length - short.trimStart().length;
+  const shift = (at: number): number => at - lead - cuts.reduce((n, [from, to]) => n + (to <= at ? to - from : 0), 0);
+  return { text: short.trim(), marks: marks.map(([from, to]) => [shift(from), shift(to)]) };
+}
+
 /** 按换行切成一行一行：一行一行译，原来的分段不乱 */
 function linesOf(runs: readonly XRun[]): XRun[][] {
   const lines: XRun[][] = [[]];
@@ -372,16 +436,18 @@ export const xTermTexts = (runs: readonly XRun[]): string[] => linesOf(runs).fla
 
 /**
  * 译一块。translate 译一小段；goOn 返回 false（又要译别的帖子了）时停下，返回 undefined；find 在原文里找术语（没有术语表时不给）。
- * used / missed 是换上了的、命中了但没换成的词（术语表里的原文词）
+ * used / missed 是换上了的、命中了但没换成的词（术语表里的原文词）；marks 是换上的译法在译文里的位置，没换成的行没有
  */
 export async function translateBlock(
   runs: readonly XRun[],
   translate: (t: string) => Promise<string>,
   { goOn = () => true, find }: { goOn?: (() => boolean) | undefined; find?: XTermFinder | undefined } = {},
-): Promise<{ text: string; used?: string[]; missed?: string[] } | undefined> {
+): Promise<{ text: string; used?: string[]; missed?: string[]; marks?: XMark[] } | undefined> {
   const out: string[] = [];
   const used = new Set<string>();
   const missed = new Set<string>();
+  const marks: XMark[] = [];
+  let at = 0;
   for (const line of linesOf(runs)) {
     if (!goOn()) return undefined;
     const pieces = find ? splitTerms(line, find) : [];
@@ -390,9 +456,16 @@ export async function translateBlock(
     const done = hits.length ? await translateTermLine(pieces, translate).catch(() => undefined) : undefined;
     for (const h of hits) (done === undefined ? missed : used).add(h);
     if (done === undefined && !goOn()) return undefined;
-    out.push(done ?? (await translateLine(line, translate)));
+    if (done !== undefined) {
+      const targets = new Set(pieces.flatMap((p) => p.term?.target ?? []));
+      for (const [from, to] of findTargets(done, targets, line.flatMap((r) => (r.keep ? r.text : [])))) marks.push([at + from, at + to]);
+    }
+    const text = done ?? (await translateLine(line, translate));
+    out.push(text);
+    at += text.length + 1;
   }
-  return { text: out.join('\n').replace(/\n{3,}/g, '\n\n').trim(), ...withTerms([...used], [...missed]) };
+  const whole = tidy(out.join('\n'), marks);
+  return { text: whole.text, ...withTerms([...used], [...missed]), ...(whole.marks.length ? { marks: whole.marks } : {}) };
 }
 
 // ── 浮层放哪儿 ──
