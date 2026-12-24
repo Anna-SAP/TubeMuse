@@ -183,6 +183,8 @@ export const X_TL_BARE = {
  *   中间那条上下都有线，上面是别人发的 → 「回复」，不是「串帖中段」；
  * - mixRoot / mixOwn1 / mixOwn2 / mixLast：别人的帖子 → 我回复它 → 我自己又续一条 → 别人回复我：续的第一条（上面是别人）→ 「回复」，
  *   第二条（上面是自己）→ 「串帖中段」；
+ * - kol1 / kol2 / kol3：同一作者的三条自串帖，每条各引用别人一条（2026-12-24 用户在真实页面上看到的，DECISIONS §132）→「引用」「串帖中段」「引用」、
+ *   「串帖续帖」「引用」；
  * - hidOwn1 / hidOwn2：同一作者的两条，前面隔着"显示更多回复"：第一条上下都有线、但上面那条不在页面上，认不出是谁发的 → 「回复」；
  * - ring：头像外面套着一圈渐变色的边（比头像上下各大出 3 像素）、头像角上有个小圆点 → 都不是连接线，仍是「独立帖」。
  */
@@ -243,6 +245,9 @@ export const X_TL_CONV = {
   mixLast: conv(47, 'mix-last', '回复', { above: true }),
   hidOwn1: { ...conv(48, 'hid-own1', '续写', { above: true, below: true }), user: 'conv_hidden' },
   hidOwn2: { ...conv(49, 'hid-own2', '续写', { above: true }), user: 'conv_hidden' },
+  kol1: { ...conv(51, 'kol1', '自串', { below: true, quote: { id: '2130000000000000451', user: 'conv_qa', name: '被引用一', text: '第一条引用的原帖。', as: 'plain' } }), user: 'conv_kol' },
+  kol2: { ...conv(52, 'kol2', '自串', { above: true, below: true, quote: { id: '2130000000000000452', user: 'conv_qb', name: '被引用二', text: '第二条引用的原帖。', as: 'plain' } }), user: 'conv_kol' },
+  kol3: { ...conv(53, 'kol3', '自串', { above: true, quote: { id: '2130000000000000453', user: 'conv_qc', name: '被引用三', text: '第三条引用的原帖。', as: 'plain' } }), user: 'conv_kol' },
 };
 /** X 复用元素换帖子时换上去的那一条（window.__reuse） */
 export const X_TL_CONV_REUSED = conv(40, 'reused', '换上来的');
@@ -270,6 +275,9 @@ export const X_TL_NESTED = {
   peekGone: { id: '2130000000000000511', el: 'n-peek-gone', user: 'nested_gone', name: '回复已删除的', text: '原帖没了的回复。', replyTo: ['nested_deleted'] },
   peekOdd: { id: '2130000000000000512', el: 'n-peek-odd', user: 'nested_odd', name: '会话认不出的', text: '帖子页换了写法的回复。', replyTo: ['nested_unknown'] },
   peekOff: { id: '2130000000000000513', el: 'n-peek-off', user: 'nested_off', name: '关掉之后的', text: '关掉预览之后再停上来的回复。', replyTo: ['nested_origin'] },
+  // 三个徽章（DECISIONS §132）：转帖里面那一条是作者接着自己写的，又引用了别人
+  tripRoot: { id: '2130000000000000514', el: 'n-trip-root', user: 'nested_trip', name: '写串又被转的', text: '串帖的上一条。', below: true },
+  tripRepost: { id: '2130000000000000515', el: 'n-trip-repost', user: 'nested_trip', name: '写串又被转的', text: '接着写，又引用了别人。', nested: true, reposter: { user: 'nested_rt4', name: '转发者丁' }, above: true, quote: { id: '2130000000000000615', user: 'nested_quoted4', name: '被引用的人丁', text: '里层的原帖正文丁。', as: 'article' } },
 };
 /** 去帖子页取到的那条原帖：正文带着 HTML 写法的文字（核对只当文字显示）、超过 280 字、有图 */
 export const X_PEEK_ORIGIN = { id: '2130000000000000499', user: 'nested_origin', name: '远处的原作者', text: `<b>不是粗体</b> & <img src=x onerror="window.__xss=1"> 原帖第一行。\n第二行。${'很长的正文'.repeat(60)}`, at: Date.UTC(2026, 11, 23, 4, 5) };

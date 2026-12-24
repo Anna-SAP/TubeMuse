@@ -934,7 +934,7 @@ try {
   );
   const BK = X_TL_BARE;
   check(
-    bareBadges[BK.plain.el] === '独立帖' && bareBadges[BK.photo.el] === '独立帖' && bareBadges[BK.repost.el] === '转帖' && bareBadges[BK.selfRepost.el] === '转帖' && bareBadges[BK.reply.el] === '回复' && bareBadges[BK.t2.el] === '串帖中段' && bareBadges[BK.t3.el] === '回复' && bareBadges[BK.emojiName.el] === '独立帖',
+    bareBadges[BK.plain.el] === '独立帖' && bareBadges[BK.photo.el] === '独立帖' && bareBadges[BK.repost.el] === '转帖' && bareBadges[BK.selfRepost.el] === '转帖' && bareBadges[BK.reply.el] === '回复' && bareBadges[BK.t2.el] === '串帖中段' && bareBadges[BK.t3.el] === '串帖续帖' && bareBadges[BK.emojiName.el] === '独立帖',
     `Firefox 里不靠 X 的标记也认得出：${[BK.plain.el, BK.repost.el, BK.reply.el, BK.t2.el].map((k) => bareBadges[k]).join(' / ')}`,
   );
   check([BK.quoteAnchor.el, BK.quoteRole.el, BK.quotePlain.el, BK.quoteNoText.el].every((k) => bareBadges[k] === '引用'), '引用卡片的四种写法都认得出');
@@ -956,7 +956,9 @@ try {
     [CV.pseudoReply, CV.flowReply, CV.borderReply, CV.gradientReply, CV.filledReply, CV.wrapperReply, CV.gapReply, CV.upReply].every((c) => convBadges[c.el] === '回复'),
     `Firefox 里连接线的几种画法都认得出（伪元素、边线、渐变背景、不空的细块、画在卡片外面、两张之间）：${[CV.pseudoReply, CV.flowReply, CV.borderReply, CV.gradientReply, CV.filledReply, CV.wrapperReply, CV.gapReply, CV.upReply].map((c) => convBadges[c.el]).join(' / ')}`,
   );
-  check(convBadges[CV.thr1.el] === '独立帖' && convBadges[CV.thr2.el] === '串帖中段' && convBadges[CV.thr3.el] === '回复' && convBadges[CV.mixOwn2.el] === '串帖中段', '同一作者的串帖：中间的仍是串帖中段');
+  check(convBadges[CV.thr1.el] === '独立帖' && convBadges[CV.thr2.el] === '串帖中段' && convBadges[CV.thr3.el] === '串帖续帖' && convBadges[CV.mixOwn2.el] === '串帖中段', '同一作者的串帖：中间的是串帖中段，最后一条是串帖续帖');
+  const kolChips = /** @type {string[]} */ (await b.exec(`return arguments[0].map((id) => [...document.getElementById(id).querySelector('[data-tubemuse="x-context"]').shadowRoot.querySelectorAll('.badge')].map((x) => x.textContent).join(' + '));`, [[CV.kol1.el, CV.kol2.el, CV.kol3.el]]));
+  check(kolChips.join(' / ') === '引用 / 串帖中段 + 引用 / 串帖续帖 + 引用', `同一作者连排三条、每条各引用别人一条（DECISIONS §132）：${kolChips.join(' / ')}`);
   check(
     convBadges[CV.talkRoot.el] === '引用' && convBadges[CV.talkMiddle.el] === '回复' && convBadges[CV.talkLast.el] === '回复' && convBadges[CV.spanMiddle.el] === '回复' && convBadges[CV.mixOwn1.el] === '回复' && convBadges[CV.hidOwn1.el] === '回复',
     '对话组中间别人的回复、上面那条认不出是谁发的（DECISIONS §130）：上下都连着也是「回复」，不是「串帖中段」',

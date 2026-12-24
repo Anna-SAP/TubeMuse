@@ -1,6 +1,7 @@
 // X 网页版时间线的「上下文解读」（2026-12-21 新增，见 DECISIONS §118）。只在首页时间线上工作。
-// 1. 类型徽章：每张帖子卡片的操作栏上方贴一个小标签——独立帖 / 回复 / 引用 / 转帖 / 串帖中段 / 未知。
-//    （2026-12-24 起两层分开，DECISIONS §127：外层是转帖就有「转帖」，里面那一条是回复 / 引用 / 串帖中段再并排加一个）
+// 1. 类型徽章：每张帖子卡片的操作栏上方贴一个小标签——独立帖 / 回复 / 引用 / 转帖 / 串帖中段 / 串帖续帖 / 未知。
+//    （2026-12-24 起两层分开，DECISIONS §127：外层是转帖就有「转帖」，里面那一条是回复 / 引用 / 串帖再并排加一个；
+//    DECISIONS §132：回复、串帖里又嵌着引用卡片的，再并排一个「引用」，最多三个）
 //    这个脚本只抓 DOM 结构信号（转发提示行、回复对象行、内嵌引用卡片、头像上下的串帖连接线、帖子链接），
 //    判定是 core/x-context.ts 里的纯函数（classifyXCard），不看正文。
 // 2. 手动解读：徽章旁边一个「解读」按钮。只有你点某一条时，才读那一条的作者和正文，以及页面上已经有的引用原帖、回复对象、
@@ -30,7 +31,8 @@
 // 2. 每一轮把页面上的卡片放在一起看（survey）：卡片外面那一格的包装层、两张卡片之间隔着的空块也量；紧挨着的两张，
 //    一头测到线、另一头就也算有（core 的 reconcileXConnectors）。那个位置上有画出来、又认不出是不是线的东西 → 看不出来 → 未知。
 // 别人的回复被标成串帖中段（2026-12-24，用户在真实页面上看到的，见 DECISIONS §130）：对话组中间那条回复上下也都连着线。
-// 所以上下都连着时再比一次作者：上面那条和这一条是同一个人发的才是串帖中段。
+// 所以上面连着时再比一次作者：上面那条和这一条是同一个人发的才是串帖——下面也连着是「串帖中段」，没有是「串帖续帖」（DECISIONS §132）。
+// 嵌着引用卡片的，「引用」和回复 / 串帖的徽章并排，不互相盖住（DECISIONS §132）。
 // 读过的卡片记着不重读，但这几样变了就重读：卡片里的 DOM / class / style / 链接 / 文字、帖子链接、卡片和头像的大小位置、紧挨着的是哪一张。
 
 import { DEFAULT_SETTINGS, X_CONTEXT } from '../config/defaults';
@@ -42,6 +44,7 @@ import {
   X_CONTEXT_MSG,
   X_INTERPRET_LINES,
   X_KIND_LABEL,
+  X_QUOTED_KINDS,
   X_REPOST_LABEL,
   X_THREAD_MIDDLE_HINT,
   classifyXCard,
@@ -1183,8 +1186,8 @@ const CSS = `
 .badge[data-kind="quote"] { color: #7856ff; }
 :host([data-theme="dark"]) .badge[data-kind="quote"] { color: #a08bff; }
 .badge[data-kind="repost"] { color: #00a36c; }
-.badge[data-kind="thread-middle"] { color: #c2710c; }
-:host([data-theme="dark"]) .badge[data-kind="thread-middle"] { color: #e8a13a; }
+.badge[data-kind="thread-middle"], .badge[data-kind="thread-tail"] { color: #c2710c; }
+:host([data-theme="dark"]) .badge[data-kind="thread-middle"], :host([data-theme="dark"]) .badge[data-kind="thread-tail"] { color: #e8a13a; }
 .badge[data-kind="unknown"] { border-style: dashed; }
 .badge[data-peek] { cursor: help; }
 .hint { white-space: nowrap; }
@@ -1224,12 +1227,14 @@ button[disabled] { cursor: default; opacity: .6; }
 
 interface Ui {
   host: HTMLElement;
-  /** 徽章那一格：放一个或并排两个徽章 */
+  /** 徽章那一格：放一个或并排两三个徽章 */
   badges: HTMLSpanElement;
   /** 「转帖」徽章：外层是转帖时才放进去 */
   repost: HTMLSpanElement;
   /** 帖子自己的类型徽章：转帖的里面是独立帖时不放 */
   badge: HTMLSpanElement;
+  /** 叠加的「引用」徽章：回复 / 串帖里又嵌着引用卡片时才放进去 */
+  quote: HTMLSpanElement;
   hint: HTMLSpanElement;
   go: HTMLButtonElement;
   panel: HTMLDivElement;
@@ -1268,13 +1273,15 @@ function makeUi(): Ui {
   const repost = el('span', 'badge', X_REPOST_LABEL);
   repost.dataset.kind = 'repost';
   const badge = el('span', 'badge');
+  const quote = el('span', 'badge', X_KIND_LABEL.quote);
+  quote.dataset.kind = 'quote';
   const hint = el('span', 'hint', X_THREAD_MIDDLE_HINT);
   const go = el('button');
   go.type = 'button';
   const panel = el('div', 'panel');
   row.append(badges, hint, go);
   root.append(style, row, panel);
-  const ui: Ui = { host, badges, repost, badge, hint, go, panel, id: undefined, author: { name: '', handle: '' }, href: '', peek: undefined, painted: '' };
+  const ui: Ui = { host, badges, repost, badge, quote, hint, go, panel, id: undefined, author: { name: '', handle: '' }, href: '', peek: undefined, painted: '' };
   badge.addEventListener('pointerenter', (e) => peekEnter(ui, e));
   badge.addEventListener('pointerleave', () => peekLeave(ui));
   go.addEventListener('click', () => onGo(ui));
@@ -1417,6 +1424,7 @@ function paint(ui: Ui, v: CardView, theme: string): void {
   ui.host.dataset.kind = badges.map((b) => b.kind).join(' ');
   const title = xBadgeTitle(c.verdict);
   ui.repost.title = title;
+  ui.quote.title = title;
   ui.badge.dataset.kind = c.verdict.kind;
   ui.badge.textContent = X_KIND_LABEL[c.verdict.kind];
   // 有预览的徽章不再带浏览器自己的悬停提示（两个会叠在一起）：判定依据写在预览的最后一行
@@ -1429,7 +1437,7 @@ function paint(ui: Ui, v: CardView, theme: string): void {
     ui.badge.removeAttribute('aria-description');
     delete ui.badge.dataset.peek;
   }
-  const chips = badges.map((b) => (b.kind === 'repost' ? ui.repost : ui.badge));
+  const chips = badges.map((b) => (b.kind === 'repost' ? ui.repost : b.kind === c.verdict.kind ? ui.badge : ui.quote));
   // 换了才动：鼠标正停在徽章上时不把它拿下来重放
   if (chips.length !== ui.badges.childElementCount || chips.some((b, i) => ui.badges.children[i] !== b)) ui.badges.replaceChildren(...chips);
   ui.hint.hidden = c.verdict.kind !== 'thread-middle';
@@ -1804,7 +1812,7 @@ function shapeOf(article: HTMLElement, view: CardView | undefined): { key: strin
 }
 
 function diagnose(): XDiagReport {
-  const kinds: Record<XCardKind, number> = { standalone: 0, reply: 0, quote: 0, 'thread-middle': 0, unknown: 0 };
+  const kinds: Record<XCardKind, number> = { standalone: 0, reply: 0, quote: 0, 'thread-middle': 0, 'thread-tail': 0, unknown: 0 };
   const report: XDiagReport = {
     enabled: settings.enabled,
     timeline: isXTimelineUrl(location.href, X_PAGES),
@@ -1817,11 +1825,12 @@ function diagnose(): XDiagReport {
     author: { mark: 0, link: 0 },
     anchor: { group: 0, buttons: 0, column: 0 },
     kinds,
-    dual: { reply: 0, quote: 0, 'thread-middle': 0, unknown: 0 },
+    dual: { reply: 0, quote: 0, 'thread-middle': 0, 'thread-tail': 0, unknown: 0 },
+    quoted: { reply: 0, 'thread-middle': 0, 'thread-tail': 0 },
     noAvatar: 0,
     noText: 0,
     signals: { repost: 0, reply: 0, quote: 0, above: 0, below: 0, stray: 0 },
-    connectors: { adjacent: 0, borrowedAbove: 0, borrowedBelow: 0, both: { same: 0, other: 0, unknown: 0 }, doubt: { avatar: 0, suspect: 0, neighbor: 0 }, drawn: { block: 0, border: 0, gradient: 0, pseudo: 0, outside: 0 } },
+    connectors: { adjacent: 0, borrowedAbove: 0, borrowedBelow: 0, both: { same: 0, other: 0, unknown: 0 }, up: { same: 0, other: 0, unknown: 0 }, doubt: { avatar: 0, suspect: 0, neighbor: 0 }, drawn: { block: 0, border: 0, gradient: 0, pseudo: 0, outside: 0 } },
     ads: { ...NO_X_ADS, on: settings.hideAds, total: adsSeen.size },
     placeErrors,
     lastError,
@@ -1862,6 +1871,8 @@ function diagnose(): XDiagReport {
     report.anchor[card.via.anchor]++;
     kinds[view.verdict.kind]++;
     if (view.verdict.repost && view.verdict.kind !== 'standalone') report.dual[view.verdict.kind]++;
+    const quotedKind = view.verdict.quote ? X_QUOTED_KINDS.find((k) => k === view.verdict.kind) : undefined;
+    if (quotedKind) report.quoted[quotedKind]++;
     const g = view.signals;
     if (g.connectorAbove === null) {
       report.noAvatar++;
@@ -1877,7 +1888,7 @@ function diagnose(): XDiagReport {
     if (view.adjacentToPrev) report.connectors.adjacent++;
     if (g.borrowedAbove) report.connectors.borrowedAbove++;
     if (g.borrowedBelow) report.connectors.borrowedBelow++;
-    if (g.connectorAbove && g.connectorBelow) report.connectors.both[g.aboveAuthor ?? 'unknown']++;
+    if (g.connectorAbove) report.connectors[g.connectorBelow ? 'both' : 'up'][g.aboveAuthor ?? 'unknown']++;
     for (const d of view.drawn) report.connectors.drawn[d]++;
     seen.push({ article, index, status: `读出来了，判为${xBadges(view.verdict)
         .map((b) => `「${b.label}」`)

@@ -87,7 +87,7 @@ export async function xContext(t) {
     [X_TL.repost.el]: '转帖',
     [X_TL.t1.el]: '独立帖',
     [X_TL.t2.el]: '串帖中段',
-    [X_TL.t3.el]: '回复',
+    [X_TL.t3.el]: '串帖续帖',
     [X_TL.convRoot.el]: '独立帖',
     [X_TL.convReply.el]: '回复',
     [X_TL.gapReply.el]: '回复',
@@ -382,7 +382,7 @@ export async function xContext(t) {
   const firstSample = d1.text.slice(d1.text.indexOf('卡片的结构摘要：'));
   check(/^卡片的结构摘要：\n── 第 \d+ 张：读不出骨架（认不出作者）/.test(firstSample) && firstSample.includes('data-testid="UserName-v2"') && d1.text.includes('<article data-testid="tweet"'), '结构摘要先给读不出来的那一张，看得出它的作者栏换了标记');
   const sampleCount = (/** @type {string} */ t) => (t.match(/^── 第 \d+ 张：/gm) ?? []).length;
-  check(sampleCount(d1.text) > 1 && sampleCount(d1.text) <= 8 && d1.text.includes('读出来了，判为「') && d1.text.includes('转帖：1 张，其中带两个徽章的 0 张') && d1.text.includes('结构信号：转发提示行 1 张、回复对象行 1 张'), `另外挑几张结构不一样的（一共 ${sampleCount(d1.text)} 张，最多 8 张），每张写着判成了什么、依据是什么`);
+  check(sampleCount(d1.text) > 1 && sampleCount(d1.text) <= 8 && d1.text.includes('读出来了，判为「') && d1.text.includes('转帖：1 张，其中带两个或三个徽章的 0 张') && d1.text.includes('结构信号：转发提示行 1 张、回复对象行 1 张'), `另外挑几张结构不一样的（一共 ${sampleCount(d1.text)} 张，最多 8 张），每张写着判成了什么、依据是什么`);
   const leaks = [X_TL.broken.text.slice(0, 8), X_TL.broken.name, X_TL.broken.user, X_TL.standalone.user, '/status/', '/xpage/', X_TL.broken.id];
   check(
     leaks.every((x) => !d1.text.includes(x)) && /«\d+字»/.test(d1.text) && d1.text.includes('href=«主页»'),
@@ -479,7 +479,7 @@ export async function xContext(t) {
     [B.quoteNoText.el]: '引用',
     [B.t1.el]: '独立帖',
     [B.t2.el]: '串帖中段',
-    [B.t3.el]: '回复',
+    [B.t3.el]: '串帖续帖',
     [B.emojiName.el]: '独立帖',
     [B.stray.el]: '未知',
   };
@@ -584,9 +584,12 @@ export async function xContext(t) {
     [N.peekRoot.el]: '独立帖',
     [N.peekLinked.el]: '回复',
     [N.peekFar.el]: '回复',
+    [N.tripRoot.el]: '独立帖',
+    [N.tripRepost.el]: '转帖 + 串帖续帖 + 引用',
   };
   for (const [el, want] of Object.entries(nestedKinds)) check(nestedRead[el]?.badges === want && nestedRead[el].hosts === 1, `${el}：${want}，只有一块${nestedRead[el]?.badges === want ? '' : `，实际是"${nestedRead[el]?.badges ?? '（没有徽章）'}"（${nestedRead[el]?.hosts} 块）`}`);
   check(nestedRead[N.repostReply.el]?.sameRow === true && nestedRead[N.repostReply.el].title.startsWith('TubeMuse：转帖 + 回复。'), `两个徽章并排在同一行：${nestedRead[N.repostReply.el]?.title}`);
+  check(nestedRead[N.tripRepost.el]?.sameRow === true && nestedRead[N.tripRepost.el].title.startsWith('TubeMuse：转帖 + 串帖续帖 + 引用。'), `三个徽章并排在同一行，互不盖住（DECISIONS §132）：${nestedRead[N.tripRepost.el]?.title}`);
   check(nestedRead[N.pinned.el]?.title.includes('作者栏上方有一行认不出的提示') === true, '外层那一行认不出是不是转发提示：标「未知」，不标「独立帖」');
   await nested.screenshot({ path: join(shots, 'x-context-07-nested.png'), fullPage: true });
   await nested.locator(`#${N.repostReply.el} ${HOST} .row button`).click();
@@ -600,8 +603,8 @@ export async function xContext(t) {
   check(String(lastBody().system).includes('转发本身不代表转发者的立场'), '提示词写明转发本身不代表转发者的立场');
   const dn = await diag();
   check(
-    dn.text.includes(`页面上的帖子卡片（<article>）：${nestedTotal} 张，其中带 X 的卡片标记的 0 张、里面还套着一层 <article> 的 6 张`) &&
-      dn.text.includes('转帖：4 张，其中带两个徽章的 2 张（转帖 + 回复 1、转帖 + 引用 1、转帖 + 串帖中段 0、转帖 + 未知 0），只有「转帖」的 2 张') &&
+    dn.text.includes(`页面上的帖子卡片（<article>）：${nestedTotal} 张，其中带 X 的卡片标记的 0 张、里面还套着一层 <article> 的 7 张`) &&
+      dn.text.includes('转帖：5 张，其中带两个或三个徽章的 3 张（转帖 + 回复 1、转帖 + 引用 1、转帖 + 串帖中段 0、转帖 + 串帖续帖 1、转帖 + 未知 0），只有「转帖」的 2 张') &&
       dn.text.includes('判为「转帖」「回复」'),
     `「检查 X 页面」按最外层数卡片，数得出双标签的张数：${dn.text.split('\n').find((l) => l.startsWith('转帖：'))}`,
   );
@@ -719,7 +722,8 @@ export async function xContext(t) {
           const host = /** @type {HTMLElement | null} */ (a.querySelector('[data-tubemuse="x-context"]'));
           const badge = /** @type {HTMLElement | null} */ (host?.shadowRoot?.querySelector('.badge') ?? null);
           const hint = /** @type {HTMLElement | null} */ (host?.shadowRoot?.querySelector('.hint') ?? null);
-          return [a.id, { badge: badge?.textContent ?? '', title: badge?.title || badge?.getAttribute('aria-description') || '', hint: !!hint && !hint.hidden, state: host?.dataset.state ?? '' }];
+          const chips = [...(host?.shadowRoot?.querySelectorAll('.badge') ?? [])].map((b) => b.textContent ?? '').join(' + ');
+          return [a.id, { badge: badge?.textContent ?? '', chips, title: badge?.title || badge?.getAttribute('aria-description') || '', hint: !!hint && !hint.hidden, state: host?.dataset.state ?? '' }];
         }),
       ),
     );
@@ -757,7 +761,7 @@ export async function xContext(t) {
     [V.upReply.el]: '回复',
     [V.thr1.el]: '独立帖',
     [V.thr2.el]: '串帖中段',
-    [V.thr3.el]: '回复',
+    [V.thr3.el]: '串帖续帖',
     [V.farParent.el]: '独立帖',
     [V.farReply.el]: '独立帖',
     [V.noFaceParent.el]: '未知',
@@ -773,7 +777,10 @@ export async function xContext(t) {
     [V.mixOwn2.el]: '串帖中段',
     [V.mixLast.el]: '回复',
     [V.hidOwn1.el]: '回复',
-    [V.hidOwn2.el]: '回复',
+    [V.hidOwn2.el]: '串帖续帖',
+    [V.kol1.el]: '引用',
+    [V.kol2.el]: '串帖中段',
+    [V.kol3.el]: '串帖续帖',
   };
   for (const [el, want] of Object.entries(convKinds)) check(v1[el]?.badge === want, `${el}：${want}${v1[el]?.badge === want ? '' : `，实际是"${v1[el]?.badge ?? '（没有徽章）'}"`}`);
   check(
@@ -792,7 +799,12 @@ export async function xContext(t) {
   );
   check(v1[V.mixOwn2.el]?.hint === true && !v1[V.mixOwn1.el]?.hint && v1[V.mixOwn1.el]?.title.includes('上面连着的那一条是别人发的') === true, '接在别人下面又自己续了一条：第一条是回复，第二条（上面是自己、下面是别人）是串帖中段');
   check(v1[V.hidOwn1.el]?.title.includes('认不出上面连着的那一条是谁发的，不当成串帖') === true && !v1[V.hidOwn1.el].hint, '上面那条不在页面上（隔着"显示更多回复"）：认不出作者，标「回复」并写明，不默认串帖');
-  check(v1[V.thr2.el]?.title.includes('上方那一段是从上一张卡片的连接线对出来的') === true && v1[V.thr2.el].hint && !v1[V.thr3.el]?.hint, '串帖里线只画在每张的头像下方：中间那张仍是串帖中段（上方是对出来的），最后一张是回复');
+  check(v1[V.thr2.el]?.title.includes('上方那一段是从上一张卡片的连接线对出来的') === true && v1[V.thr2.el].hint && !v1[V.thr3.el]?.hint, '串帖里线只画在每张的头像下方：中间那张仍是串帖中段（上方是对出来的），最后一张是串帖续帖');
+  check(
+    v1[V.kol1.el]?.chips === '引用' && v1[V.kol2.el]?.chips === '串帖中段 + 引用' && v1[V.kol3.el]?.chips === '串帖续帖 + 引用' && v1[V.kol2.el].hint && !v1[V.kol3.el].hint,
+    `同一作者连排三条、每条各引用别人一条（DECISIONS §132）：${[V.kol1, V.kol2, V.kol3].map((c) => v1[c.el]?.chips).join(' / ')}`,
+  );
+  check(v1[V.kol3.el]?.title.includes('上面连着的那一条是同一作者发的；有内嵌的引用卡片') === true && v1[V.talkMiddle.el]?.chips === '回复', '依据里两层都写着；对话组中间别人的回复仍然只有「回复」');
   check(v1[V.upParent.el]?.title.includes('紧挨着的下一张卡片头像上方有连接线') === true, '线只画在回复的头像上方：父帖的"下面还连着帖子"也对得出来（它自己仍是独立帖）');
   check(v1[V.soloA.el]?.title.includes('头像上方也没有连接线') === true && v1[V.soloB.el]?.title.includes('头像上方也没有连接线') === true && v1[V.tail.el]?.badge === '独立帖', '普通的独立帖一张接一张：都还是「独立帖」，不因为挨着就变成别的');
   check(v1[V.farReply.el]?.title.includes('头像上方也没有连接线') === true, '父帖有线，但下一张隔着"显示更多回复"：不算紧挨着，不借这条线');
@@ -818,6 +830,12 @@ export async function xContext(t) {
   check(vm.type === '回复' && vm.replyTo?.post?.author === who(V.talkRoot) && typeof vm.thread !== 'object', `对话组中间的回复：类型是回复，带上它回复的那条引用帖，楼主在下面的回复不当成串帖（${JSON.stringify({ type: vm.type, thread: vm.thread })}）`);
   const vo = await convGo(V.mixOwn1.el);
   check(vo.type === '回复' && vo.replyTo?.post?.author === who(V.mixRoot) && vo.thread?.before?.length === 0 && vo.thread.after?.[0]?.startsWith(V.mixOwn2.text), '接在别人下面又自己续了一条：回复对象是上面那条，自己续的那条照样当下文带上');
+  const kolQuote = /** @type {{ name: string; user: string; text: string }} */ (V.kol3.quote);
+  const vk = await convGo(V.kol3.el);
+  check(
+    vk.type === '串帖续帖 + 引用' && String(vk.selfThread).startsWith('是') && vk.quotes === who(kolQuote) && vk.quote?.text?.startsWith(kolQuote.text) && vk.thread?.before?.length === 2 && vk.thread.before[1].startsWith(V.kol2.text),
+    `串帖续帖又引用了别人：解读输入写着接着自己写的、引用了谁、串帖的前两条（${JSON.stringify({ type: vk.type, selfThread: vk.selfThread, quotes: vk.quotes })}）`,
+  );
   const vr = await convGo(V.reply.el);
   check(vr.type === '回复' && typeof vr.replyTo === 'object' && vr.replyTo.post?.author === who(V.parent) && String(vr.replyTo.post?.text).startsWith(V.parent.text), `截图里的那一对：解读回复时带上了父帖（作者、正文）：${vr.replyTo?.post?.author}`);
   const vp = await convGo(V.pseudoReply.el);
@@ -837,10 +855,10 @@ export async function xContext(t) {
   const d5 = await diag();
   check(d5.verdict.startsWith(`正常：这一页有 ${convTotal} 个徽章`), `分组对话的时间线：${d5.verdict}`);
   check(
-    d5.text.includes('上方的连接靠上一张卡片对出来的 10 张，下方的连接靠下一张对出来的 1 张') && d5.text.includes('上下都连着的 6 张：上面那一条是同一作者的 2 张（算串帖中段），是别人的 3 张、认不出是谁的 1 张（都算回复）') && d5.text.includes('看不出来的原因：没找到头像 1 张、那个位置上有认不出的东西 1 张、上一张看不出来 2 张') && d5.text.includes('看不出头像上方有没有连接线的 4 张'),
+    d5.text.includes('上方的连接靠上一张卡片对出来的 10 张，下方的连接靠下一张对出来的 1 张') && d5.text.includes('上下都连着的 7 张：上面那一条是同一作者的 3 张（算串帖中段），是别人的 3 张、认不出是谁的 1 张（都算回复）') && d5.text.includes('只有上面连着的 15 张：上面那一条是同一作者的 3 张（算串帖续帖），是别人的 12 张、认不出是谁的 0 张（都算回复）') && d5.text.includes('「引用」和别的徽章并排的 2 张（回复 + 引用 0、串帖中段 + 引用 1、串帖续帖 + 引用 1）') && d5.text.includes('看不出来的原因：没找到头像 1 张、那个位置上有认不出的东西 1 张、上一张看不出来 2 张') && d5.text.includes('看不出头像上方有没有连接线的 4 张'),
     `明细：有几张是靠跨卡片对账救回来的、看不出来各是什么原因（${d5.text.split('\n').find((l) => l.startsWith('连接线：'))}）`,
   );
-  check(d5.text.includes('连接线怎么画的：卡片里的细块 16 张、块的边线 1 张、渐变背景 1 张、伪元素 3 张、画在卡片外面 3 张'), `明细：连接线各是怎么画的（${d5.text.split('\n').find((l) => l.startsWith('连接线怎么画的'))}）`);
+  check(d5.text.includes('连接线怎么画的：卡片里的细块 19 张、块的边线 1 张、渐变背景 1 张、伪元素 3 张、画在卡片外面 3 张'), `明细：连接线各是怎么画的（${d5.text.split('\n').find((l) => l.startsWith('连接线怎么画的'))}）`);
   check(
     d5.text.includes('连接线：头像上方有（靠上一张卡片对出来的）') && /和上一张卡片紧挨着（两张之间空 \d+ px/.test(d5.text) && /头像在卡片里 x=\d+ y=\d+、40×40/.test(d5.text) && /卡片里的伪元素 2×\d+，相对头像 x=19 y=\d+/.test(d5.text),
     '结构摘要里每张卡片写了位置（卡片和头像的大小、和上一张隔多远）、上下的连接线是自己测到的还是对出来的、认出的线相对头像在哪儿',

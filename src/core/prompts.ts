@@ -7,7 +7,7 @@ import type { ChannelInfo, InterestCluster, LikedVideo, UnderstandingCorrection 
 import type { EmailArticle, EmailDigestStats, EmailRow } from './email';
 import { PAGE_SOURCE_ID, STORY_STATUSES, type StoryPage, type StoryPost, type StorySource } from './story';
 import { truncate } from './text';
-import { X_KIND_LABEL, X_REPOST_LABEL, type XAuthor, type XInterpretInput, type XPostText } from './x-context';
+import { xBadgeText, type XAuthor, type XInterpretInput, type XPostText } from './x-context';
 import type { XAuthorQuery } from './x-author';
 
 export type JsonSchema = Record<string, unknown>;
@@ -780,7 +780,9 @@ export function buildXContextPrompt(input: XInterpretInput, gaps: readonly strin
     '- background（梗或背景是什么）：读懂这条帖子必须知道、而正文没有解释的东西。挑出两三个最关键的术语、机制、梗或事件，逐个讲清它是什么、怎么运作、在这条帖子里为什么要紧。讲到什么程度，举一个例子：帖子说"安全分类器触发后会被降级到旧模型"，就要讲明白——分类器是在模型之外检查对话内容的一道自动关卡，它判定对话触及某一类敏感话题时，这次请求改由更早一代的模型来回答，所以用户拿到的回答可能不是出自他以为的那个模型。这只是示范深度，换一条帖子就讲那一条里的东西。只罗列名词不算解释。你了解的就直接讲；某个术语或事件你不了解，就点名说"××我不了解"，一句带过，不要猜它的意思。',
     '- stance（作者立场是什么）：分三层写。主张——作者下的结论和态度（赞同、反对、嘲讽、担忧、推销、中立转述等）。证据——他具体引了哪些数字、文件、亲身经历或别人的说法，这些撑不撑得起他的结论（比如把个别数据推成全盘否定，或者只挑了对自己有利的一面）。未经核实——哪几个关键说法目前只是他的一面之词，要对照什么原始材料才能确认。',
     '',
-    '转帖：有 repostedBy 时，这张卡片是 repostedBy 转发的，正文是 originalAuthor 写的，innerType 是被转发的那一条自己的类型。转发本身不代表转发者的立场：不要说转发者赞同、反对或支持什么，三项写的都是 originalAuthor 和他的那一条。innerType 是"回复"时，replyTo 里的人是 originalAuthor 在回复的对象，不是转发者在回复谁；转发者正好就是被回复的那个人时，可以点明这一层关系，但不推断他为什么转。',
+    '转帖：有 repostedBy 时，这张卡片是 repostedBy 转发的，正文是 originalAuthor 写的，innerType 是被转发的那一条自己的类型。转发本身不代表转发者的立场：不要说转发者赞同、反对或支持什么，三项写的都是 originalAuthor 和他的那一条。innerType 里有"回复"时，replyTo 里的人是 originalAuthor 在回复的对象，不是转发者在回复谁；转发者正好就是被回复的那个人时，可以点明这一层关系，但不推断他为什么转。',
+    '串帖：type 里有"串帖中段"或"串帖续帖"时，selfThread 写着这一条是作者接着自己上一条往下写的，replyTo 指的是他自己的上一条，不是他在回别人。respondingTo 要说清整串在讲什么、这一条往前推进了哪一步，上文见 thread.before。',
+    '引用：quotes 写着这一条引用了谁，内容在 quote 里。type 里同时有"引用"和"串帖中段"、"串帖续帖"或"回复"时，两层都要交代：接在哪一条下面，又引用了谁、拿对方的话来做什么。引用本身不代表赞同对方。',
     '',
     '写法：',
     '- 不要复述正文。读者刚读完，转述一遍没有信息量；提到帖子里的内容，只为了解释它、评估它。',
@@ -806,11 +808,16 @@ export function buildXContextPrompt(input: XInterpretInput, gaps: readonly strin
   const before = [...input.threadBefore.map((p) => p.text), ...(selfParent && input.parent?.text ? [input.parent.text] : [])];
   const after = input.threadAfter.map((p) => p.text);
   const thread = before.length || after.length ? { note: '同一作者、在页面上和这一条连着的帖子（按页面顺序）', before, after } : '无（页面上没有同一作者相邻的帖子）';
+  // 接着自己上一条写的串帖（DECISIONS §132）：明写出来，不让大模型从用户名去推
+  const selfThread = input.kind === 'thread-middle' || input.kind === 'thread-tail';
+  const layers = { kind: input.kind, repost: input.repost, quote: !!input.quote };
   const data = {
-    // 转帖把两层都写上（DECISIONS §127）：type 例如"转帖 + 回复"
-    type: input.repost && input.kind === 'standalone' ? X_REPOST_LABEL : `${input.repost ? `${X_REPOST_LABEL} + ` : ''}${X_KIND_LABEL[input.kind]}`,
+    // 每一层都写上，和徽章一致（DECISIONS §127、§132）：type 例如"转帖 + 串帖续帖 + 引用"
+    type: xBadgeText(layers),
     post: xPostForPrompt(input.post),
-    ...(input.repost ? { repostedBy: input.reposter ? xAuthorForPrompt(input.reposter) : '（没读到转发者）', originalAuthor: xAuthorForPrompt(input.post.author), innerType: X_KIND_LABEL[input.kind] } : {}),
+    ...(input.repost ? { repostedBy: input.reposter ? xAuthorForPrompt(input.reposter) : '（没读到转发者）', originalAuthor: xAuthorForPrompt(input.post.author), innerType: xBadgeText({ ...layers, repost: false }) } : {}),
+    ...(selfThread ? { selfThread: `是：接在作者自己的上一条下面${input.kind === 'thread-middle' ? '，下面还连着帖子' : ''}` } : {}),
+    ...(input.quote ? { quotes: xAuthorForPrompt(input.quote.author) } : {}),
     quote: input.quote ? xPostForPrompt(input.quote) : '无（页面上没有内嵌的引用卡片）',
     replyTo,
     thread,
