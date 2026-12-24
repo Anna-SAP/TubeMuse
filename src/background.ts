@@ -1,7 +1,7 @@
 // MV3 service worker（Firefox 版是事件页，见 DECISIONS §69）：点图标开侧边栏；接收观看上报；自动字幕（转写、翻译、记账）；定时任务（每日总结、周报、补元数据、导师提醒）。
 // service worker 会休眠、浏览器可能在到点时没开：闹钟设为跨会话保留，并且每次醒来都检查闹钟是否还在、按"应该已完成但还没有"补算。
 
-import { GOOGLE_OAUTH, STORY, SUMMARY } from './config/defaults';
+import { GOOGLE_OAUTH, STORY, SUMMARY, X_GLOSSARY } from './config/defaults';
 import { TRACKED_SITES } from './config/endpoints';
 import { nextDailyRun } from './core/schedule';
 import { AUTH_CONNECT_MESSAGE, connectYouTube, toAuthReply, type AuthConnectReply } from './services/auth-service';
@@ -28,6 +28,8 @@ import { X_CONTEXT_MSG, type XInterpretReply } from './core/x-context';
 import { X_TRANSLATE_MSG, xSourceCode, type XTranslateReply } from './core/x-translate';
 import { interpretXPost } from './services/x-context-service';
 import { translateXPost } from './services/x-translate-service';
+import { X_GLOSSARY_MSG } from './core/x-glossary';
+import { addTermFromTip, syncGlossary } from './services/x-glossary-service';
 import { X_AUTHOR_MSG } from './core/x-author';
 import { lookupXAuthor } from './services/x-author-service';
 import { ingestMuseSnapshot } from './services/muse-chats-service';
@@ -90,17 +92,43 @@ function runJobs(): Promise<unknown> {
 /** 当日日期（DECISIONS §102）：Firefox 上侧边栏关着的窗口，标题栏的标题改回"TubeMuse"（不留着带旧日期的） */
 const tidySidebarTitles = () => void resetClosedSidebarTitles().catch((e: unknown) => console.warn('[TubeMuse] 没能把侧边栏标题改回去', e instanceof Error ? e.message : e));
 
+/** 悬停翻译的术语表（DECISIONS §135）：本机和浏览器的同步存储对一遍。对的时候又变了就再对一遍；上次没写进去的，例行检查时再试 */
+let glossarySync: Promise<unknown> | undefined;
+let glossaryAgain = false;
+function matchGlossary(): void {
+  if (glossarySync) {
+    glossaryAgain = true;
+    return;
+  }
+  glossarySync = keepAlive(() => syncGlossary(ctx))
+    .catch((e) => console.warn('[TubeMuse] 术语表没同步上', e instanceof Error ? e.message : e))
+    .finally(() => {
+      glossarySync = undefined;
+      if (!glossaryAgain) return;
+      glossaryAgain = false;
+      matchGlossary();
+    });
+}
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' ? stores.xGlossary.key in changes : area === 'sync' && Object.keys(changes).some((k) => k.startsWith(X_GLOSSARY.syncPrefix))) matchGlossary();
+});
+
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === DAILY) void chrome.alarms.clear(DAILY).then(() => ensureAlarms()).then(runJobs);
   else if (alarm.name === TICK) {
     tidySidebarTitles();
+    matchGlossary();
     void runJobs();
   } else if (alarm.name === TODAY_TITLE_ALARM) tidySidebarTitles();
 });
 
-chrome.runtime.onStartup.addListener(() => void ensureAlarms().then(runJobs));
+chrome.runtime.onStartup.addListener(() => {
+  matchGlossary();
+  void ensureAlarms().then(runJobs);
+});
 chrome.runtime.onInstalled.addListener((details) => {
   if (details.reason === 'install') void chrome.runtime.openOptionsPage();
+  matchGlossary();
   void ensureAlarms(true).then(runJobs);
 });
 
@@ -284,6 +312,12 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: Au
     xTranslateTurns.set(tabId, mine);
     const goOn = () => xTranslateTurns.get(tabId) === mine;
     translateXPost(ctx, m as { segments?: unknown; to?: unknown }, goOn).then(sendResponse, () => sendResponse({ parts: [] }));
+    return true;
+  }
+  // 浮层里点了"加术语"、填好存下（DECISIONS §135）：只存进术语表（本机，随浏览器同步）。只认注入 X 网页版的脚本发来的
+  if (m?.type === X_GLOSSARY_MSG.add) {
+    if (!fromXPage(sender)) return false;
+    addTermFromTip(ctx, m as { source?: unknown; target?: unknown; to?: unknown }).then(sendResponse, () => sendResponse({ ok: false, problem: '没存成，再点一次试试' }));
     return true;
   }
   // 浮层里点了"去设置页"：打开设置页的悬停翻译那一块，带上缺的是哪种语言

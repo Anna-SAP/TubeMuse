@@ -2,6 +2,7 @@
 
 import type { AppContext } from './context';
 import { EXPORT_EXCLUDED_KEYS } from './repo';
+import { clearWithGlossary } from './x-glossary-service';
 
 export interface ExportFile {
   app: 'TubeMuse';
@@ -27,9 +28,9 @@ export async function exportAll(ctx: AppContext): Promise<ExportFile> {
   };
 }
 
-/** 清空全部本地数据（含 YouTube 访问令牌；令牌仍有效时先向 Google 吊销），以及 IndexedDB 里的中文配音音频。 */
+/** 清空全部本地数据（含 YouTube 访问令牌；令牌仍有效时先向 Google 吊销），IndexedDB 里的中文配音音频，和同步存储里的术语表。 */
 export async function clearAll(ctx: AppContext): Promise<void> {
   await ctx.auth.disconnect().catch(() => undefined);
-  await ctx.kv.clear();
+  await clearWithGlossary(ctx, () => ctx.kv.clear());
   await ctx.dubAudio?.clear();
 }

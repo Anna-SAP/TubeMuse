@@ -13,7 +13,7 @@ import {
   sanitizeXTranslateDelay,
   sanitizeXTranslateReply,
   sanitizeXTranslateTo,
-  translateRuns,
+  translateBlock,
   xLangCode,
   xLangName,
   xSourceCode,
@@ -25,6 +25,9 @@ import type { AppContext } from '../../src/services/context';
 import { LocalTranslateError, chromeLocalTranslator, downloadLanguagePack, type LocalTranslator } from '../../src/services/local-translator';
 import { mergeSettings } from '../../src/services/repo';
 import { translateXPost } from '../../src/services/x-translate-service';
+
+/** 不带术语表译一块，只看译文 */
+const translateRuns = async (runs: XRun[], translate: (t: string) => Promise<string>, goOn?: () => boolean) => (await translateBlock(runs, translate, { goOn }))?.text;
 
 const t = (text: string): XRun => ({ text, keep: false });
 const k = (text: string): XRun => ({ text, keep: true });

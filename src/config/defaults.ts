@@ -1273,7 +1273,7 @@ export const X_TRANSLATE = {
   delayChoices: [300, 400, 600, 800, 1_000, 1_500, 2_000],
   minDelayMs: 200,
   maxDelayMs: 5_000,
-  /** 移开之后稍等一下再收：只在浮层里有东西可点、或要滚动着看时（来得及移进去）；平常移开立刻收 */
+  /** 移开之后稍等一下再收（来得及移进浮层）：要点「去设置页」、要滚动着看时都等；只有「加术语」可点时，往浮层那边移才等，往别处移开立刻收 */
   leaveMs: 250,
   /** 徽章还没跟上（X 刚换了卡片）时再等几轮扫描 */
   maxRetries: 4,
@@ -1281,8 +1281,12 @@ export const X_TRANSLATE = {
   maxChars: 4_000,
   /** 一条帖子最多切成多少小段（链接、@提及、话题标签各算一段）：防着构造出来的正文 */
   maxRuns: 400,
+  /** 浮层里最多提几个术语（换上的、没换成的各算） */
+  maxTermNotes: 30,
   /** 译文在那个标签页的内存里最多留多少条 */
   maxCached: 200,
+  /** 移开时鼠标离浮层多近（像素）算是要移进去点「加术语」：近的稍等一下再收，别的方向移开立刻收 */
+  nearPx: 24,
   /** 浮层：最宽多少；放在卡片左右时那一侧至少要有这么宽；最矮给多高（放不下时里面滚动）、矮于多少就尽量换个地方；离卡片和屏幕边多远 */
   maxWidthPx: 380,
   minSideWidthPx: 240,
@@ -1291,6 +1295,88 @@ export const X_TRANSLATE = {
   gapPx: 8,
   /** 语言包下载多久没有动静就算没成（有些浏览器会一直不应答） */
   downloadStallMs: 180_000,
+} as const;
+
+/** 预置术语的一条。not：前后文是这样的不算（只管没动过的预置条目；你改过或自己加的词一律套用） */
+export interface XSeedTerm {
+  source: string;
+  target: string;
+  not?: { before?: RegExp; after?: RegExp };
+}
+
+/** 悬停翻译的术语表（DECISIONS §135） */
+export const X_GLOSSARY = {
+  /** 预置的 AI 圈术语是简体中文的译法，只在"译成简体中文"时用 */
+  seedTo: 'zh',
+  /**
+   * 预置的种子表。取舍：只收机器常译错、圈子里译法又基本统一的；译法有争议的不收（你自己加）。译法和原文一样的 = 保留英文。
+   * agent、prompt、inference、token 平常也有别的意思：not 里列着最常见的几种不算（房产经纪、FBI 探员、"prompt 某人去做"、因果推断…），
+   * 列不全的照样会误套，删掉那一条就行。
+   */
+  seeds: [
+    { source: 'LLM', target: '大语言模型' },
+    { source: 'large language model', target: '大语言模型' },
+    { source: 'RAG', target: '检索增强生成' },
+    { source: 'retrieval-augmented generation', target: '检索增强生成' },
+    {
+      source: 'agent',
+      target: '智能体',
+      not: {
+        before: /\b(?:real[- ]estate|estate|travel|insurance|secret|special|federal|fbi|cia|dea|atf|ice|border(?: patrol)?|customs|immigration|undercover|foreign|double|free|sports|player['’]?s?|talent|literary|booking|leasing|ticket|press|patent|cleaning|nerve|chemical|biological)\s+$/i,
+        after: /^\s+orange\b/i,
+      },
+    },
+    { source: 'AI agent', target: 'AI 智能体' },
+    { source: 'agentic', target: '智能体式' },
+    {
+      source: 'prompt',
+      target: '提示词',
+      not: {
+        before: /\b(?:to|will|would|can|could|may|might|must|shall|should|did|does|didn['’]t|doesn['’]t|don['’]t|won['’]t|can['’]t|be|very|so)\s+$/i,
+        after: /^\s+(?:me|us|you|him|her|them|response|reply|attention|action|payment|delivery|return|service|apology|treatment)\b/i,
+      },
+    },
+    { source: 'prompt engineering', target: '提示词工程' },
+    { source: 'prompt injection', target: '提示词注入' },
+    { source: 'system prompt', target: '系统提示词' },
+    { source: 'fine-tuning', target: '微调' },
+    { source: 'fine-tune', target: '微调' },
+    { source: 'fine-tuned', target: '微调' },
+    { source: 'inference', target: '推理', not: { before: /\b(?:causal|statistical|bayesian|logical|by)\s+$/i } },
+    { source: 'token', target: 'token', not: { before: /\bsame\s+$/i, after: /^\s+(?:of\s+(?:my|our|his|her|their|appreciation|gratitude|thanks)|gesture|effort)\b/i } },
+    { source: 'tokenizer', target: '分词器' },
+    { source: 'context window', target: '上下文窗口' },
+    { source: 'embedding', target: '嵌入向量' },
+    { source: 'chain of thought', target: '思维链' },
+    { source: 'reasoning model', target: '推理模型' },
+    { source: 'frontier model', target: '前沿模型' },
+    { source: 'RLHF', target: 'RLHF' },
+    { source: 'pre-training', target: '预训练' },
+    { source: 'post-training', target: '后训练' },
+    { source: 'open weights', target: '开放权重' },
+    { source: 'open-weight', target: '开放权重' },
+    { source: 'mixture of experts', target: '混合专家' },
+    { source: 'zero-shot', target: '零样本' },
+    { source: 'few-shot', target: '少样本' },
+    { source: 'guardrail', target: '护栏' },
+    { source: 'eval', target: '评测' },
+    { source: 'vibe coding', target: '氛围编程' },
+    { source: 'MCP', target: 'MCP' },
+  ] satisfies XSeedTerm[] as readonly XSeedTerm[],
+  /** 一个词最长多少字（原文、译法各算） */
+  maxTermChars: 60,
+  /** 你加的和改过的一共最多几条（浏览器的同步存储最多 512 项、约 100 KB，留出余地给"删掉了"的记号） */
+  maxTerms: 400,
+  /** 自己加的词删掉后留一个记号，别的电脑才知道是删了、不是没有；最多留几个，旧的先扔 */
+  maxGone: 60,
+  /** 同步存储（chrome.storage.sync）：每个词一项。官方上限 102,400 字节、512 项，按 JSON 的长度加键名算；留点余地 */
+  syncPrefix: 'xg:',
+  syncMaxBytes: 96_000,
+  syncMaxItems: 500,
+  /** 导入的文件：最大多少字节、最多看多少条 */
+  maxFileBytes: 1_000_000,
+  maxImport: 5_000,
+  formatVersion: 1,
 } as const;
 
 /** X 时间线「上下文解读」的内部参数（DECISIONS §118） */

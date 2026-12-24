@@ -2219,7 +2219,10 @@ void chrome.storage.local
   .then((r) => applySettings(r.settings))
   .catch(() => undefined);
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && !dead && changes.settings) applySettings(changes.settings.newValue);
+  if (area !== 'local' || dead) return;
+  if (changes.settings) applySettings(changes.settings.newValue);
+  // 悬停翻译的术语表变了（DECISIONS §135）：只看是第几版，内容不读——套术语是后台做的
+  if (changes.xGlossary) hover.glossaryChanged((changes.xGlossary.newValue as { rev?: unknown } | undefined)?.rev);
 });
 // 时间线往下滚出新卡片、切换"为你推荐 / 正在关注"、站内跳转（X 不重新加载页面）：都重新看一遍
 // 不只看增删元素：连接线可能是换一个 class、改一下 style 才画出来的；X 复用同一个元素装另一条帖子时只改链接和文字

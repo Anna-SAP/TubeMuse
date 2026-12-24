@@ -18,6 +18,13 @@ export const X_TR = {
   slow: { id: '2130000000000000706', el: 'tr-slow', user: 'tr_slow', name: 'Slow', lang: 'en', html: '<span>SLOW post that takes a while.</span>' },
   reply: { id: '2130000000000000707', el: 'tr-reply', user: 'tr_replier', name: 'Replier', lang: 'en', html: '<span>I agree with this one.</span>', replyTo: 'tr_origin' },
 };
+/** 术语表（DECISIONS §135）用的另一页：/xpage/home?tl=tg。页面在 document 上挂着单键快捷键（记下收到几次）。标成法语：英语的翻译器前一部分已经建过、后台留着用，换一对才会用上这一部分的假翻译 */
+export const X_TG_PATH = '/xpage/home?tl=tg';
+/** @satisfies {Record<string, TrCard>} */
+export const X_TG = {
+  llm: { id: '2130000000000000901', el: 'tg-llm', user: 'tg_llm', name: 'LLM Person', lang: 'fr', html: '<span>An LLM can run many agents.</span>' },
+  broken: { id: '2130000000000000902', el: 'tg-broken', user: 'tg_broken', name: 'Broken', lang: 'fr', html: '<span>BROKEN prompt</span>' },
+};
 export const X_TR_REUSED = { id: '2130000000000000799', user: 'tr_reused', text: 'A different post now.' };
 
 const PIC = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
@@ -50,7 +57,8 @@ article { display: block; padding: 12px 16px; border-bottom: 1px solid rgb(239, 
 `;
 
 const SCRIPT = `
-window.__nativeClicks = 0; window.__logs = 0;
+window.__nativeClicks = 0; window.__logs = 0; window.__keys = [];
+for (const capture of [true, false]) document.addEventListener('keydown', (e) => window.__keys.push(e.key), capture);
 document.addEventListener('click', (e) => { if (!(e.target instanceof Element && e.target.closest('[data-tubemuse]'))) window.__nativeClicks++; }, true);
 for (const k of ['log', 'info', 'warn', 'error', 'debug']) { const orig = console[k]; console[k] = (...a) => { window.__logs++; orig.apply(console, a); }; }
 // X 复用元素：同一个 <article> 换成另一条帖子
@@ -58,10 +66,11 @@ window.__reuse = (el, user, id, text) => { const art = document.getElementById(e
   art.querySelector('a[href*="/status/"]').setAttribute('href', '/xpage/' + user + '/status/' + id); art.querySelector('.text span').textContent = text; };
 `;
 
-export function xTranslatePage() {
+/** @param {Record<string, TrCard>} [cards] */
+export function xTranslatePage(cards = X_TR) {
   return (
     `<!doctype html><html><head><meta charset="utf-8"><title>主页 / X</title><style>${STYLE}</style></head>` +
-    `<body><div id="timeline">${Object.values(X_TR).map(card).join('')}</div><div id="tail"></div><script>${SCRIPT}</script></body></html>`
+    `<body><div id="timeline">${Object.values(cards).map(card).join('')}</div><div id="tail"></div><script>${SCRIPT}</script></body></html>`
   );
 }
 

@@ -9,6 +9,13 @@ export interface KV {
   clear(): Promise<void>;
 }
 
+/** 浏览器的同步存储（chrome.storage.sync）：一次写很多项只算一次写入（官方限每分钟 120 次、每小时 1800 次） */
+export interface SyncArea {
+  getAll(): Promise<Record<string, unknown>>;
+  set(items: Record<string, unknown>): Promise<void>;
+  remove(keys: string[]): Promise<void>;
+}
+
 export interface Locker {
   withLock<T>(name: string, fn: () => Promise<T>): Promise<T>;
 }
@@ -31,6 +38,14 @@ export function chromeKV(area: chrome.storage.StorageArea = chrome.storage.local
     async clear() {
       await area.clear();
     },
+  };
+}
+
+export function chromeSyncArea(area: chrome.storage.StorageArea = chrome.storage.sync): SyncArea {
+  return {
+    getAll: async () => (await area.get(null)) as Record<string, unknown>,
+    set: (items) => area.set(items),
+    remove: (keys) => area.remove(keys),
   };
 }
 

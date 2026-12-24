@@ -3,7 +3,8 @@
 import { ENDPOINTS, type Endpoints } from '../config/endpoints';
 import { chromeAuth, type AuthProvider } from './auth';
 import { chromeLocalTranslator, type LocalTranslator } from './local-translator';
-import { chromeKV, webLocker, type KV, type Locker } from './storage';
+import { IS_FIREFOX } from '../platform';
+import { chromeKV, chromeSyncArea, webLocker, type KV, type Locker, type SyncArea } from './storage';
 import { indexedDbDubStore, type DubAudioStore } from './dub-store';
 
 export interface AppContext {
@@ -18,6 +19,11 @@ export interface AppContext {
   translator?: LocalTranslator;
   /** 中文配音的音频文件（扩展自己的 IndexedDB，DECISIONS §74）；没有 IndexedDB 的环境为空 */
   dubAudio?: DubAudioStore;
+  /**
+   * 浏览器的同步存储：只放悬停翻译的术语表（DECISIONS §135）。Firefox 版不用——那里没有本机翻译，术语表用不上；
+   * 也免得把数据交给 Mozilla 的同步却没在数据收集声明里写
+   */
+  sync?: SyncArea;
 }
 
 export function createBrowserContext(): AppContext {
@@ -34,6 +40,7 @@ export function createBrowserContext(): AppContext {
     endpoints: ENDPOINTS,
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
     ...(translator ? { translator } : {}),
+    ...(!IS_FIREFOX && chrome.storage.sync ? { sync: chromeSyncArea() } : {}),
     ...(typeof indexedDB !== 'undefined' ? { dubAudio: indexedDbDubStore() } : {}),
   };
 }
