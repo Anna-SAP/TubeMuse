@@ -319,8 +319,11 @@ const MARKS = ['ZQ', 'QX', 'XJ'];
  */
 async function translateTermLine(line: readonly Piece[], translate: (t: string) => Promise<string>): Promise<string | undefined> {
   const solid = (r: Piece): boolean => !!r.term || (!r.keep && hasLetters(r.text));
-  const first = line.findIndex(solid);
-  const last = line.findLastIndex(solid);
+  let first = line.findIndex(solid);
+  let last = line.findLastIndex(solid);
+  // 紧挨着术语的标点（"many agents."的句号）跟着一起译，不然译文末尾会留着英文句号
+  while (first > 0 && !line[first - 1]!.keep) first--;
+  while (last < line.length - 1 && !line[last + 1]!.keep) last++;
   const middle = line.slice(first, last + 1);
   const edges = (body: string): string => line.slice(0, first).map((r) => r.text).join('') + body + line.slice(last + 1).map((r) => r.text).join('');
   const targets = new Set(middle.flatMap((r) => r.term?.target ?? []));

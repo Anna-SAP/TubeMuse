@@ -115,6 +115,11 @@ describe('保护、还原、退回普通译文', () => {
     expect(r).toEqual({ text: '大语言模型不擅长数学', used: ['LLM'], asked: ['大语言模型 are bad at math'] });
   });
 
+  it('术语在句首句尾：引号、句号跟着一起译，不留英文标点', async () => {
+    const r = await run([k('@bob'), t(' "LLM" beats agents. '), k('#AI')], (s) => (s === '"大语言模型" beats 智能体.' ? '“大语言模型”胜过智能体。' : '不对'));
+    expect(r.text).toBe('@bob “大语言模型”胜过智能体。 #AI');
+  });
+
   it('译法被改写了：换占位符再译一次，还原', async () => {
     const r = await run([t('The LLM reads the prompt')], (s) => (s.includes('ZQ') ? 'zq 1 会读取 ZQ2 。' : '大型语言模型读取提示'));
     expect(r.text).toBe('大语言模型会读取提示词。');
