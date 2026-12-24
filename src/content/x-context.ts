@@ -950,7 +950,7 @@ function survey(articles: readonly HTMLElement[], reads: readonly (CardRead | un
         const side = connectorParts(m.box, avatar, m.sure ? c.maxWidthPx : c.suspectMaxWidthPx);
         if (m.sure) {
           if (side.above) above.push(m);
-          if (side.below) below.push(m);
+          if (side.below && !card.focal) below.push(m);
         } else {
           doubtAbove ||= side.above;
           doubtBelow ||= side.below;
@@ -958,7 +958,7 @@ function survey(articles: readonly HTMLElement[], reads: readonly (CardRead | un
       }
     }
     // 两张之间的空块里的线，也是上一张头像下方的线
-    if (upper?.geo.avatar) {
+    if (upper?.geo.avatar && !upper.card.focal) {
       for (const m of gapMarks) {
         if (m.sure && connectorParts(m.box, upper.geo.avatar).below) {
           upper.below.push(m);
@@ -966,14 +966,14 @@ function survey(articles: readonly HTMLElement[], reads: readonly (CardRead | un
         }
       }
     }
-    // 主帖的头像下面是正文和回复框，X 从不在那儿画线：认不出的东西不算"看不出来"，免得连累下面第一条回复
+    // 主帖的头像下面是正文、按钮和回复框，X 从不在那儿画线：那里碰巧像线的（例如按钮的边框）、认不出的东西都不算，免得把下面第一条回复错当成用线连着的
     const aboveDoubt: XConnectorDoubt | '' = above.length ? '' : !avatar ? 'avatar' : doubtAbove ? 'suspect' : '';
     rows.push({
       card,
       geo: { rect, avatar, marks, cell, gap, between: blocks ?? [] },
       above,
       below,
-      probe: { above: above.length ? true : aboveDoubt ? null : false, below: below.length ? true : card.focal ? false : !avatar || doubtBelow ? null : false, aboveDoubt, adjacentToPrev: !!blocks },
+      probe: { above: above.length ? true : aboveDoubt ? null : false, below: card.focal ? false : below.length ? true : !avatar || doubtBelow ? null : false, aboveDoubt, adjacentToPrev: !!blocks },
     });
   });
   const reconciled = reconcileXConnectors(rows.map((r) => r.probe));

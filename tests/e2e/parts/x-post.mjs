@@ -108,7 +108,7 @@ export async function xPost(t) {
   });
   for (const [id, badge] of Object.entries(wantA)) is(a1, id, badge, whatA[id] ?? id);
   check(Object.keys(wantA).every((id) => a1[id]?.hosts === 1 && a1[id].aboveBar && a1[id].button === '解读'), '每张一块，都在自己操作栏的正上方，都有「解读」（主帖的不会跑进回复框里）');
-  check(a1[A.main.el]?.title.includes('上面连着的那一条是别人发的') === true, `主帖的依据和时间线上一样是连接线加作者：${a1[A.main.el]?.title}`);
+  check(a1[A.main.el]?.title.includes('头像上方有连接线') === true && a1[A.main.el]?.title.includes('上面连着的那一条是别人发的') === true, `主帖的依据和时间线上一样是连接线加作者：${a1[A.main.el]?.title}`);
   check(a1[A.r1.el]?.title.includes('直接回复主帖') === true, `没有连接线的直接回复，依据写明是按位置认的：${a1[A.r1.el]?.title}`);
 
   console.log('\n[X 帖子页：回复区里的广告整张藏起来，不留空白]');
@@ -170,9 +170,19 @@ export async function xPost(t) {
   console.log('\n[X 帖子页：往下滚，主帖被 X 从页面上拿掉之后，新加载的回复仍标「回复」、仍能预览主帖]');
   await page.setViewportSize({ width: 900, height: 900 });
   const wheelTo = async (/** @type {string} */ el) => {
-    for (let i = 0; i < 60 && !(await page.locator(`#${el}`).count()); i++) {
-      await page.mouse.move(300, 400);
-      await page.mouse.wheel(0, 400);
+    // 只等它出现不够：上面那些卡片贴上徽章会变高，把刚出现的又推出去、被拿掉。滚到整张在屏幕里、过一会儿还在才算
+    const inView = () =>
+      page.evaluate((id) => {
+        const r = document.getElementById(id)?.getBoundingClientRect();
+        return !!r && r.top >= 0 && r.bottom <= innerHeight;
+      }, el);
+    await page.mouse.move(300, 400);
+    for (let i = 0; i < 80; i++) {
+      if (await inView()) {
+        await page.waitForTimeout(500);
+        if (await inView()) return;
+      }
+      await page.mouse.wheel(0, 300);
       await page.waitForTimeout(80);
     }
   };
@@ -243,7 +253,8 @@ export async function xPost(t) {
   // ───────────────────────── 站内跳转 ─────────────────────────
   console.log('\n[X 帖子页：从首页点进帖子页、再点进另一条、再回首页——页面不刷新，每次都重新标]');
   const nav = await open(X_POST_HOME_PATH);
-  await nav.setViewportSize({ width: 900, height: 1600 });
+  // 高一点：要核对的几张一次都在页面上
+  await nav.setViewportSize({ width: 900, height: 3000 });
   const wantH = { [H.first.el]: '独立帖', [H.toC.el]: '引用', [H.last.el]: '独立帖' };
   const h1 = await settle(nav, wantH);
   for (const [id, b] of Object.entries(wantH)) is(h1, id, b, `首页 ${id}`);
