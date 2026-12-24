@@ -4,7 +4,7 @@ import { X_SAVE } from '../../src/config/defaults';
 import type { XAuthorReply } from '../../src/core/x-author';
 import { xBadges } from '../../src/core/x-context';
 import { xPostedAt } from '../../src/core/x-reply-peek';
-import { breakLines, fitXCard, isRtl, layoutXCard, splitGraphemes, xSaveFileName, xSaveSections, xSaveText, type XSaveBlock, type XSaveInput } from '../../src/core/x-save-card';
+import { breakLines, fitXCard, isRtl, layoutXCard, markSpans, splitGraphemes, xSaveFileName, xSaveMarks, xSaveSections, xSaveText, type XSaveBlock, type XSaveInput } from '../../src/core/x-save-card';
 
 const TZ = 'Asia/Shanghai';
 const AT = Date.UTC(2026, 11, 24, 17, 45, 10);
@@ -187,6 +187,74 @@ describe('排版', () => {
   it('从右往左的行靠右放', () => {
     const { items } = layoutXCard(xSaveSections(input({ post: { ...input().post, text: 'مرحبا' } })), measure);
     expect(items.find((i) => i.kind === 'text' && i.text === 'مرحبا')).toMatchObject({ rtl: true, x: 1080 - X_SAVE.pad });
+  });
+  it('术语底色：照悬停翻译给的位置铺，每处各一块；跨行的每行各一块；没给位置的同样文字不铺；排版一点不变', () => {
+    const text = `智能体${'很长的话'.repeat(5)}智能体${'甲'.repeat(16)}large language model 结尾`;
+    const second = text.indexOf('智能体', 1);
+    const english = text.indexOf('large');
+    const of = (marks?: [number, number][]) =>
+      layoutXCard(xSaveSections(input({ translation: { parts: [{ role: 'post', text, ...(marks ? { marks } : {}) }], quoteHandle: '', notes: ['按术语表：agent'] } })), measure);
+    const off = of();
+    const boxes = (c: ReturnType<typeof of>) => c.items.flatMap((i) => (i.kind === 'box' && i.paint === 'mark' ? [i] : []));
+    expect(boxes(off)).toEqual([]);
+    // 只给了第二处：第一处写着同样的字也不亮
+    const px = X_SAVE.type.text.px;
+    const one = of([[second, second + 3]]);
+    expect(boxes(one).reduce((n, b) => n + b.w, 0)).toBe(3 * px);
+    const all3 = of([[0, 3], [second, second + 3], [english, english + 20]]);
+    expect(boxes(all3).length).toBeGreaterThanOrEqual(3);
+    expect(all3.height).toBe(off.height);
+    expect(all3.items.filter((i) => !(i.kind === 'box' && i.paint === 'mark'))).toEqual(off.items);
+    // 每一块都紧跟着它那一行字，竖着只包住这一行
+    all3.items.forEach((it, i) => {
+      if (it.kind !== 'box' || it.paint !== 'mark') return;
+      const next = all3.items.slice(i).find((x) => x.kind === 'text');
+      if (next?.kind !== 'text') throw new Error('底色后面没有字');
+      expect(it.x).toBeGreaterThanOrEqual(next.x);
+      expect(it.x + it.w).toBeLessThanOrEqual(next.x + measure(next.text, px) + 0.01);
+      expect(it.y).toBeLessThan(next.y - px * 0.8);
+      expect(it.y + it.h).toBeGreaterThan(next.y);
+      expect(it.h).toBeLessThan(px * X_SAVE.type.text.line);
+    });
+  });
+  it('术语底色：一个译法断在行尾，两行各铺各的，合起来正好是这几个字', () => {
+    const inner = 1080 - X_SAVE.pad * 2 - X_SAVE.boxPad * 2;
+    const px = X_SAVE.type.text.px;
+    const fit = Math.floor(inner / px);
+    const text = `${'甲'.repeat(fit - 2)}大语言模型。`;
+    const { items } = layoutXCard(xSaveSections(input({ translation: { parts: [{ role: 'post', text, marks: [[fit - 2, fit + 3]] }], quoteHandle: '', notes: [] } })), measure);
+    const boxes = items.flatMap((i) => (i.kind === 'box' && i.paint === 'mark' ? [i] : []));
+    expect(boxes.map((b) => b.w)).toEqual([2 * px, 3 * px]);
+    expect(boxes[0]!.x).toBe(X_SAVE.pad + X_SAVE.boxPad + (fit - 2) * px);
+    expect(boxes[1]!.x).toBe(X_SAVE.pad + X_SAVE.boxPad);
+    expect(boxes[1]!.y).toBeGreaterThan(boxes[0]!.y + boxes[0]!.h);
+  });
+  it('术语底色：同一段里换过行、空过行，位置不串', () => {
+    const text = '第一行智能体\n\n  智能体在第三行\n智能体';
+    const marks = [...text.matchAll(/智能体/g)].map((m): [number, number] => [m.index, m.index + 3]);
+    const px = X_SAVE.type.text.px;
+    const { items } = layoutXCard(xSaveSections(input({ translation: { parts: [{ role: 'post', text, marks }], quoteHandle: '', notes: [] } })), measure);
+    const left = X_SAVE.pad + X_SAVE.boxPad;
+    expect(items.flatMap((i) => (i.kind === 'box' && i.paint === 'mark' ? [(i.x - left) / px, i.w / px] : []))).toEqual([3, 3, 1, 3, 0, 3]);
+  });
+  it('收拾文字时去掉了几个字，底色的位置跟着挪', () => {
+    const raw = '  前\u202e面 \t\r\n\r\n\r\n\r\n大\u0007模型\t好\ud800智能体  ';
+    const clean = xSaveText(raw);
+    const find = (s: string, w: string): [number, number] => [s.indexOf(w), s.indexOf(w) + w.length];
+    expect(xSaveMarks(raw, [find(raw, '大\u0007模型'), find(raw, '智能体')])).toEqual([find(clean, '大模型'), find(clean, '智能体')]);
+    expect(xSaveMarks('一样的', [[0, 2]])).toEqual([[0, 2]]);
+    expect(xSaveMarks('去掉\u0007', [[2, 3]])).toEqual([]);
+  });
+  it('两种方向混在一行：底色跟着字实际排在哪儿', () => {
+    const w = (s: string): number => s.length;
+    expect(markSpans('甲乙丙', [1, 2], false, w)).toEqual([{ x: 1, w: 1 }]);
+    // 从左往右的行里夹着一截希伯来文：后面的字位置不变，那一截里面倒着数
+    expect(markSpans('ab שלום cd', [8, 10], false, w)).toEqual([{ x: 8, w: 2 }]);
+    expect(markSpans('ab שלום cd', [3, 5], false, w)).toEqual([{ x: 5, w: 2 }]);
+    // 从右往左的行：夹着的英文整截排到左边去，里面还是从左往右
+    expect(markSpans('של API טוב', [3, 6], true, w)).toEqual([{ x: 4, w: 3 }]);
+    expect(markSpans('של API', [3, 5], true, w)).toEqual([{ x: 0, w: 2 }]);
+    expect(markSpans('שלום', [0, 1], true, w)).toEqual([{ x: 3, w: 1 }]);
   });
   it('三个徽章并排，不叠在一起', () => {
     const { items } = layoutXCard([{ kind: 'badges', badges: xBadges({ kind: 'thread-tail', repost: true, quote: true }) }], measure);

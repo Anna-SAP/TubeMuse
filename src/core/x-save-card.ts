@@ -2,6 +2,7 @@
 // - xSaveSections：屏幕上现在显示的那几样 → 图里写哪几段话。缺的照实写缺了什么，不留白也不补。
 // - breakLines：折行。中日韩逐字可断、别的按词断，标点不落在行首 / 行尾，组合表情不切开，长网址硬切；一个字都不丢。
 // - layoutXCard：量好每一行放在哪儿、整张图多高。量字宽的办法由外面给（页面上是画布，测试里是假的）。
+// - 译文里按术语表换上的译法加底色（§137）：位置就用悬停翻译交来的那一份（marks），这里只跟着折行挪，不拿词去译文里找。
 // 帖子、译文、大模型写的、搜来的标题都是不可信输入：全程只当文字，先去掉控制字符（含能把一行字倒过来排的那几个）。
 
 import { X_SAVE } from '../config/defaults';
@@ -9,6 +10,7 @@ import { wellFormed } from './text';
 import { formatDateTime } from './time';
 import { X_AUTHOR_LABEL, xAuthorNote, xAuthorWhyNote, type XAuthorReply } from './x-author';
 import { X_INTERPRET_LINES, xCostNote, type XBadge, type XInterpretReply } from './x-context';
+import type { XMark } from './x-translate';
 
 // ── 图里写什么 ──
 
@@ -35,7 +37,7 @@ export type XSaveAuthor =
 
 /** 悬停翻译已经译好的一条（只读标签页内存里现成的） */
 export interface XSavedTranslation {
-  parts: { role: 'post' | 'quote'; /** 没译成的那一块是 undefined */ text: string | undefined; why?: string }[];
+  parts: { role: 'post' | 'quote'; /** 没译成的那一块是 undefined */ text: string | undefined; why?: string; /** 按术语表换上的译法在 text 里的位置；「高亮术语」关着时没有 */ marks?: readonly XMark[] }[];
   /** 引用的那一条是谁发的（不带 @） */
   quoteHandle: string;
   /** 浮层最下面那行小字里的几样：什么译成什么、在哪儿译的、按哪些术语…… */
@@ -72,6 +74,23 @@ export function xSaveText(text: string): string {
     .trim();
 }
 
+/**
+ * xSaveText 收拾过之后，原来的位置挪到了哪儿。收拾只会去掉字、或者一个换一个（制表符换空格、几种换行统一），所以照着原文往下对一遍就行
+ */
+export function xSaveMarks(text: string, marks: readonly XMark[]): XMark[] {
+  const clean = xSaveText(text);
+  if (clean === text) return [...marks];
+  const same = (raw: string, out: string): boolean => raw === out || (out === ' ' && raw === '\t') || (out === '\n' && /[\r\u2028\u2029]/.test(raw)) || out === '\ufffd';
+  /** 原文第 i 个字之前，收拾完还剩几个字 */
+  const kept = [0];
+  let at = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (at < clean.length && same(text[i]!, clean[at]!)) at++;
+    kept.push(at);
+  }
+  return marks.map(([from, to]): XMark => [kept[from] ?? at, kept[to] ?? at]).filter(([from, to]) => to > from);
+}
+
 /** 只占一行的东西（名字、标题）：换行也压成空格 */
 const oneLine = (text: string): string => xSaveText(text).replace(/\s+/g, ' ').trim();
 
@@ -94,6 +113,8 @@ export interface XSaveLine {
   tone: Tone;
   text: string;
   gap: number;
+  /** 这几截加底色（在 text 里的位置） */
+  marks?: readonly XMark[];
 }
 /** 图里的一块。plain = 直接写在底上；outline = 描边的框（引用的原帖）；panel = 有底色的框（译文、解读） */
 export type XSaveBlock = { kind: 'badges'; badges: readonly XBadge[] } | { kind: 'plain' | 'outline' | 'panel'; name: string; lines: XSaveLine[] } | { kind: 'rule' };
@@ -134,7 +155,7 @@ export function xSaveSections(d: XSaveInput): XSaveBlock[] {
     const lines: XSaveLine[] = [line('heading', 'text', '译文')];
     for (const p of t.parts) {
       if (several) lines.push(line('meta', 'muted', p.role === 'post' ? '正文' : t.quoteHandle ? `引用 @${t.quoteHandle}` : '引用的帖子', 14));
-      lines.push(p.text === undefined ? line('note', 'muted', p.why ?? '这一块没有译成', 6) : line('text', 'text', p.text, 6));
+      lines.push(p.text === undefined ? line('note', 'muted', p.why ?? '这一块没有译成', 6) : { ...line('text', 'text', p.text, 6), ...(p.marks?.length ? { marks: xSaveMarks(p.text, p.marks) } : {}) });
     }
     if (t.notes.length) lines.push(line('note', 'muted', t.notes.join(' · '), 14));
     blocks.push({ kind: 'panel', name: 'translation', lines });
@@ -279,17 +300,68 @@ export function breakLines(text: string, width: number, measure: (s: string) => 
   return out;
 }
 
+/** 从右往左写的文字 */
+const RTL = /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}]/u;
+
 /** 这一段从右往左排吗：看第一个分得出方向的字（和浏览器的 dir="auto" 一样） */
 export function isRtl(text: string): boolean {
   const first = /[\p{L}]/u.exec(text)?.[0];
-  return !!first && /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}]/u.test(first);
+  return !!first && RTL.test(first);
+}
+
+const LTR = /[\p{L}\p{N}]/u;
+
+/**
+ * 一行里第 from 到第 to 个字画在哪几段横坐标上（从这一行的左边算起）。两种方向混在一行里时，同方向的字连成一截、
+ * 整行从右往左时各截倒过来排（浏览器排字规则的简化版），所以可能不止一段。measure 量的是这一行的字号
+ */
+export function markSpans(line: string, [from, to]: XMark, rtl: boolean, measure: (s: string) => number): { x: number; w: number }[] {
+  const runs: { at: number; end: number; rtl: boolean }[] = [];
+  if (rtl || RTL.test(line)) {
+    let at = 0;
+    for (const c of line) {
+      const end = at + c.length;
+      const last = runs.at(-1);
+      const dir = RTL.test(c) ? true : LTR.test(c) ? false : undefined;
+      if (dir === undefined) {
+        // 标点和空格：先跟着整行的方向，前后是同一个方向时下面再并进去
+        if (last && last.rtl === rtl) last.end = end;
+        else runs.push({ at, end, rtl });
+      } else if (last?.rtl === dir) last.end = end;
+      else {
+        const before = runs.at(-2);
+        if (last && before?.rtl === dir && dir !== rtl && !RTL.test(line.slice(last.at, last.end)) && !LTR.test(line.slice(last.at, last.end))) {
+          before.end = end;
+          runs.pop();
+        } else runs.push({ at, end, rtl: dir });
+      }
+      at = end;
+    }
+    if (rtl) runs.reverse();
+  } else runs.push({ at: 0, end: line.length, rtl: false });
+
+  const out: { x: number; w: number }[] = [];
+  let x = 0;
+  for (const run of runs) {
+    const whole = measure(line.slice(run.at, run.end));
+    const a = Math.max(from, run.at);
+    const b = Math.min(to, run.end);
+    if (b > a) {
+      const w = measure(line.slice(a, b));
+      // 量到这一截的末尾再退回来：前后两个字挨着时会挤一点，只量前面那半截会差出去
+      const reach = measure(line.slice(run.at, b));
+      out.push({ x: x + (run.rtl ? whole - reach : reach - w), w });
+    }
+    x += whole;
+  }
+  return out;
 }
 
 // ── 排版 ──
 
 export type XDraw =
   | { kind: 'text'; text: string; /** 左边（从右往左的是右边）和基线 */ x: number; y: number; px: number; weight: number; tone: Tone | XBadge['kind']; rtl: boolean }
-  | { kind: 'box'; x: number; y: number; w: number; h: number; r: number; paint: 'panel' | 'line' | 'badge'; badge?: XBadge['kind'] };
+  | { kind: 'box'; x: number; y: number; w: number; h: number; r: number; paint: 'panel' | 'line' | 'badge' | 'mark'; badge?: XBadge['kind'] };
 
 export type XMeasure = (text: string, px: number, weight: number) => number;
 
@@ -308,13 +380,26 @@ export function layoutXCard(blocks: readonly XSaveBlock[], measure: XMeasure, sc
       const px = S(t.px);
       const step = Math.round(px * t.line);
       if (i) at += S(l.gap);
+      const wide = (s: string): number => measure(s, px, t.weight);
+      /** 排到 l.text 的第几个字了：折行只去掉行尾行首的空格，每一行都是原文里连着的一截 */
+      let from = 0;
       for (const para of l.text.split('\n')) {
         const rtl = isRtl(para);
-        for (const text of breakLines(para, w, (s) => measure(s, px, t.weight))) {
+        let seen = from;
+        for (const text of breakLines(para, w, wide)) {
+          const start = l.text.indexOf(text, seen);
+          seen = start + text.length;
+          for (const m of l.marks ?? []) {
+            if (!text || m[1] <= start || m[0] >= seen) continue;
+            // 先铺底色再写字。跨行的译法每行各铺各的；高度和浮层里一样，只包住字，不碰上下行
+            for (const s of markSpans(text, [Math.max(m[0], start) - start, Math.min(m[1], seen) - start], rtl, wide))
+              items.push({ kind: 'box', x: (rtl ? x + w - wide(text) : x) + s.x, y: at + Math.round(step / 2 - px * 0.66), w: s.w, h: Math.round(px * 1.32), r: px * 0.2, paint: 'mark' });
+          }
           // 基线：字在这一行里上下居中（字的中线大约在基线往上 0.35 个字高）
           if (text) items.push({ kind: 'text', text, x: rtl ? x + w : x, y: at + Math.round(step / 2 + px * 0.35), px, weight: t.weight, tone: l.tone, rtl });
           at += step;
         }
+        from += para.length + 1;
       }
     });
     return at;

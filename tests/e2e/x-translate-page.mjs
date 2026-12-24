@@ -39,7 +39,7 @@ export const X_TS = {
 export const X_SV_PATH = '/xpage/home?tl=sv';
 /** @satisfies {Record<string, TrCard>} */
 export const X_SV = {
-  de: { id: '2130000000000000921', el: 'sv-de', user: 'sv_german', name: 'Save Person', lang: 'de', html: '<span>Reading &lt;b&gt;old&lt;/b&gt; code 👩🏽‍💻 is fun.</span>', quote: { id: '2130000000000000922', user: 'sv_quoted', name: 'Quoted Person', lang: 'de', text: 'The quoted words.' } },
+  de: { id: '2130000000000000921', el: 'sv-de', user: 'sv_german', name: 'Save Person', lang: 'de', html: '<span>Reading &lt;b&gt;old&lt;/b&gt; code 👩🏽‍💻 is fun.</span>', quote: { id: '2130000000000000922', user: 'sv_quoted', name: 'Quoted Person', lang: 'de', text: 'An LLM and an LLM.' } },
   zh: { id: '2130000000000000923', el: 'sv-zh', user: 'sv_chinese', name: '中文作者', lang: 'zh', html: '<span>这一条是中文。</span>' },
   bad: { id: '2130000000000000924', el: 'sv-bad', user: 'sv_bad', name: '难解读的', lang: 'zh', html: '<span>大模型对这条会给出不完整的回答。</span>' },
 };
