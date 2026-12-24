@@ -4,19 +4,20 @@
 // - 译好的按"帖子 + 目标语言 + 正文"记在这个标签页的内存里，再停上来不再要；同一时间只译最新停上的那一条（后台把前一条停掉）。
 // - 浮层放在这张卡片自己那块 Shadow DOM 里、用浏览器的顶层（popover）显示：不占位置，不改动 X 的元素；全部用文字写入。
 //   卡片被 X 拿走，浮层跟着没了；X 把同一个元素换成别的帖子时收起来——迟到的译文只画给它自己那一条。
-// - 「加术语」（DECISIONS §135）：译文下面的小按钮，点了在浮层里填原文词和译法，交给后台存进术语表，存好就按新术语重译。填的时候浮层不自己收，
-//   打的字不传给 X（X 的单键快捷键不会被触发）。术语表一变——这里存的、设置页改的、别的电脑同步来的——译过的全部作废重译。
+// - 「加术语」（DECISIONS §135）：译文下面的小按钮，点了在浮层里填原文词和译法，交给后台存进术语表，存好就按新术语重译。存之前先看这个词在眼前这条帖子里
+//   套不套得上，套不上就地说明、不存（§136）；重译后没用上的也写明。填的时候浮层不自己收，打的字不传给 X（X 的单键快捷键不会被触发）。术语表一变——这里存的、设置页改的、别的电脑同步来的——译过的全部作废重译。
 // - 「回复」徽章的原帖预览开着、或鼠标在 TubeMuse 自己的徽章和按钮上时不弹，两个浮层不会叠在一起。
 
 import { X_CONTEXT, X_GLOSSARY, X_TRANSLATE } from '../config/defaults';
 import { hashString } from '../core/text';
-import { X_GLOSSARY_MSG } from '../core/x-glossary';
+import { X_GLOSSARY_MSG, checkTipTerm } from '../core/x-glossary';
 import {
   X_TRANSLATE_MSG,
   placeXTranslation,
   planXTranslation,
   sanitizeXTranslateReply,
   xLangName,
+  xTermTexts,
   xTranslateProblem,
   xTranslationWidth,
   type XBody,
@@ -73,8 +74,11 @@ export const HOVER_CSS = `
 .tip .term input:focus { border-color: #1d9bf0; }
 .tip .term input::placeholder { color: #8b98a5; }
 .tip .term .tools { display: flex; gap: 8px; }
-.tip .term .err { margin: 0; color: #c0392b; }
-:host([data-theme="dark"]) .tip .term .err { color: #ff7b72; }
+.tip .term input[aria-invalid="true"] { border-color: #c0392b; }
+.tip .term .err { margin: 0; color: #c0392b; white-space: pre-line; }
+.tip .unused { font-size: 12px; color: #c0392b; }
+:host([data-theme="dark"]) .tip .term .err, :host([data-theme="dark"]) .tip .unused { color: #ff7b72; }
+:host([data-theme="dark"]) .tip .term input[aria-invalid="true"] { border-color: #ff7b72; }
 :host([data-theme="dark"]) .tip .label, :host([data-theme="dark"]) .tip .foot { color: #8b98a5; }
 `;
 
@@ -97,8 +101,13 @@ interface Showing {
   form: { save: () => void; cancel: () => void } | undefined;
   /** 刚在这里存下的词：重译回来没用上时说一声 */
   saved: string | undefined;
+  /** 刚点了保存：表单收起后浮层变矮、鼠标下面换成了别的东西，但鼠标没动。鼠标还在表单原来占的这块地方时，当作没离开 */
+  hold: XRect | undefined;
   box: XRect;
 }
+
+const SAVE = '保存并重译';
+const SAVE_ANYWAY = '仍然保存';
 
 const within = (r: XRect, p: { x: number; y: number }, by = 0): boolean => p.x >= r.left - by && p.x <= r.right + by && p.y >= r.top - by && p.y <= r.bottom + by;
 
@@ -188,7 +197,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
     const tip = document.createElement('div');
     tip.className = 'tip';
     tip.popover = 'manual';
-    showing = { article, card, key, to, plan, tip, parts: known === 'pending' ? undefined : known, orphaned: false, enter: undefined, patient: false, form: undefined, saved: undefined, box: { left: 0, top: 0, right: 0, bottom: 0 } };
+    showing = { article, card, key, to, plan, tip, parts: known === 'pending' ? undefined : known, orphaned: false, enter: undefined, patient: false, form: undefined, saved: undefined, hold: undefined, box: { left: 0, top: 0, right: 0, bottom: 0 } };
     card.root.append(tip);
     tip.showPopover();
     paint();
@@ -285,11 +294,17 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
         done.some((p) => p.cut) && `太长，只译了前 ${X_TRANSLATE.maxChars} 字`,
         used.size && `按术语表：${[...used].join('、')}`,
         missed.size && `这几个术语没换成，用了普通译文：${[...missed].join('、')}`,
-        saved && parts && !used.has(saved) && !missed.has(saved) && `已存「${saved}」，这一条里没有找到这个词`,
       ].filter((n): n is string => !!n);
       const foot = line('foot', notes.join(' · '));
       foot.dataset.tipFoot = '';
       out.push(foot);
+      const why = saved && unused(saved, used, missed);
+      if (why) {
+        const note = line('unused', why);
+        note.dataset.tipUnused = '';
+        note.setAttribute('role', 'status');
+        out.push(note);
+      }
       const add = button('加术语', edit);
       add.className = 'term-add';
       add.title = '这里有词译错了？填上正确的译法，存进术语表，马上重译';
@@ -300,7 +315,15 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
     place(missing ? 'must' : done.length ? 'may' : 'no');
   }
 
-  // ── 加术语（DECISIONS §135）──
+  // ── 加术语（DECISIONS §135、§136）──
+
+  /** 刚存下的词，重译回来没有（全部）用上：说清楚，不装作成了 */
+  function unused(term: string, used: ReadonlySet<string>, missed: ReadonlySet<string>): string | undefined {
+    if (missed.has(term)) return used.has(term) ? `「${term}」已存进术语表，但这一条里只换成了一部分，其余用了普通译文` : `「${term}」已存进术语表，但这一条没换成：套上它的译文核对不过，用了普通译文`;
+    // 后台只报前若干个：报满了就说不准，不乱讲
+    if (used.has(term) || used.size >= X_TRANSLATE.maxTermNotes || missed.size >= X_TRANSLATE.maxTermNotes) return undefined;
+    return `「${term}」已存进术语表，但这一条没用上：它在这里和别的术语叠在一起，更长的优先`;
+  }
 
   /** 你在这条正文里选中的几个字（先选中错译的原文词，再停上来点「加术语」，就不用再打一遍） */
   function selected(texts: readonly Element[]): string {
@@ -337,30 +360,53 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
     const target = field('正确译法', draft.target, '想保留原文就再填一遍原文');
     // 打开时光标直接进第一个空着的格子（浏览器显示浮层时认这个属性）
     (source.value ? target : source).autofocus = true;
-    for (const i of [source, target]) i.addEventListener('input', () => (draft = { source: source.value, target: target.value }));
+    /** 提醒过一次、内容没再动：再点就照存。since = 什么时候提醒的（连击、按住回车不算第二次） */
+    let warned: { since: number } | undefined;
+    for (const i of [source, target]) {
+      i.addEventListener('input', () => {
+        draft = { source: source.value, target: target.value };
+        warned = undefined;
+        go.textContent = SAVE;
+        i.removeAttribute('aria-invalid');
+      });
+    }
     const err = line('err', '');
     err.setAttribute('role', 'alert');
     err.hidden = true;
+    const refuse = (why: string): void => {
+      err.textContent = why;
+      err.hidden = false;
+      if (showing === mine) place('must');
+    };
+    const runs = mine.plan.flatMap((p) => p.segment?.runs ?? []);
+    const post = { texts: xTermTexts(runs), all: runs.map((r) => r.text).join(''), partial: mine.card.truncated || mine.plan.some((p) => p.cut) };
     const save = (): void => {
-      if (go.disabled) return;
+      if (go.disabled || (warned && performance.now() - warned.since < X_GLOSSARY.confirmAfterMs)) return;
+      const check = checkTipTerm(source.value, target.value, post);
+      const blocked = check.problems.length > 0;
+      if (blocked || (check.warnings.length && !warned)) {
+        source.setAttribute('aria-invalid', String(blocked && !!target.value.trim()));
+        target.setAttribute('aria-invalid', String(!target.value.trim() || check.warnings.length > 0));
+        if (!blocked) {
+          warned = { since: performance.now() };
+          go.textContent = SAVE_ANYWAY;
+        }
+        return refuse([...check.problems, ...check.warnings, ...(blocked ? [] : [`确定要这样，就再点一次「${SAVE_ANYWAY}」`])].join('\n'));
+      }
       go.disabled = true;
       chrome.runtime
-        .sendMessage({ type: X_GLOSSARY_MSG.add, source: source.value, target: target.value, to })
+        .sendMessage({ type: X_GLOSSARY_MSG.add, source: check.source, target: target.value, to })
         .then(
           (raw: unknown) => (raw && typeof raw === 'object' ? raw : {}) as { ok?: unknown; rev?: unknown; problem?: unknown },
           () => ({ ok: false, rev: undefined, problem: 'TubeMuse 刚更新或重新加载过，刷新这个页面后再加' }),
         )
         .then((reply) => {
           go.disabled = false;
-          if (reply.ok !== true) {
-            err.textContent = typeof reply.problem === 'string' ? reply.problem : '没存成，再点一次试试';
-            err.hidden = false;
-            if (showing === mine) place('must');
-            return;
-          }
+          if (reply.ok !== true) return refuse(typeof reply.problem === 'string' ? reply.problem : '没存成，再点一次试试');
           draft = { source: '', target: '' };
           mine.form = undefined;
-          mine.saved = source.value.trim();
+          mine.saved = check.source;
+          mine.hold = within(mine.box, pointer) ? mine.box : undefined;
           // 术语表变了的通知可能先到（那时还在填，没有重译）、也可能后到：都只重译一次
           if (reply.rev !== rev) glossaryChanged(reply.rev);
           else if (showing === mine) again();
@@ -373,7 +419,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
       if (mine.parts) paint();
       else again();
     };
-    const go = button('保存并重译', save);
+    const go = button(SAVE, save);
     go.dataset.tipSave = '';
     const back = button('取消', cancel);
     back.dataset.tipCancel = '';
@@ -459,12 +505,38 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
   const real = (e: PointerEvent): boolean => e.isTrusted && e.pointerType !== 'touch' && deps.settings().on;
   const LISTEN = { capture: true, passive: true } as const;
 
+  /** 鼠标现在停在 path 上：在浮层里（或刚存完、还没动）就留着；换了卡片就收起来、重新计时 */
+  function enter(path: readonly EventTarget[]): void {
+    if (showing && (showing.form || path.includes(showing.tip) || (showing.hold && within(showing.hold, pointer)))) {
+      stay();
+      disarm();
+      over = undefined;
+      return;
+    }
+    const next = deps.cardAt(path);
+    if (showing) {
+      if (next === showing.article) stay();
+      else leave();
+    }
+    if (next === over) return;
+    over = next;
+    retries = 0;
+    if (next) arm();
+    else disarm();
+  }
+
   document.addEventListener(
     'pointermove',
     (e) => {
       if (!real(e)) return;
       pointer.x = e.clientX;
       pointer.y = e.clientY;
+      if (showing?.hold) {
+        if (within(showing.hold, pointer)) return;
+        showing.hold = undefined;
+        enter(e.composedPath());
+        return;
+      }
       // 浮层在卡片里面（卡片比屏幕还高）而鼠标移到了它下面：让开
       if (showing && !showing.enter && within(showing.box, pointer)) place('no');
       // 只有按钮点得到的浮层：鼠标正穿过它往按钮去，等着
@@ -481,23 +553,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
       if (!real(e)) return;
       pointer.x = e.clientX;
       pointer.y = e.clientY;
-      const path = e.composedPath();
-      if (showing && (showing.form || path.includes(showing.tip))) {
-        stay();
-        disarm();
-        over = undefined;
-        return;
-      }
-      const next = deps.cardAt(path);
-      if (showing) {
-        if (next === showing.article) stay();
-        else leave();
-      }
-      if (next === over) return;
-      over = next;
-      retries = 0;
-      if (next) arm();
-      else disarm();
+      enter(e.composedPath());
     },
     LISTEN,
   );

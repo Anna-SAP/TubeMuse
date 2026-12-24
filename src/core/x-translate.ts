@@ -367,6 +367,9 @@ function linesOf(runs: readonly XRun[]): XRun[][] {
   return lines;
 }
 
+/** 找术语时看得到的原文：一行一行，链接、@、# 不算在内（要存一条术语时拿它核对，和翻译时找词看的是同一份） */
+export const xTermTexts = (runs: readonly XRun[]): string[] => linesOf(runs).flatMap((line) => line.flatMap((r) => (r.keep ? [] : r.text)));
+
 /**
  * 译一块。translate 译一小段；goOn 返回 false（又要译别的帖子了）时停下，返回 undefined；find 在原文里找术语（没有术语表时不给）。
  * used / missed 是换上了的、命中了但没换成的词（术语表里的原文词）

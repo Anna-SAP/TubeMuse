@@ -21,6 +21,8 @@ export async function xGlossary(t) {
         translate: async (/** @type {string} */ s) => {
           g.__tg.push(s);
           if (s.startsWith('BROKEN')) return '这个词坏了。';
+          const plan = /^All part of the (.+)-fueled marketing plan\.$/.exec(s);
+          if (plan) return `这都是 ${plan[1]} 推动的营销计划。`;
           const m = /^An (.+) can run many (.+)\.$/.exec(s);
           return m ? `${m[1] === 'LLM' ? '法学硕士' : m[1]}可以运行许多${m[2] === 'agents' ? '代理人' : m[2]}。` : `【${s}】`;
         },
@@ -160,6 +162,64 @@ export async function xGlossary(t) {
   await tip(X_TG.broken).locator('[data-tip-part="post"]').waitFor({ timeout: 5000 });
   const broken = (await tip(X_TG.broken).textContent()) ?? '';
   check(broken.startsWith('这个词坏了。') && broken.includes('没换成，用了普通译文：prompt') && !/ZQ|QX|XJ/.test(broken), broken);
+
+  console.log('\n[术语表（DECISIONS §136）：浮层里存之前先核对；重译后没用上的写明]');
+  /** 打开这张卡片浮层里的表单 */
+  const openForm = async (/** @type {{ el: string }} */ c) => {
+    await away();
+    await page.waitForTimeout(400);
+    await text(c).hover();
+    const button = tip(c).getByRole('button', { name: '加术语' });
+    await button.waitFor({ timeout: 5000 });
+    const b = await button.boundingBox();
+    await page.mouse.move((b?.x ?? 0) + 5, (b?.y ?? 0) + 5, { steps: 6 });
+    await button.click();
+    await tip(c).locator('[data-tip-term]').waitFor({ timeout: 3000 });
+    return { source: tip(c).locator('[data-tip-term] input').nth(0), target: tip(c).locator('[data-tip-term] input').nth(1), err: tip(c).locator('[data-tip-term] .err'), save: tip(c).locator('[data-tip-save]') };
+  };
+  const LONG = 'EA = Effective Altruism（有效利他主义）';
+  const SENTENCE = '这不过是 Anthropic 在有效利他主义（EA）思路驱动下的营销手段';
+  const ea = await openForm(X_TG.ea);
+  await ea.source.fill(LONG);
+  await ea.target.fill(SENTENCE);
+  const calls = (await asked()).length;
+  await ea.save.click();
+  await ea.err.filter({ hasText: '这个原文词在帖子里找不到' }).waitFor({ timeout: 3000 });
+  const why = (await ea.err.textContent()) ?? '';
+  check(why.includes('如「EA」') && why.includes('不是整句的译文'), `展开写法 + 整句译法：就地说明两处 —— ${why.replace(/\n/g, ' / ')}`);
+  check((await ea.source.inputValue()) === LONG && (await ea.target.inputValue()) === SENTENCE, '填的内容都还在');
+  await page.screenshot({ path: join(shots, 'x-glossary-03-refused.png') });
+  await page.waitForTimeout(700);
+  await ea.save.click();
+  await page.waitForTimeout(300);
+  check((await row(LONG).count()) === 0 && (await asked()).length === calls, '命中不了的：再点一次也不存、不重译');
+  await ea.source.fill('EA');
+  await ea.save.click();
+  await ea.err.filter({ hasText: '再点一次「仍然保存」' }).waitFor({ timeout: 3000 });
+  check((await row('EA').count()) === 0 && (await ea.save.textContent()) === '仍然保存', '原文词对了、译法还是整句：先提醒一句，没有存');
+  await ea.target.fill('有效利他主义');
+  check((await ea.save.textContent()) === '保存并重译', '改了译法：提醒作废，按钮变回来');
+  await ea.save.click();
+  const eaBody = tip(X_TG.ea).locator('[data-tip-part="post"]');
+  await eaBody.filter({ hasText: '这都是有效利他主义推动的营销计划。' }).waitFor({ timeout: 5000 });
+  await row('EA').waitFor({ timeout: 3000 });
+  check((await tip(X_TG.ea).locator('[data-tip-unused]').count()) === 0 && ((await tip(X_TG.ea).locator('[data-tip-foot]').textContent()) ?? '').includes('按术语表：EA'), `校验过了才存、重译、用上：${await eaBody.textContent()}`);
+
+  await page.waitForTimeout(1200);
+  check((await eaBody.isVisible()) && (await page.locator('.tip').count()) === 1, '用鼠标点的保存、之后没动：表单收起、浮层变矮了也不跟着关，不弹别的帖子');
+  await away();
+  await page.waitForTimeout(400);
+  check((await page.locator('.tip').count()) === 0, '鼠标移开：照常收起');
+
+  const bad = await openForm(X_TG.broken);
+  await bad.source.fill('prompt');
+  await bad.target.fill('提示');
+  await bad.save.click();
+  const unused = tip(X_TG.broken).locator('[data-tip-unused]');
+  await unused.waitFor({ timeout: 5000 }).catch(() => undefined);
+  const said = (await unused.textContent().catch(() => '')) ?? '';
+  check(said.includes('「prompt」已存进术语表，但这一条没换成'), `存了但核对不过：浮层单独写明 —— ${said}`);
+  await page.screenshot({ path: join(shots, 'x-glossary-04-unused.png') });
 
   check(requests.length === before, `整个过程没有任何请求：${requests.slice(before).map((r) => r.path).join(' ')}`);
   await page.close();

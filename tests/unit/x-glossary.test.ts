@@ -4,6 +4,7 @@ import { X_GLOSSARY } from '../../src/config/defaults';
 import {
   buildGlossaryFile,
   checkTerm,
+  checkTipTerm,
   effectiveTerms,
   emptyXGlossary,
   importGlossary,
@@ -20,7 +21,7 @@ import {
   type XGlossaryState,
   type XTerm,
 } from '../../src/core/x-glossary';
-import { sanitizeXTranslateReply, translateBlock, type XRun } from '../../src/core/x-translate';
+import { sanitizeXTranslateReply, translateBlock, xTermTexts, type XRun } from '../../src/core/x-translate';
 import type { AppContext } from '../../src/services/context';
 import { clearAll } from '../../src/services/data-service';
 import { stores } from '../../src/services/repo';
@@ -410,5 +411,53 @@ describe('两台电脑之间', () => {
     await stores.settings.update(ctx.kv, ctx.locker, (s) => ({ ...s, xContext: { ...s.xContext, hoverTranslate: false } }));
     expect(await addTermFromTip(ctx, { source: 'foo', target: '甲', to: 'zh' })).toMatchObject({ ok: false });
     expect((await stores.xGlossary.read(ctx.kv)).rev).toBe(1);
+  });
+});
+
+describe('浮层里存之前的核对（DECISIONS §136）', () => {
+  const runs: XRun[] = [
+    { text: "Not really. It's all part of Anthropic's EA-fueled marketing plan.\nOne prompted agent, says ", keep: false },
+    { text: '@lecun', keep: true },
+    { text: ' ', keep: false },
+    { text: '#RAG', keep: true },
+  ];
+  const check = (source: string, target: string, partial = false) => checkTipTerm(source, target, { texts: xTermTexts(runs), all: runs.map((r) => r.text).join(''), partial });
+
+  it('找词看的是翻译时那几段：一行一行，不含链接、@、#', () => {
+    expect(xTermTexts(runs)).toEqual(["Not really. It's all part of Anthropic's EA-fueled marketing plan.", 'One prompted agent, says ', ' ']);
+  });
+
+  it('用户报的那一条：展开写法找不到，拆出帖子里真有的 EA；整句译法一并提醒', () => {
+    const r = check('EA = Effective Altruism（有效利他主义）', '这不过是 Anthropic 在有效利他主义（EA）思路驱动下的营销手段');
+    expect(r.problems).toHaveLength(1);
+    expect(r.problems[0]).toContain('这个原文词在帖子里找不到');
+    expect(r.problems[0]).toContain('只填词条本身');
+    expect(r.problems[0]).toContain('如「EA」');
+    expect(r.warnings).toHaveLength(1);
+    expect(check('Effective Altruism (EA)', '有效利他主义').problems[0]).toContain('如「EA」');
+  });
+
+  it('命中得了的直接过：大小写、连字符连着的、复数、多个词；多余的空格收拾掉', () => {
+    for (const s of ['EA', 'ea', 'agent', 'marketing plan', 'EA-fueled']) expect(check(s, '甲乙'), s).toEqual({ source: s, problems: [], warnings: [] });
+    expect(check('  marketing   plan ', '营销计划').source).toBe('marketing plan');
+  });
+
+  it('命中不了：说找不到；帖子里只作为一截出现的说清楚；没读全的也说', () => {
+    expect(check('LLM', '大语言模型').problems).toEqual(['这个原文词在帖子里找不到，术语要填帖子里出现的词本身']);
+    expect(check('EA movement', '有效利他主义运动').problems[0]).toContain('如「EA」');
+    for (const s of ['prompt', 'RAG', 'lecun']) expect(check(s, '甲乙').problems[0], s).toContain('的一截');
+    expect(check('LLM', '大语言模型', true).problems[1]).toContain('没有读全');
+    expect(check('EA = X（甲）', '').problems).toEqual(['还没填译法；想保留原文不译，就把原文再填一遍']);
+  });
+
+  it('原文里本来就带括号、等号的词照样能存', () => {
+    const post = { texts: ['Set f(x) = y in C++ (lang) now'], all: 'Set f(x) = y in C++ (lang) now', partial: false };
+    expect(checkTipTerm('C++ (lang)', 'C++ 语言', post).problems).toEqual([]);
+  });
+
+  it('译法像整句才提醒：正经译法（预置的、RLHF 全称、带括号注英文、日文片假名）都不提醒', () => {
+    for (const s of X_GLOSSARY.seeds) expect(checkTipTerm(s.source, s.target, { texts: [s.source], all: s.source, partial: false }), s.source).toEqual({ source: s.source, problems: [], warnings: [] });
+    for (const t of ['EA', '有效利他主义', '有效利他主义（EA）', '有效利他主义（Effective Altruism）', '基于人类反馈的强化学习', 'レトリーバル・オーグメンテッド・ジェネレーション', 'altruismo eficaz']) expect(check('EA', t).warnings, t).toEqual([]);
+    for (const t of ['这不过是 Anthropic 在有效利他主义（EA）思路驱动下的营销手段', '这都是营销计划，不是真的。', 'It is all part of the marketing plan of that company']) expect(check('EA', t).warnings, t).toHaveLength(1);
   });
 });
