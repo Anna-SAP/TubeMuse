@@ -570,6 +570,8 @@ if (imgOrigins.some((o) => /(^|\.)(muse|meta)\.ai$/i.test(new URL(o).hostname)))
 // 2026-12-22（DECISIONS §122）：连接线也到卡片外面那几层包装、两张卡片之间的空块里找，伪元素 / 边线 / 渐变背景画的也认（仍然只读样式和位置）；
 // MutationObserver 多看 class / style / href / 文字有没有变（只当"该重看了"的信号）。下面这些检查一条不变
 // 2026-12-24（DECISIONS §128，用户要求放宽）：回复徽章的悬停预览要同源取一次帖子页——fetch 只许有一处，而且只许是那一种写法（只取网址的来源 + 路径、不跟跳转）；别的联网办法照旧一律不许
+// 2026-12-25（DECISIONS §139，用户要求放宽）：「存为 PNG」把解读画到一张不放进页面的画布上、由浏览器存成文件——.click() 和 .download 各只许一处，都是我们自己那个不放进页面的下载链接；
+// 画布上只许画文字和色块：不得把图片、视频、页面画进去（drawImage），也不得用截图类接口。仍然不发请求、不经过后台
 const xContextScript = readFileSync(join(outdir, 'content-xcontext.js'), 'utf8');
 for (const bad of [
   /XMLHttpRequest/,
@@ -579,7 +581,7 @@ for (const bad of [
   /\bimport\(/,
   /innerHTML|outerHTML|insertAdjacent/,
   /appendChild\(|\.prepend\(|replaceWith\(|removeChild\(/,
-  /\.click\(\)|dispatchEvent\(|new\s+(Mouse|Pointer|Keyboard|Touch|Input)?Event\(|\.focus\(\)|\.blur\(\)|\.submit\(\)|requestSubmit\(/,
+  /dispatchEvent\(|new\s+(Mouse|Pointer|Keyboard|Touch|Input)?Event\(|\.focus\(\)|\.blur\(\)|\.submit\(\)|requestSubmit\(/,
   /preventDefault\(/,
   /scrollIntoView|\.scrollTo\(|\.scrollBy\(|scrollTop\s*=[^=]|scrollLeft\s*=[^=]/,
   /\.play\(\)|\.pause\(\)|\.load\(\)|\.currentTime\s*=[^=]|\.volume\s*=[^=]|\.muted\s*=[^=]|\.playbackRate\s*=[^=]/,
@@ -590,10 +592,13 @@ for (const bad of [
   /chrome\.storage\.local\.(set|remove|clear)\(/,
   /\beval\(|new Function\(/,
   /window\.open\(|location\.(assign|replace|reload)\(|location(\.href)?\s*=[^=]|history\.(pushState|replaceState|back|forward|go)\(/,
-  /\.download\s*=/,
+  /drawImage\(|createImageBitmap|createPattern\(|captureVisibleTab|foreignObject|chrome\.downloads/,
   /\bconsole\./,
 ]) {
   if (bad.test(xContextScript)) fail(`X 上下文解读脚本里出现了不允许的操作（${bad}）：它只能在时间线的卡片上贴类型徽章、放「解读」按钮，把你点的那一条交给后台。`);
+}
+if ((xContextScript.match(/\.click\(\)/g) ?? []).length !== 1 || !/a\.download = fileName;\s*a\.rel = "noopener";\s*a\.click\(\);/.test(xContextScript) || (xContextScript.match(/\.download\s*=[^=]/g) ?? []).length !== 1) {
+  fail('X 上下文解读脚本只能有一处 .click() 和一处 .download：「存为 PNG」自己那个不放进页面的下载链接（DECISIONS §139），不得点击页面上的任何东西。');
 }
 if ((xContextScript.match(/insertBefore\(/g) ?? []).length !== 1) fail('X 上下文解读脚本只能有一处往 X 的页面里放东西（insertBefore：自己那一块放到操作栏上方，认不出操作栏时放在卡片内容的末尾）。');
 // 2026-12-24（DECISIONS §131，用户要求放宽）：只有广告卡可以藏，而且只用一种办法——给那一块加行内 display: none（藏的时候一处、X 把它冲掉时补一处），不删、不移动 X 的元素

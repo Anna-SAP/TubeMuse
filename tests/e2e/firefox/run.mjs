@@ -896,6 +896,14 @@ try {
     (await b.exec(`return window.__nativeClicks === 0 && window.__opened === 0 && window.__logs === 0 && document.querySelectorAll('[data-tubemuse]:not([data-tubemuse="x-context"])').length === 0;`)) === true,
     'X 页面上没点任何原生的东西、没有打开帖子、没往控制台写',
   );
+  // 存为 PNG（DECISIONS §139）：Firefox 没有本机翻译，没有译文那一格；真的点一下，图存进下载文件夹
+  const saveBefore = downloaded();
+  check((await b.exec(`return document.getElementById(arguments[0]).querySelector('[data-tubemuse="x-context"]').shadowRoot.querySelectorAll('[data-save-translation]').length;`, [X_TL.t2.el])) === 0, '「存为 PNG」：Firefox 里没有"带上译文"那一格');
+  await b.clickInShadow(`#${X_TL.t2.el} [data-tubemuse="x-context"]`, '[data-save]');
+  await b.waitFor(`const n = document.getElementById(arguments[0]).querySelector('[data-tubemuse="x-context"]').shadowRoot.querySelector('[data-save-says]'); return n && n.textContent.startsWith('已交给浏览器保存') ? n.textContent : false;`, { args: [X_TL.t2.el], timeout: 15_000, what: '存为 PNG 的结果' });
+  const savedPng = await waitDownload(saveBefore, /^X_.*\.png$/);
+  const savedHead = readFileSync(join(downloads, savedPng));
+  check(new RegExp(`^X_${X_TL.t2.user}_\\d{12}\\.png$`).test(savedPng) && savedHead.readUInt32BE(16) === 1080 && savedHead.readUInt32BE(20) > 1200, `「存为 PNG」存下了 ${savedPng}：${savedHead.readUInt32BE(16)}×${savedHead.readUInt32BE(20)}`);
   await closeTab(xTl);
 
   console.log('\n[X 上下文解读（DECISIONS §120）：X 改了标记之后备用认法照样贴得上徽章；设置页「检查 X 页面」说得出每一步认出几张]');

@@ -35,6 +35,16 @@ export const X_TS = {
   late: { id: '2130000000000000913', el: 'ts-late', user: 'ts_late', name: 'Late', lang: 'es', html: '<span>so much rizz today</span>' },
   wordy: { id: '2130000000000000914', el: 'ts-wordy', user: 'ts_wordy', name: 'Wordy', lang: 'es', html: '<span>they are delulu again</span>' },
 };
+/** 解读「存为 PNG」（DECISIONS §139）用的另一页：/xpage/home?tl=sv。标成德语，理由同上 */
+export const X_SV_PATH = '/xpage/home?tl=sv';
+/** @satisfies {Record<string, TrCard>} */
+export const X_SV = {
+  de: { id: '2130000000000000921', el: 'sv-de', user: 'sv_german', name: 'Save Person', lang: 'de', html: '<span>Reading &lt;b&gt;old&lt;/b&gt; code 👩🏽‍💻 is fun.</span>', quote: { id: '2130000000000000922', user: 'sv_quoted', name: 'Quoted Person', lang: 'de', text: 'The quoted words.' } },
+  zh: { id: '2130000000000000923', el: 'sv-zh', user: 'sv_chinese', name: '中文作者', lang: 'zh', html: '<span>这一条是中文。</span>' },
+  bad: { id: '2130000000000000924', el: 'sv-bad', user: 'sv_bad', name: '难解读的', lang: 'zh', html: '<span>大模型对这条会给出不完整的回答。</span>' },
+};
+/** 假搜索对「作者背景」的回答：等 ready 放行才答（测"还在查"的时候） */
+export const xAuthorGate = { ready: Promise.resolve() };
 /** 假大模型对「解释」的回答：等 ready 放行才答（测连点、迟到的结果） */
 export const xSlangGate = { ready: Promise.resolve() };
 export function xSlangAnswer(/** @type {string} */ user) {
