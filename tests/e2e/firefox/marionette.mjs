@@ -183,6 +183,12 @@ export class Browser {
     await this.m.send('WebDriver:ElementClick', { id: el.value?.[ELEMENT] ?? el[ELEMENT] ?? el.value });
   }
 
+  /** 同 click，元素在 host 的 Shadow DOM 里 @param {string} host @param {string} css */
+  async clickInShadow(host, css) {
+    const el = await this.exec(`return document.querySelector(arguments[0]).shadowRoot.querySelector(arguments[1]);`, [host, css]);
+    await this.m.send('WebDriver:ElementClick', { id: /** @type {Record<string, string>} */ (el)[ELEMENT] });
+  }
+
   /** 真的把鼠标移到一个元素中间并停在那里（可信的指针事件）。元素要在可见区域里 @param {string} css */
   async hover(css) {
     const el = await this.m.send('WebDriver:FindElement', { using: 'css selector', value: css });

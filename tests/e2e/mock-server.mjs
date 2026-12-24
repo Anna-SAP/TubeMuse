@@ -12,7 +12,7 @@ import { shortsMediaSeconds, shortsPage } from './shorts-pages.mjs';
 import { xMediaSeconds, xPage } from './x-pages.mjs';
 import { xAdsPage } from './x-ads-page.mjs';
 import { xPostPage } from './x-post-pages.mjs';
-import { X_TG, X_TS, xSlangAnswer, xSlangGate, xTranslatePage, xTranslateStatusPage } from './x-translate-page.mjs';
+import { X_SV, X_TG, X_TS, xAuthorGate, xSlangAnswer, xSlangGate, xTranslatePage, xTranslateStatusPage } from './x-translate-page.mjs';
 import { xAuthorResearch, xContextAnswer, xPeekStatusPage, xTimelinePage } from './x-timeline-pages.mjs';
 import { xhsMediaSeconds, xhsPage } from './xhs-pages.mjs';
 import { gmailPage } from './email-pages.mjs';
@@ -764,7 +764,7 @@ export function startMockServer() {
         // ?tl=ctx / ?tl=alt / ?tl=bare / ?tl=conv：「X 上下文解读」用的时间线（x-timeline-pages.mjs；alt 是 X 改了标记之后的，bare 是真实页面那种不带任何标记的，
         // conv 是分组对话——父帖在上、回复紧挨在下，nested 是转帖、引用套着两层 <article> 的，ads 是带广告、虚拟滚动的，见 x-ads-page.mjs，post 是从首页点进帖子页的，见 x-post-pages.mjs，tr 是悬停翻译用的，见 x-translate-page.mjs）；不带的是片段录制用的那一页
         const tl = p === '/xpage/home' ? url.searchParams.get('tl') : null;
-        const html = tl === 'ads' ? xAdsPage() : tl === 'post' ? xPostPage(p) : tl === 'tr' ? xTranslatePage() : tl === 'tg' ? xTranslatePage(X_TG) : tl === 'ts' ? xTranslatePage(X_TS) : tl === 'ctx' || tl === 'alt' || tl === 'bare' || tl === 'conv' || tl === 'nested' ? xTimelinePage(tl) : ((p === '/xpage/home' ? undefined : xPostPage(p)) ?? xPeekStatusPage(p, ORIGIN) ?? xTranslateStatusPage(p) ?? xPage(p));
+        const html = tl === 'ads' ? xAdsPage() : tl === 'post' ? xPostPage(p) : tl === 'tr' ? xTranslatePage() : tl === 'tg' ? xTranslatePage(X_TG) : tl === 'ts' ? xTranslatePage(X_TS) : tl === 'sv' ? xTranslatePage(X_SV) : tl === 'ctx' || tl === 'alt' || tl === 'bare' || tl === 'conv' || tl === 'nested' ? xTimelinePage(tl) : ((p === '/xpage/home' ? undefined : xPostPage(p)) ?? xPeekStatusPage(p, ORIGIN) ?? xTranslateStatusPage(p) ?? xPage(p));
         if (!html) return send(404, {});
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         return res.end(html);
@@ -1013,7 +1013,7 @@ export function startMockServer() {
           // X 作者背景（DECISIONS §124）：同一条联网搜索通道，另一种答法
           if (String(b.system ?? '').includes('X 作者背景核查员')) {
             const a = xAuthorResearch(String(b.messages?.[0]?.content ?? ''));
-            return send(200, { id: 'msg_e2e_xauthor', type: 'message', role: 'assistant', model: b.model, content: a.content, stop_reason: 'end_turn', stop_sequence: null, container: null, usage: a.usage });
+            return void xAuthorGate.ready.then(() => send(200, { id: 'msg_e2e_xauthor', type: 'message', role: 'assistant', model: b.model, content: a.content, stop_reason: 'end_turn', stop_sequence: null, container: null, usage: a.usage }));
           }
           return send(200, {
             id: 'msg_e2e_research',

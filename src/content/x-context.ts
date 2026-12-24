@@ -14,7 +14,9 @@
 // 6. 悬停翻译（2026-12-24，DECISIONS §134）：鼠标在一张外文帖子的卡片上停满时间，旁边弹出正文的译文。计时和浮层在 x-hover-translate.ts，
 //    译的活在扩展后台用 Chrome 自带的本机翻译做，文字不离开这台电脑。设置里可以关掉。
 //    译文下面的疑似俚语提醒（DECISIONS §138）也在后台本机判；只有你点某个词的「解释」时，才和「解读」一样把这一条交给后台调一次大模型。
-// 红线（构建时检查）：除了第 4 条那一处之外不发任何网络请求、不读写 Cookie / 页面存储、不点击或模拟点击 X 的任何按钮（不展开串帖、不点"显示更多"）、
+// 7. 存为 PNG（2026-12-25，DECISIONS §139）：解读出来之后，解读区最下面有一个「存为 PNG」。只有你点了，才把屏幕上现在显示的这几样——原帖、三项解读、作者背景、
+//    已经译好的译文（可以不带）——在本机画成一张图，由浏览器存进下载文件夹。排版在 core/x-save-card.ts，画和存在 x-save-card.ts；不截页面、不发请求。
+// 红线（构建时检查）：除了第 4 条那一处之外不发任何网络请求、不读写 Cookie / 页面存储、不点击或模拟点击 X 的任何按钮（不展开串帖、不点"显示更多"；唯一的 .click() 是第 7 条自己不放进页面的下载链接）、
 // 不滚动页面、不写扩展存储；写页面只用 createElement + textContent，自己的东西放在 Shadow DOM 里。
 // X 的页面结构会变：所有选择器集中在下面的 SEL；抓不到卡片骨架（作者、放徽章的位置）或读的时候出错，就不显示徽章，
 // 不报错、不往控制台写任何东西（用户 2026-12-21 定的）。抓到了骨架但信号不够判定的，显示「未知」。
@@ -42,7 +44,7 @@
 //    站内跳转时网址先变、列表后换，不能拿新网址去判旧列表。
 // 读过的卡片记着不重读，但这几样变了就重读：卡片里的 DOM / class / style / 链接 / 文字、帖子链接、卡片和头像的大小位置、紧挨着的是哪一张。
 
-import { DEFAULT_SETTINGS, X_CONTEXT } from '../config/defaults';
+import { DEFAULT_SETTINGS, X_CONTEXT, X_SAVE } from '../config/defaults';
 import { X_MEDIA_ORIGINS, X_PAGES } from '../config/endpoints';
 import { formatDateTime } from '../core/time';
 import { NO_X_ADS, isXAdLabel, xAdVerdict, type XAdVerdict } from '../core/x-ads';
@@ -75,6 +77,7 @@ import {
   xStatusIdFromHref,
   type XAboveAuthor,
   type XAuthor,
+  type XBadge,
   type XBox,
   type XCardKind,
   type XCardSignals,
@@ -90,8 +93,11 @@ import {
   type XPostText,
   type XThreadCard,
 } from '../core/x-context';
-import { sanitizeXTranslateDelay, sanitizeXTranslateTo, type XRun } from '../core/x-translate';
+import { xSaveFileName, type XSaveAuthor } from '../core/x-save-card';
+import { sameXLang, sanitizeXTranslateDelay, sanitizeXTranslateTo, xLangCode, type XRun } from '../core/x-translate';
+import { IS_FIREFOX } from '../platform';
 import { HOVER_CSS, installHoverTranslate, type HoverCard } from './x-hover-translate';
+import { renderXCard, savePng } from './x-save-card';
 import { parseXReplyParent, xPeekImage, xPeekText, xPostedAt, type XPeekPost, type XPeekResult } from '../core/x-reply-peek';
 
 // ── 选择器：X 改版时只改这里 ──
@@ -1069,7 +1075,7 @@ function buildInput(views: readonly CardView[], index: number): XInterpretInput 
 
 // ── 解读的状态（只在这个标签页的内存里；刷新页面就没了）──
 
-type RunState = { status: 'pending'; deep?: boolean } | { status: 'done'; reply: Extract<XInterpretReply, { ok: true }>; open: boolean } | { status: 'failed'; message: string; hint?: string };
+type RunState = { status: 'pending'; deep?: boolean } | { status: 'done'; reply: Extract<XInterpretReply, { ok: true }>; open: boolean; /** 什么时候解读出来的（毫秒） */ at: number } | { status: 'failed'; message: string; hint?: string };
 
 /** 帖子 ID → 状态。时间线往回滚、卡片重新出现时接着显示，不用再花钱 */
 const runs = new Map<string, RunState>();
@@ -1399,6 +1405,7 @@ const hover = installHoverTranslate({
       return undefined;
     }
   },
+  changed: () => schedule(0),
 });
 
 // ── 页面上我们加的东西：每张卡片一个 Shadow DOM 宿主（徽章、提示、按钮、结果）──
@@ -1443,6 +1450,12 @@ button[disabled] { cursor: default; opacity: .6; }
 :host([data-theme="dark"]) .panel .err { color: #ff7b72; }
 .panel .tools, .panel .atools { display: flex; gap: 8px; margin-top: 6px; font-size: 12px; color: #536471; }
 :host([data-theme="dark"]) .panel .tools, :host([data-theme="dark"]) .panel .atools { color: #8b98a5; }
+.panel .save { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(120, 134, 148, .3); font-size: 12px; color: #536471; }
+:host([data-theme="dark"]) .panel .save { color: #8b98a5; }
+.panel .save label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.panel .save label[data-off] { cursor: default; opacity: .7; }
+.panel .save input { margin: 0; }
+.panel .save .says { overflow-wrap: anywhere; }
 .panel .author { margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(120, 134, 148, .3); }
 .panel .src { font-size: 12px; color: #536471; }
 :host([data-theme="dark"]) .panel .src { color: #8b98a5; }
@@ -1473,6 +1486,8 @@ interface Ui {
   href: string;
   /** 「回复」徽章的预览卡：第一次要显示时才建 */
   peek: HTMLDivElement | undefined;
+  /** 现在并排显示着哪几个徽章（存图用） */
+  kinds: readonly XBadge[];
   /** 上一次画的内容：一样就不动页面 */
   painted: string;
 }
@@ -1508,7 +1523,7 @@ function makeUi(): Ui {
   const panel = el('div', 'panel');
   row.append(badges, hint, go);
   root.append(style, row, panel);
-  const ui: Ui = { host, badges, repost, badge, quote, hint, go, panel, id: undefined, author: { name: '', handle: '' }, href: '', peek: undefined, painted: '' };
+  const ui: Ui = { host, badges, repost, badge, quote, hint, go, panel, id: undefined, author: { name: '', handle: '' }, href: '', peek: undefined, kinds: [], painted: '' };
   badge.addEventListener('pointerenter', (e) => peekEnter(ui, e));
   badge.addEventListener('pointerleave', () => peekLeave(ui));
   go.addEventListener('click', () => onGo(ui));
@@ -1608,7 +1623,122 @@ function authorParts(ui: Ui): HTMLElement[] {
   return parts;
 }
 
-function paintPanel(ui: Ui, state: RunState | undefined): void {
+// ── 存为 PNG（DECISIONS §139）──
+
+type SaveState = { status: 'busy' } | { status: 'done'; name: string } | { status: 'failed'; why: string };
+/** 帖子 ID → 存图存到哪一步了；重新解读之后从头来 */
+const saves = new Map<string, SaveState>();
+/** 你把「带上译文」的勾去掉了的那几条；默认带 */
+const withoutTranslation = new Set<string>();
+/** 译文：ready = 有现成的；none = 还没译过；'' = 用不上（悬停翻译关着、这个浏览器没有、原文本来就是这种语言），不显示那一格 */
+type SaveTranslation = 'ready' | 'none' | '';
+
+function saveTranslation(c: CardRead): SaveTranslation {
+  if (IS_FIREFOX || !settings.hoverTranslate || !c.id) return '';
+  if (hover.translated(c.id)) return 'ready';
+  // 只看 X 标的语言，不读正文
+  const lang = xLangCode(c.text?.getAttribute('lang'));
+  return (lang && sameXLang(lang, settings.translateTo)) || (!bodyOf(c) && !c.quote) ? '' : 'none';
+}
+
+/** 作者背景现在的样子 → 图里写什么；和 authorParts 显示的对得上。pending = 还在查；undefined = 设置里关着 */
+function saveAuthor(handle: string, id: string): XSaveAuthor | 'pending' | undefined {
+  if (!settings.authorBackground) return undefined;
+  if (!handle) return { status: 'no-handle' };
+  const state = authors.get(xAuthorKey(handle));
+  if (!state) return { status: 'none' };
+  if (state.status === 'pending') return 'pending';
+  if (state.status === 'failed') return { status: 'failed', message: state.message };
+  return { status: 'done', reply: state.postId === id ? state.reply : { ...state.reply, cached: true } };
+}
+
+/** 解读区最下面那一行：「存为 PNG」、带不带译文、现在为什么点不了 / 存成了什么 */
+function saveRow(ui: Ui, state: RunState, tr: SaveTranslation): HTMLDivElement {
+  const id = ui.id ?? '';
+  const row = el('div', 'save');
+  const saving = saves.get(id);
+  const why =
+    state.status === 'pending' ? '解读还没出来，出来了才能存' : state.status === 'failed' ? '没有解读结果，没有可存的' : saveAuthor(ui.author.handle, id) === 'pending' ? '作者背景还在查，查完才能存' : saving?.status === 'busy' ? '正在画图…' : '';
+  const go = el('button', undefined, '存为 PNG');
+  go.type = 'button';
+  go.dataset.save = '';
+  go.disabled = !!why;
+  go.title = '把这条帖子和下面显示的解读画成一张图，存进下载文件夹（只在这台电脑上画，不上传，不花钱）';
+  // 只认你自己点的：页面脚本造的点击不算
+  go.addEventListener('click', (e) => e.isTrusted && void saveCard(ui));
+  row.append(go);
+  if (state.status === 'done' && tr) {
+    const label = el('label');
+    const box = el('input');
+    box.type = 'checkbox';
+    box.checked = tr === 'ready' && !withoutTranslation.has(id);
+    box.disabled = tr !== 'ready';
+    box.addEventListener('change', () => (box.checked ? withoutTranslation.delete(id) : withoutTranslation.add(id)));
+    label.append(box, document.createTextNode(tr === 'ready' ? '带上译文' : '带上译文（还没译：鼠标停在帖子上，译好了就能带）'));
+    label.toggleAttribute('data-off', tr !== 'ready');
+    label.dataset.saveTranslation = tr;
+    row.append(label);
+  }
+  const says = why || (saving?.status === 'done' ? `已交给浏览器保存：${saving.name}` : saving?.status === 'failed' ? `没存成：${saving.why}` : '');
+  if (says) {
+    const note = el('span', 'says', says);
+    note.dataset.saveSays = why ? 'wait' : (saving?.status ?? '');
+    note.setAttribute('role', 'status');
+    row.append(note);
+  }
+  return row;
+}
+
+/** 你点了「存为 PNG」：这时才读这一条的正文，和屏幕上现在显示的解读一起画成图存下来 */
+async function saveCard(ui: Ui): Promise<void> {
+  const id = ui.id;
+  const state = id ? runs.get(id) : undefined;
+  if (dead || !id || state?.status !== 'done' || saves.get(id)?.status === 'busy') return;
+  const know = (s: SaveState): void => {
+    keep(saves, id, s, X_SAVE.maxKept);
+    schedule(0);
+  };
+  try {
+    const article = topCard(ui.host);
+    const c = article && readCard(article);
+    const own = c && c.id === id ? readPost(c, 'own') : undefined;
+    const author = saveAuthor(ui.author.handle, id);
+    if (author === 'pending') return;
+    if (!c || !own) return know({ status: 'failed', why: '没读到这条帖子的内容，刷新 X 页面后再试' });
+    const quote = readPost(c, 'quote');
+    const quoted = c.quote && [...c.article.querySelectorAll(SEL.text)].find((e) => c.quote?.contains(e) && !e.closest(`[${ATTR}]`));
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const postedAt = xPostedAt(id);
+    const translation = withoutTranslation.has(id) || !settings.hoverTranslate ? undefined : hover.translated(id);
+    know({ status: 'busy' });
+    const made = await renderXCard(
+      {
+        badges: ui.kinds,
+        // 正文、引用取页面上露出来的全文：不按发给大模型的上限截
+        post: { ...own.author, text: readText(bodyOf(c)), truncated: own.truncated, media: own.media },
+        postedAt,
+        ...(quote ? { quote: { ...quote.author, text: readText(quoted), truncated: quote.truncated, media: quote.media } } : {}),
+        reply: state.reply,
+        interpretedAt: state.at,
+        ...(author ? { author } : {}),
+        ...(translation ? { translation } : {}),
+        timeZone,
+      },
+      ui.host.dataset.theme === 'dark',
+    );
+    // 画的时候又点了重新解读：这一张是旧的，不存
+    const now = runs.get(id);
+    if (now?.status !== 'done' || now.reply !== state.reply) return;
+    if (typeof made === 'string') return know({ status: 'failed', why: made });
+    const name = xSaveFileName(own.author.handle, postedAt, id, timeZone);
+    savePng(made, name);
+    know({ status: 'done', name });
+  } catch {
+    know({ status: 'failed', why: '画图的时候出错了，刷新 X 页面后再试' });
+  }
+}
+
+function paintPanel(ui: Ui, state: RunState | undefined, tr: SaveTranslation): void {
   const parts: HTMLElement[] = [];
   if (state?.status === 'pending') parts.push(el('p', 'foot', `${state.deep ? '正在深挖这一条（同一个模型，思考强度调高，会慢一些）…' : '正在解读这一条…'}（只发了这一条和页面上读得到的上下文）`));
   else if (state?.status === 'failed') {
@@ -1630,6 +1760,7 @@ function paintPanel(ui: Ui, state: RunState | undefined): void {
     tools.append(toolButton('重新解读（深挖）', '用同一个模型、更高的思考强度（high）再解读一遍：比第一次慢一些、贵一些（会再花一次钱）', () => run(ui, true)));
     parts.push(tools);
   }
+  if (state && parts.length) parts.push(saveRow(ui, state, tr));
   ui.panel.replaceChildren(...parts);
   ui.panel.hidden = !parts.length;
 }
@@ -1640,7 +1771,8 @@ function paint(ui: Ui, v: CardView, theme: string): void {
   const state = c.id ? runs.get(c.id) : undefined;
   const author = v.card.author;
   const peekable = settings.replyPreview && c.verdict.kind === 'reply' && !!c.id;
-  const key = JSON.stringify([c.id, c.verdict, theme, state, peekable, settings.authorBackground, author, author.handle ? authors.get(xAuthorKey(author.handle)) : undefined]);
+  const tr = state?.status === 'done' && state.open ? saveTranslation(v.card) : '';
+  const key = JSON.stringify([c.id, c.verdict, theme, state, peekable, settings.authorBackground, author, author.handle ? authors.get(xAuthorKey(author.handle)) : undefined, tr, c.id ? saves.get(c.id) : undefined]);
   ui.id = c.id;
   ui.author = author;
   ui.href = v.card.href;
@@ -1648,6 +1780,7 @@ function paint(ui: Ui, v: CardView, theme: string): void {
   ui.painted = key;
   ui.host.dataset.theme = theme;
   const badges = xBadges(c.verdict);
+  ui.kinds = badges;
   ui.host.dataset.kind = badges.map((b) => b.kind).join(' ');
   const title = xBadgeTitle(c.verdict);
   ui.repost.title = title;
@@ -1678,7 +1811,7 @@ function paint(ui: Ui, v: CardView, theme: string): void {
       : `把这一条的正文、作者，和页面上读得到的引用原帖、回复对象、同一作者相邻的帖子发给你选的大模型，解读它在回应什么、梗或背景、作者立场（会花一点钱；只在你点的时候）${settings.authorBackground ? '；另外联网搜索作者的背景（只发作者的显示名和 @用户名，7 天内查过的不再搜）' : ''}`;
   if (state) ui.host.dataset.state = state.status;
   else delete ui.host.dataset.state;
-  paintPanel(ui, state);
+  paintPanel(ui, state, tr);
 }
 
 function onGo(ui: Ui): void {
@@ -1711,6 +1844,7 @@ function run(ui: Ui, again: boolean): void {
     return schedule(0);
   }
   remember(id, again ? { status: 'pending', deep: true } : { status: 'pending' });
+  saves.delete(id);
   schedule(0);
   const author = input.post.author;
   chrome.runtime
@@ -1720,7 +1854,7 @@ function run(ui: Ui, again: boolean): void {
       (): XInterpretReply => ({ ok: false, message: 'TubeMuse 刚更新或重新加载过', hint: '刷新这个页面后再点' }),
     )
     .then((reply) => {
-      remember(id, reply.ok ? { status: 'done', reply, open: true } : { status: 'failed', message: reply.message, ...(reply.hint ? { hint: reply.hint } : {}) });
+      remember(id, reply.ok ? { status: 'done', reply, open: true, at: Date.now() } : { status: 'failed', message: reply.message, ...(reply.hint ? { hint: reply.hint } : {}) });
       schedule(0);
       // 第四项：三项解读出来之后再查作者背景——另一次调用，只带作者的显示名和 @用户名（上次没查成的，这次再试）
       if (reply.ok) lookupAuthor(author, id, true);

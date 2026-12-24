@@ -1641,6 +1641,31 @@ export const X_CONTEXT = {
   mediaMinPx: 64,
 } as const;
 
+/** X 解读「存为 PNG」的卡片（2026-12-25 新增，见 DECISIONS §139）。单位都是图片上的像素 */
+export const X_SAVE = {
+  /** 图片宽度固定这么宽：手机上看正好铺满 */
+  width: 1080,
+  /** 图片四周、里面那几块四周的留白 */
+  pad: 56,
+  boxPad: 40,
+  /** 各种字的大小和行高（行高是字号的倍数） */
+  type: {
+    name: { px: 46, weight: 700, line: 1.35 },
+    body: { px: 42, weight: 400, line: 1.55 },
+    heading: { px: 38, weight: 700, line: 1.5 },
+    text: { px: 38, weight: 400, line: 1.62 },
+    meta: { px: 30, weight: 400, line: 1.5 },
+    note: { px: 28, weight: 400, line: 1.5 },
+    badge: { px: 28, weight: 500, line: 1.5 },
+  },
+  /** 太长、按原来的字号放不下时，依次缩到这么大再排一次；都放不下就不存，照实说 */
+  scales: [1, 0.8, 0.65, 0.55],
+  /** 图片最高多少：Firefox 的画布边长上限是 32,767，Chrome 是 65,535；取两边都画得出来的 */
+  maxHeight: 32_000,
+  /** 那个标签页的内存里最多记多少条"存过了、存成什么名字" */
+  maxKept: 200,
+} as const;
+
 /** 故事（2026-11-18 新增，见 DECISIONS §88）的内部参数 */
 export const STORY = {
   /** 从页面上最多读多少字的正文（读到的留在本机；发给大模型的见 promptTextChars） */
