@@ -50,18 +50,30 @@ export async function xSave(t) {
       canvas.height = img.naturalHeight;
       const ctx = /** @type {CanvasRenderingContext2D} */ (canvas.getContext('2d'));
       ctx.drawImage(img, 0, 0);
-      // 每一行里这种颜色连着 40 像素以上的有几截；取最多的那一行（底色的上沿没有字挡着）
+      // 一条一条横着看：连着的几行里都有这种颜色的算一条；这一条里从上到下有过这种颜色的列连成几截，就是几块
+      // （字压在底色上，单看某一行会被笔画隔断；窄于 20 像素的不算，那是表情里碰巧同色的点）
       const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const [r = 0, g = 0, b = 0] = lit;
       let marks = 0;
-      for (let y = 0; y < canvas.height; y++) {
-        let runs = 0;
-        let len = 0;
-        for (let x = 0; x < canvas.width; x++) {
+      let cols = new Set();
+      for (let y = 0; y <= canvas.height; y++) {
+        const before = cols.size;
+        let any = false;
+        for (let x = 0; y < canvas.height && x < canvas.width; x++) {
           const at = (y * canvas.width + x) * 4;
-          len = lit.every((v, i) => Math.abs((data[at + i] ?? 0) - v) <= 2) ? len + 1 : 0;
-          if (len === 40) runs++;
+          if (Math.abs((data[at] ?? 0) - r) > 2 || Math.abs((data[at + 1] ?? 0) - g) > 2 || Math.abs((data[at + 2] ?? 0) - b) > 2) continue;
+          any = true;
+          cols.add(x);
         }
-        marks = Math.max(marks, runs);
+        if (any || !before) continue;
+        for (let x = 0, len = 0; x <= canvas.width; x++) {
+          if (cols.has(x)) len++;
+          else {
+            if (len >= 20) marks++;
+            len = 0;
+          }
+        }
+        cols = new Set();
       }
       return { width: canvas.width, height: canvas.height, corner: [...ctx.getImageData(2, 2, 1, 1).data], marks };
     }, { b64: readFileSync(file).toString('base64'), lit });
