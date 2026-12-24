@@ -263,7 +263,7 @@ const manifest = {
     { matches: QQ_MUSIC_PAGES.map((/** @type {string} */ p) => match(`${p}*`)), js: ['content-qqmusic.js'], run_at: 'document_idle' },
     // 「Muse」页（DECISIONS §115）：只读 Muse 左侧栏的聊天列表和当前聊天的最后一条消息，交给后台记在本机；不发网络请求、不写页面、不点击
     { matches: MUSE_PAGES.map((/** @type {string} */ p) => match(`${p}*`)), js: ['content-muse.js'], run_at: 'document_idle' },
-    // X 上下文解读（DECISIONS §118）：只在首页时间线上，给每张帖子卡片贴类型徽章（只看 DOM 结构）、放「解读」按钮；你点某一条时把那一条和
+    // X 上下文解读（DECISIONS §118、§133）：只在首页时间线和帖子页上，给每张帖子卡片贴类型徽章（只看 DOM 结构）、放「解读」按钮；你点某一条时把那一条和
     // 页面上读得到的上下文交给后台调一次大模型。X 是单页应用，所以匹配整个 x.com，脚本自己只认时间线。不发网络请求、不点 X 的任何按钮
     { matches: X_PAGES.map((/** @type {string} */ p) => match(`${p}*`)), js: ['content-xcontext.js'], run_at: 'document_idle' },
     // 换声（DECISIONS §103，只在 Chrome 版）：和片段录制同一批站。你开启后才接入这个视频的声音、叠一张延后画面的画布；不发网络请求
@@ -559,7 +559,7 @@ for (const bad of [
 if (origins.some((o) => /(^|\.)(muse|meta)\.ai$/i.test(new URL(o).hostname))) fail('Muse 的域名不应出现在网络出口里：扩展不向 Muse 发请求（DECISIONS §115）。');
 if (imgOrigins.some((o) => /(^|\.)(muse|meta)\.ai$/i.test(new URL(o).hostname))) fail('Muse 的域名不应出现在 img-src 里（DECISIONS §115）。');
 
-// X 上下文解读（2026-12-21 新增，DECISIONS §118）：注入 x.com 的第二个脚本（另一个是片段录制）。只在首页时间线上，给每张帖子卡片贴一个
+// X 上下文解读（2026-12-21 新增，DECISIONS §118）：注入 x.com 的第二个脚本（另一个是片段录制）。只在首页时间线和帖子页（§133）上，给每张帖子卡片贴一个
 // 类型徽章、放一个「解读」按钮（Shadow DOM，只用 createElement + textContent）；你点某一条的「解读」时，把那一条和页面上读得到的上下文
 // 经扩展消息交给后台调大模型。不得发任何网络请求、不得用 HTML 字符串写页面、不得点击或模拟事件（不点赞、不关注、不发帖、
 // 不点"显示更多"、不展开串帖）、不得聚焦或提交任何东西、不得滚动页面（不自己滚去抓更多帖子）、不得碰 Cookie / 页面存储 / 登录状态、

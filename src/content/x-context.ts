@@ -1,4 +1,4 @@
-// X 网页版时间线的「上下文解读」（2026-12-21 新增，见 DECISIONS §118）。只在首页时间线上工作。
+// X 网页版时间线的「上下文解读」（2026-12-21 新增，见 DECISIONS §118）。在首页时间线和帖子页上工作（帖子页 2026-12-24 起，DECISIONS §133）。
 // 1. 类型徽章：每张帖子卡片的操作栏上方贴一个小标签——独立帖 / 回复 / 引用 / 转帖 / 串帖中段 / 串帖续帖 / 未知。
 //    （2026-12-24 起两层分开，DECISIONS §127：外层是转帖就有「转帖」，里面那一条是回复 / 引用 / 串帖再并排加一个；
 //    DECISIONS §132：回复、串帖里又嵌着引用卡片的，再并排一个「引用」，最多三个）
@@ -33,6 +33,10 @@
 // 别人的回复被标成串帖中段（2026-12-24，用户在真实页面上看到的，见 DECISIONS §130）：对话组中间那条回复上下也都连着线。
 // 所以上面连着时再比一次作者：上面那条和这一条是同一个人发的才是串帖——下面也连着是「串帖中段」，没有是「串帖续帖」（DECISIONS §132）。
 // 嵌着引用卡片的，「引用」和回复 / 串帖的徽章并排，不互相盖住（DECISIONS §132）。
+// 帖子页（2026-12-24，DECISIONS §133；结构是在登录后的真实帖子页上只读看到的）：认卡片、画徽章、藏广告和时间线上是同一套，只多认两样——
+// 1. 主帖的版式不同：作者名和 @用户名 各占一行，发布时间（帖子链接）在正文下面；回复框也装在它的 <article> 里（里面的东西一律不看）；
+// 2. 直接回复主帖的那些，X 不画连接线：按"在主帖下面的回复区里"认（回复区到下一个标题为止）。一个列表是哪条帖子的，看清主帖时就记在那个列表上——
+//    站内跳转时网址先变、列表后换，不能拿新网址去判旧列表。
 // 读过的卡片记着不重读，但这几样变了就重读：卡片里的 DOM / class / style / 链接 / 文字、帖子链接、卡片和头像的大小位置、紧挨着的是哪一张。
 
 import { DEFAULT_SETTINGS, X_CONTEXT } from '../config/defaults';
@@ -49,7 +53,6 @@ import {
   X_THREAD_MIDDLE_HINT,
   classifyXCard,
   connectorParts,
-  isXTimelineUrl,
   pickThreadContext,
   reconcileXConnectors,
   sanitizeXInterpretReply,
@@ -58,8 +61,11 @@ import {
   xBadges,
   xCostNote,
   xHandleFromHref,
+  xInReplies,
   xLinkKind,
   xLinked,
+  xPageOf,
+  xRepliesToFocal,
   xRepostNotice,
   xStatusHandleFromHref,
   xStatusIdFromAnyHref,
@@ -74,8 +80,10 @@ import {
   type XConnectorDrawn,
   type XConnectorProbe,
   type XDiagReport,
+  type XFocalSpot,
   type XInterpretInput,
   type XInterpretReply,
+  type XPage,
   type XPostText,
   type XThreadCard,
 } from '../core/x-context';
@@ -124,6 +132,14 @@ const SEL = {
   drawn: 'svg, img, canvas, video',
   /** 时间线的一格（虚拟滚动：X 把它绝对定位、反复拿去装别的卡片）：藏广告时只藏它里面的，不藏它自己 */
   listItem: 'li, [role="listitem"], [style*="translate"]',
+  /** 列表的一格（不管是不是虚拟滚动）：它的上一层就是整个列表 */
+  cell: 'li, [role="listitem"], [data-testid="cellInnerDiv"]',
+  /** 帖子页上，回复区后面的另一段（例如推荐别的帖子）以标题开头 */
+  heading: 'h1, h2, h3, [role="heading"]',
+  /** 点开图片 / 视频的看图层：右边那一栏是一条帖子的帖子页 */
+  viewer: '[role="dialog"]',
+  /** 主帖里装着的回复框：里面的头像、用户名、按钮都不是帖子的 */
+  composer: 'form',
   /** 可能用来画连接线的伪元素 */
   pseudos: ['::before', '::after'],
 } as const;
@@ -193,6 +209,8 @@ interface CardRead {
   /** 帖子 ID（来自带发布时间的帖子链接）；广告没有 */
   id: string | undefined;
   author: XAuthor;
+  /** 帖子页主帖的版式：发布时间不在作者栏里，在正文下面 */
+  focal: boolean;
   /** 转发者：认出了转发提示行、但没读到名字和用户名时是空的那种 */
   reposter: XAuthor | undefined;
   replyHandles: string[];
@@ -398,24 +416,30 @@ function readCard(article: HTMLElement, miss?: (why: Miss) => void): CardRead | 
   const handleOf = (a: HTMLAnchorElement): string | undefined => xHandleFromHref(a.href, X_PAGES);
 
   // 帖子链接：网址正好是 /<用户>/status/<ID> 的链接（不在正文里）。这条帖子自己的那个——带着 <time> 的优先；
-  // X 不再用 <time> 的那一版页面上（2026-12-22 用户发回的结构），取卡片里的第一个（作者栏在最前面）
+  // X 不再用 <time> 的那一版页面上（2026-12-22 用户发回的结构），取卡片里的第一个（作者栏在最前面）。
+  // 引用卡片里的不算：帖子页的主帖，发布时间在最后面，引用卡片里指向原帖的链接反而排在它前面（DECISIONS §133）
   const statusLinks = statusLinksOf(article);
-  const permalink = statusLinks.find((a) => !!a.querySelector(SEL.time)) ?? statusLinks[0];
+  const permalink = statusLinks.find((a) => !!a.querySelector(SEL.time)) ?? statusLinks.find((a) => !inside(a, SEL.quoteBox) && !!(a.textContent ?? '').trim()) ?? statusLinks[0];
   const id = permalink ? xStatusIdFromHref(permalink.href, X_PAGES) : undefined;
   // 内嵌的引用卡片（之一）：一个可点的块，里面另有作者栏 / 正文 / 发布时间，不包着这条帖子自己的链接和操作栏
   let quote: Element | undefined = [...article.querySelectorAll(SEL.quoteBox)].find(
     (d) => !ours(d) && !!d.querySelector(`${SEL.userName}, ${SEL.text}, ${SEL.time}`) && !(permalink && d.contains(permalink)) && !d.querySelector(SEL.actionButtons) && !d.querySelector(SEL.actions),
   );
-  const own = (el: Element): boolean => !(quote?.contains(el) ?? false) && !ours(el);
+  const own = (el: Element): boolean => !(quote?.contains(el) ?? false) && !ours(el) && !inside(el, SEL.composer);
+  /** 作者栏是这一块时，是不是帖子页主帖的版式：发布时间在它外面，而且在它下面另起一行（平常的卡片在它右边同一行） */
+  const isFocal = (box: Element): boolean =>
+    !!permalink && !box.contains(permalink) && follows(box, permalink) && permalink.getBoundingClientRect().top >= box.getBoundingClientRect().bottom - X_CONTEXT.connector.slackPx;
 
   // ── 卡片骨架之一：作者。作者栏的标记 → 没有标记时取帖子链接里的用户名。都没有就当没抓到（不显示徽章）
   const userName = [...article.querySelectorAll(SEL.userName)].find(own);
   let author: XAuthor;
   /** 卡片的"头"：作者栏 */
   let head: Element;
+  let focal = false;
   if (userName) {
     author = readAuthor(userName);
     head = userName;
+    focal = isFocal(userName);
   } else {
     const handle = permalink ? xStatusHandleFromHref(permalink.href, X_PAGES) : undefined;
     if (!permalink || !handle) {
@@ -429,7 +453,18 @@ function readCard(article: HTMLElement, miss?: (why: Miss) => void): CardRead | 
     const marks = names.length ? names : worded;
     // 作者栏：包着帖子链接和名字的最小的那一块（里面不能有正文、操作栏）；找不到就只拿帖子链接当"头"
     head = permalink;
-    for (let up = permalink.parentElement; up && up !== article && !up.querySelector(`${SEL.text}, ${SEL.actions}`); up = up.parentElement) {
+    // 帖子页的主帖：名字和"@用户名"两行合起来的那一块就是作者栏，发布时间在正文下面
+    const at = worded.find((a) => (a.textContent ?? '').trim().startsWith('@'));
+    const named = mine.find((a) => {
+      const t = squash(readText(a));
+      return !!t && !t.startsWith('@');
+    });
+    const block = at && named ? commonAncestor([named, at]) : null;
+    if (block && block !== article && !block.querySelector(`${SEL.text}, ${SEL.actions}`) && isFocal(block)) {
+      head = block;
+      focal = true;
+    }
+    for (let up = focal ? null : permalink.parentElement; up && up !== article && !up.querySelector(`${SEL.text}, ${SEL.actions}`); up = up.parentElement) {
       if (marks.some((a) => up.contains(a))) {
         head = up;
         break;
@@ -578,7 +613,7 @@ function readCard(article: HTMLElement, miss?: (why: Miss) => void): CardRead | 
   const face = avatar?.getBoundingClientRect();
   const sized = !!face && face.width > 0 && face.height > 0;
   // 没认出头像时不找：没有头像就说不出哪儿是"头像上方 / 下方"
-  const marks = sized ? probe([article], face, (e) => !!avatar && (e === avatar || avatar.contains(e))).map((m) => ({ ...m, box: shift(m.box, -here.left, -here.top) })) : [];
+  const marks = sized ? probe([article], face, (e) => (!!avatar && (e === avatar || avatar.contains(e))) || e.matches(SEL.composer)).map((m) => ({ ...m, box: shift(m.box, -here.left, -here.top) })) : [];
 
   return {
     article,
@@ -596,6 +631,7 @@ function readCard(article: HTMLElement, miss?: (why: Miss) => void): CardRead | 
     href: permalink?.href ?? '',
     id,
     author,
+    focal,
     reposter,
     replyHandles,
   };
@@ -657,7 +693,46 @@ function hasAdLabel(article: HTMLElement): boolean {
   return false;
 }
 
-const adVerdict = (article: HTMLElement): XAdVerdict => xAdVerdict({ permalink: statusLinksOf(article).length > 0, label: hasAdLabel(article) });
+/**
+ * 帖子页的主帖无论如何不藏（用户点开的就是它）：它自己的发布时间本来就是一条帖子链接，两条凑不齐；万一那一条没读到，
+ * 还有指向它的子页（查看次数、引用、图片）的链接，和装在它里面的回复框。
+ */
+function isMainPost(article: HTMLElement): boolean {
+  const page = currentPage();
+  if (page?.kind !== 'post') return false;
+  return !!article.querySelector(SEL.composer) || [...article.querySelectorAll<HTMLAnchorElement>(SEL.statusLink)].some((a) => !inText(article, a) && xStatusIdFromAnyHref(a.href, X_PAGES) === page.id);
+}
+
+const adVerdict = (article: HTMLElement): XAdVerdict => xAdVerdict({ permalink: statusLinksOf(article).length > 0 || isMainPost(article), label: hasAdLabel(article) });
+
+// ── 现在是哪一页、哪些卡片归我们管（DECISIONS §133）──
+
+const currentPage = (): XPage | undefined => xPageOf(location.href, X_PAGES);
+
+/** 卡片所在的那个列表（时间线、一条帖子的会话、看图层右边那一栏各是一个） */
+const listOf = (article: Element): Element => article.closest(SEL.cell)?.parentElement ?? article.closest(SEL.viewer) ?? article.closest('main') ?? document.body;
+
+/**
+ * 每个列表是哪一页的：'home' = 首页时间线；帖子 ID = 那条帖子的会话。认清一次就记在列表上，不跟着网址变——站内跳转时网址先变、
+ * 列表过一会儿才换（2026-12-24 实测），看图层打开时底下还盖着原来那个列表。
+ */
+const lists = new WeakMap<Element, string>();
+function markList(list: Element, whose: string): void {
+  // 没认出列表、退到整个页面的：那个元素换了页也还在，不能记
+  if (!list.matches('main, body')) lists.set(list, whose);
+}
+
+/** 这个列表里的卡片归不归我们管 */
+function covers(page: XPage, list: Element): boolean {
+  // 看图层底下盖着的那一页：原来就归我们管的照旧，个人主页、搜索之类的仍然不管
+  return lists.has(list) || page.kind === 'home' || !page.viewer || !!list.closest(SEL.viewer);
+}
+
+/** 页面上归我们管的卡片，按页面顺序；不在首页时间线和帖子页上时没有 */
+function pageCards(): HTMLElement[] {
+  const page = currentPage();
+  return page ? cardsIn(document).filter((a) => covers(page, listOf(a))) : [];
+}
 
 /** 藏着的广告：卡片 → 藏的是哪一块、那一块原来的行内 display */
 const hiddenAds = new Map<HTMLElement, { box: HTMLElement; value: string; priority: string }>();
@@ -709,14 +784,13 @@ function syncAds(): void {
 }
 
 function syncAdsNow(): void {
-  const on = !dead && settingsReady && settings.enabled && settings.hideAds && isXTimelineUrl(location.href, X_PAGES);
+  const mine = new Set(!dead && settingsReady && settings.enabled && settings.hideAds ? pageCards() : []);
   for (const [article, h] of hiddenAds) {
     const alone = h.box === article || cardsIn(h.box).length === 1;
-    if (!on || !article.isConnected || !h.box.contains(article) || !alone || adVerdict(article) !== 'ad') showAd(article);
+    if (!mine.has(article) || !h.box.contains(article) || !alone || adVerdict(article) !== 'ad') showAd(article);
     else if (h.box.style.getPropertyValue('display') !== 'none') h.box.style.setProperty('display', 'none', 'important');
   }
-  if (!on) return;
-  for (const article of cardsIn(document)) if (!hiddenAds.has(article) && adVerdict(article) === 'ad') hideAd(article);
+  for (const article of mine) if (!hiddenAds.has(article) && adVerdict(article) === 'ad') hideAd(article);
 }
 
 // ── 把页面上的卡片放在一起看：相邻关系、卡片外面的连接线、对账、判定 ──
@@ -726,6 +800,9 @@ interface CardView {
   card: CardRead;
   signals: XCardSignals;
   verdict: XCardVerdict;
+  /** 所在的列表；帖子页的列表：是哪条帖子的会话（不是的为空） */
+  list: Element;
+  post: string;
   /** 和上一张读得出来的卡片紧挨着 */
   adjacentToPrev: boolean;
   /** 连接线是怎么画的（检查结果里数） */
@@ -768,18 +845,75 @@ function cellOf(article: HTMLElement, height: number): Element {
 }
 
 /** 一张卡片 → 判定相邻、找父帖要用的几样 */
-const threadCard = (v: CardView): XThreadCard => ({
-  handle: v.card.author.handle,
-  connectorAbove: v.signals.connectorAbove === true,
-  connectorBelow: v.signals.connectorBelow === true,
-  adjacentToPrev: v.adjacentToPrev,
-});
+const threadCard = (v: CardView, _i?: number, views: readonly CardView[] = []): XThreadCard => {
+  const main = xRepliesToFocal(v.signals) ? views.findIndex((x) => x.signals.place === 'focal' && x.list === v.list) : undefined;
+  return {
+    handle: v.card.author.handle,
+    connectorAbove: v.signals.connectorAbove === true,
+    connectorBelow: v.signals.connectorBelow === true || v.signals.continued,
+    adjacentToPrev: v.adjacentToPrev,
+    ...(main === undefined ? {} : { focal: main < 0 ? null : main }),
+  };
+};
 
 /**
  * 帖子 ID → 上面连着的那一条是不是同一作者发的：看清过一次就记着（只记这一样，在这个标签页的内存里）。
  * 时间线是虚拟滚动，滚过去的卡片会被 X 拿掉：串帖中间那条的上一条没了，也不该跟着从「串帖中段」变成「回复」。
  */
 const aboveAuthors = new Map<string, XAboveAuthor>();
+/** lists 里首页时间线的记号（帖子 ID 都是数字，不会撞上） */
+const HOME = 'home';
+
+/** 帖子 ID → 看清过的主帖：在列表里的位置（滚出去之后还要靠它认回复区）、是谁发的、下面有没有作者自己接着写的。只在这个标签页的内存里 */
+type FocalSpot = XFocalSpot & { handle: string; continued: boolean };
+const focals = new Map<string, FocalSpot>();
+
+/** 主帖上面紧挨着的那一格不是帖子卡片、却有文字：多半是"这个帖子看不到了" */
+function maskedAbove(article: HTMLElement): boolean {
+  let up = article.closest(SEL.cell)?.previousElementSibling ?? null;
+  while (up && blank(up)) up = up.previousElementSibling;
+  return !!up && !up.querySelector(SEL.card);
+}
+
+/** 一张卡片在哪条帖子的会话里（首页时间线是空的）、在哪一段；spot = 那条帖子的主帖 */
+interface Placed {
+  post: string;
+  place: XCardSignals['place'];
+  spot: FocalSpot | undefined;
+}
+
+/**
+ * 每个列表是哪一页的、主帖和回复区在哪儿（DECISIONS §133）→ 每张卡片在哪一段。
+ * 列表里看得到主帖版式的那一张，就以它为准；看不到的（滚出去了、返回上一页时没滚到）用记着的，都没有时才看网址。
+ */
+function places(rows: readonly { card: CardRead; list: Element }[]): Placed[] {
+  const page = currentPage();
+  const known = new Map<Element, { post: string; spot: FocalSpot | undefined }>();
+  for (const list of new Set(rows.map((r) => r.list))) {
+    const from = list.getBoundingClientRect().top;
+    const topOf = (e: Element): number => e.getBoundingClientRect().top - from;
+    const main = rows.find((r) => r.list === list && r.card.focal && !!r.card.id)?.card;
+    if (main?.id) markList(list, main.id);
+    else if (!lists.has(list) && page?.kind === 'home') markList(list, HOME);
+    const whose = lists.get(list) ?? main?.id ?? (page?.kind === 'post' ? page.id : HOME);
+    const post = whose === HOME ? '' : whose;
+    const before = post ? focals.get(post) : undefined;
+    const spot: FocalSpot | undefined = main?.id ? { ...before, top: topOf(main.article), handle: main.author.handle, continued: before?.continued ?? false } : before;
+    if (spot) {
+      // 回复区后面另起一段的标题：这一轮在页面上就更新，不在就用记着的
+      const end = [...list.querySelectorAll(SEL.heading)].filter((h) => !h.closest(SEL.card) && h.getBoundingClientRect().height > 0).map(topOf).find((y) => y > spot.top);
+      if (end !== undefined) spot.end = end;
+      keep(focals, post, spot, X_CONTEXT.maxFocals);
+    }
+    known.set(list, { post, spot });
+  }
+  return rows.map(({ card, list }) => {
+    const { post, spot } = known.get(list) ?? { post: '', spot: undefined };
+    const top = card.article.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    const place = !post ? '' : card.focal && card.id === post ? 'focal' : !spot ? 'lost' : xInReplies(top, spot) ? 'reply' : '';
+    return { post, place, spot };
+  });
+}
 
 /**
  * 页面上的卡片（按页面顺序；读不出骨架的是 undefined，它隔开前后两张）→ 每张读得出来的卡片这一轮的信号和判定。
@@ -816,7 +950,7 @@ function survey(articles: readonly HTMLElement[], reads: readonly (CardRead | un
         const side = connectorParts(m.box, avatar, m.sure ? c.maxWidthPx : c.suspectMaxWidthPx);
         if (m.sure) {
           if (side.above) above.push(m);
-          if (side.below) below.push(m);
+          if (side.below && !card.focal) below.push(m);
         } else {
           doubtAbove ||= side.above;
           doubtBelow ||= side.below;
@@ -824,7 +958,7 @@ function survey(articles: readonly HTMLElement[], reads: readonly (CardRead | un
       }
     }
     // 两张之间的空块里的线，也是上一张头像下方的线
-    if (upper?.geo.avatar) {
+    if (upper?.geo.avatar && !upper.card.focal) {
       for (const m of gapMarks) {
         if (m.sure && connectorParts(m.box, upper.geo.avatar).below) {
           upper.below.push(m);
@@ -832,35 +966,46 @@ function survey(articles: readonly HTMLElement[], reads: readonly (CardRead | un
         }
       }
     }
+    // 主帖的头像下面是正文、按钮和回复框，X 从不在那儿画线：那里碰巧像线的（例如按钮的边框）、认不出的东西都不算，免得把下面第一条回复错当成用线连着的
     const aboveDoubt: XConnectorDoubt | '' = above.length ? '' : !avatar ? 'avatar' : doubtAbove ? 'suspect' : '';
     rows.push({
       card,
       geo: { rect, avatar, marks, cell, gap, between: blocks ?? [] },
       above,
       below,
-      probe: { above: above.length ? true : aboveDoubt ? null : false, below: below.length ? true : !avatar || doubtBelow ? null : false, aboveDoubt, adjacentToPrev: !!blocks },
+      probe: { above: above.length ? true : aboveDoubt ? null : false, below: card.focal ? false : below.length ? true : !avatar || doubtBelow ? null : false, aboveDoubt, adjacentToPrev: !!blocks },
     });
   });
   const reconciled = reconcileXConnectors(rows.map((r) => r.probe));
+  const listed = rows.map((r) => ({ card: r.card, list: listOf(r.card.article) }));
+  const where = places(listed);
+  // 主帖下面有没有作者自己直接接着写的：看到过一次就算（那一条会滚出去）
+  rows.forEach((r, i) => {
+    const spot = where[i]?.place === 'reply' && reconciled[i]?.above === false ? where[i].spot : undefined;
+    if (spot?.handle && spot.handle.toLowerCase() === r.card.author.handle.toLowerCase()) spot.continued = true;
+  });
   const views: CardView[] = [];
   rows.forEach((r, i) => {
     const v = reconciled[i] ?? { above: null, below: null, borrowedAbove: false, borrowedBelow: false, doubt: 'avatar' as const };
     const me: XThreadCard = { handle: r.card.author.handle, connectorAbove: v.above === true, connectorBelow: v.below === true, adjacentToPrev: r.probe.adjacentToPrev };
     const id = r.card.id;
     const upper = views.at(-1);
-    const seen = xAboveAuthor(upper && threadCard(upper), me);
+    const { post, place, spot }: Placed = where[i] ?? { post: '', place: '', spot: undefined };
+    // 直接回复主帖的：比的是主帖的作者
+    const direct = xRepliesToFocal({ place, connectorAbove: v.above });
+    const seen = direct ? (spot?.handle && me.handle ? (spot.handle.toLowerCase() === me.handle.toLowerCase() ? 'same' : 'other') : null) : xAboveAuthor(upper && threadCard(upper), me);
     if (seen && id) keep(aboveAuthors, id, seen, X_CONTEXT.peek.maxPosts);
-    const aboveAuthor = seen ?? (v.above && id ? aboveAuthors.get(id) : undefined) ?? null;
-    const signals: XCardSignals = { ...r.card.base, connectorAbove: v.above, connectorBelow: v.below, borrowedAbove: v.borrowedAbove, borrowedBelow: v.borrowedBelow, aboveAuthor, connectorDoubt: v.doubt };
+    const aboveAuthor = seen ?? ((v.above || direct) && id ? aboveAuthors.get(id) : undefined) ?? null;
+    const signals: XCardSignals = { ...r.card.base, connectorAbove: v.above, connectorBelow: v.below, borrowedAbove: v.borrowedAbove, borrowedBelow: v.borrowedBelow, aboveAuthor, connectorDoubt: v.doubt, place, continued: place === 'focal' && !!spot?.continued, maskedAbove: place === 'focal' && v.above !== true && maskedAbove(r.card.article) };
     const drawn = [...new Set([...r.above, ...r.below].map((m): XConnectorDrawn => (m.outside ? 'outside' : m.how)))];
-    views.push({ card: r.card, signals, verdict: classifyXCard(signals), adjacentToPrev: r.probe.adjacentToPrev, drawn, geo: r.geo });
+    views.push({ card: r.card, signals, verdict: classifyXCard(signals), list: listed[i]?.list ?? document.body, post, adjacentToPrev: r.probe.adjacentToPrev, drawn, geo: r.geo });
   });
   return views;
 }
 
 /** 页面上现在的卡片，全部重新读一遍（你点「解读」时、「检查 X 页面」时；读一张出错不影响别的） */
 function readAll(miss?: (index: number, why: Miss | 'error') => void): { articles: HTMLElement[]; reads: (CardRead | undefined)[]; views: CardView[] } {
-  const articles = cardsIn(document);
+  const articles = pageCards();
   const reads = articles.map((article, index) => {
     // 藏着的广告：不读，只当它隔开前后两张
     if (hiddenAds.has(article)) return undefined;
@@ -1011,11 +1156,19 @@ function rememberPosts(views: readonly CardView[]): void {
       const p = toPeekPost(v.card);
       if (p) keep(posts, id, p, X_CONTEXT.peek.maxPosts);
     }
-    const prev = views[i - 1];
-    if (!prev?.card.id || !xLinked(threadCard(prev), threadCard(v))) return;
     // 写着"回复 @某某"、而上面那条不是这个人发的：对不上，不当成原帖
     const to = v.card.replyHandles.map((h) => h.toLowerCase());
-    if (!to.length || to.includes(prev.card.author.handle.toLowerCase())) keep(parents, id, prev.card.id, X_CONTEXT.peek.maxPosts);
+    const link = (parent: string, handle: string): void => {
+      if (!to.length || to.includes(handle.toLowerCase())) keep(parents, id, parent, X_CONTEXT.peek.maxPosts);
+    };
+    // 帖子页上直接回复主帖的：原帖就是主帖。主帖的内容一直留着，往下滚多少条都不用去取
+    if (xRepliesToFocal(v.signals)) {
+      const main = posts.get(v.post);
+      if (main) keep(posts, v.post, main, X_CONTEXT.peek.maxPosts);
+      return link(v.post, focals.get(v.post)?.handle ?? '');
+    }
+    const prev = views[i - 1];
+    if (prev?.card.id && xLinked(threadCard(prev), threadCard(v))) link(prev.card.id, prev.card.author.handle);
   });
 }
 
@@ -1584,7 +1737,7 @@ function stale(article: HTMLElement, card: CardRead): boolean {
 function scan(): void {
   if (!alive()) return teardown();
   syncAds();
-  if (!settings.enabled || !isXTimelineUrl(location.href, X_PAGES)) {
+  if (!settings.enabled || !currentPage()) {
     clearTimeout(peekTimer);
     closePeek();
     return removeAll();
@@ -1592,7 +1745,7 @@ function scan(): void {
   const changed = dirty;
   dirty = new Set();
   // 先全部读完（量位置），再动页面：不来回触发排版
-  const articles = cardsIn(document);
+  const articles = pageCards();
   let moved = false;
   const fresh = new Set<HTMLElement>();
   const read = (article: HTMLElement): CardRead | undefined => {
@@ -1812,10 +1965,12 @@ function shapeOf(article: HTMLElement, view: CardView | undefined): { key: strin
 }
 
 function diagnose(): XDiagReport {
+  const page = currentPage();
   const kinds: Record<XCardKind, number> = { standalone: 0, reply: 0, quote: 0, 'thread-middle': 0, 'thread-tail': 0, unknown: 0 };
   const report: XDiagReport = {
     enabled: settings.enabled,
-    timeline: isXTimelineUrl(location.href, X_PAGES),
+    timeline: !!page,
+    post: page?.kind === 'post' ? { focal: false, replies: 0, direct: { same: 0, other: 0, unknown: 0 } } : null,
     articles: 0,
     nested: 0,
     marked: 0,
@@ -1836,7 +1991,7 @@ function diagnose(): XDiagReport {
     lastError,
     sample: '',
   };
-  // 设置里关着、或不在时间线上：什么都不读
+  // 设置里关着、或不在首页时间线和帖子页上：什么都不读
   if (!report.enabled || !report.timeline) return report;
   syncAds();
   report.ads.total = adsSeen.size;
@@ -1874,6 +2029,12 @@ function diagnose(): XDiagReport {
     const quotedKind = view.verdict.quote ? X_QUOTED_KINDS.find((k) => k === view.verdict.kind) : undefined;
     if (quotedKind) report.quoted[quotedKind]++;
     const g = view.signals;
+    // 看图层打开时，底下那一页的卡片不算在帖子页的明细里
+    if (report.post && page?.kind === 'post' && view.post === page.id) {
+      if (g.place === 'focal') report.post.focal = true;
+      if (g.place === 'reply') report.post.replies++;
+      if (xRepliesToFocal(g)) report.post.direct[g.aboveAuthor ?? 'unknown']++;
+    }
     if (g.connectorAbove === null) {
       report.noAvatar++;
       report.connectors.doubt[g.connectorDoubt || 'avatar']++;
@@ -1941,9 +2102,10 @@ chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse: (r: {
 
 // ── 生命周期 ──
 
+/** 我们自己的东西，和主帖里装着的回复框（你在里面打字时不用一遍遍重看） */
 const ours = (n: Node): boolean => {
   const e = n instanceof Element ? n : n.parentElement;
-  return !!e && (e.hasAttribute(ATTR) || !!e.closest(`[${ATTR}]`));
+  return !!e && !!e.closest(`[${ATTR}], ${SEL.composer}`);
 };
 
 const observer = new MutationObserver((records) => {

@@ -66,7 +66,19 @@ export interface XCardSignals {
   permalink: boolean;
   /** 作者栏上方有一行认不出的提示（有文字，但不是带转发者主页链接的转发提示行）：可能是没认出来的转发提示，不敢说是独立帖 */
   strayContext: boolean;
+  /**
+   * 在帖子页上的位置（DECISIONS §133）：focal = 这一页的主帖；reply = 主帖下面的回复区里；
+   * lost = 在帖子页上，但还没认出主帖，说不出在哪儿。空 = 首页时间线、主帖上面的原帖链、回复区后面推荐的帖子——和时间线上一样判
+   */
+  place: '' | 'focal' | 'reply' | 'lost';
+  /** 主帖：下面的回复区里有同一作者直接接着写的（X 在主帖下面放回复框，不画连接线） */
+  continued: boolean;
+  /** 主帖：紧挨着的上面有一块带文字、又不是帖子卡片的东西（多半是"这个帖子看不到了"），自己又没测到连接线 */
+  maskedAbove: boolean;
 }
+
+/** 帖子页的回复区里，头像上方没有连接线的那些：X 不画线，但位置说明它回复的就是主帖（DECISIONS §133） */
+export const xRepliesToFocal = (s: Pick<XCardSignals, 'place' | 'connectorAbove'>): boolean => s.place === 'reply' && s.connectorAbove === false;
 
 /** 上面连着的那一条的作者和这一条的：same = 同一个人（作者自己接着发）；other = 别人 */
 export type XAboveAuthor = 'same' | 'other';
@@ -91,6 +103,13 @@ const ABOVE_TEXT: Record<XAboveAuthor | 'unknown', string> = {
   unknown: '认不出上面连着的那一条是谁发的，不当成串帖',
 };
 
+/** 帖子页上直接回复主帖的（没有连接线）：依据里写主帖是谁发的 */
+const FOCAL_TEXT: Record<XAboveAuthor | 'unknown', string> = {
+  same: '主帖是同一作者发的：作者自己接着写',
+  other: '主帖是别人发的，这一条是对它的回复',
+  unknown: '认不出主帖是谁发的，不当成串帖',
+};
+
 export interface XCardVerdict {
   /** 帖子自己的类型（转帖卡片：里面那一条的） */
   kind: XCardKind;
@@ -110,6 +129,8 @@ export interface XCardVerdict {
  * 2. 有回复对象行，或头像上方有连接线（接在上一条下面）→ 回复；
  * 3. 有内嵌引用卡片 → 引用；
  * 4. 一个信号都没有：每一项都确实查过（头像上方有没有连接线看得出来、有帖子链接、作者栏上方没有认不出的提示行）→ 独立帖；有哪一项没法查 → 未知。
+ * 帖子页（DECISIONS §133）用的是同一套规则，只多两样"X 不画线、但位置说明连着"的：回复区里头像上方没有连接线的，就是直接接在主帖下面；
+ * 主帖下面的回复区里有同一作者直接接着写的，就算主帖下面还连着。
  * 引用卡片另记一样（quote）：它和串帖、回复不互相排斥，徽章并排（DECISIONS §132）。
  * 有信号就算数（看到了就是看到了）；"没有"只有在查得了的时候才算数。
  * 连接线从相邻卡片对出来的（borrowedAbove / borrowedBelow）和自己测到的一样算数，只是依据里写明。
@@ -124,19 +145,26 @@ export function classifyXCard(s: XCardSignals): XCardVerdict {
   } else if (s.connectorAbove) basis.push(s.borrowedAbove ? '紧挨着的上一张卡片头像下方有连接线，连到这一张（这一张自己的头像上方没测到）' : '头像上方有连接线（接在上一条下面）');
   else if (s.connectorBelow) basis.push(s.borrowedBelow ? '紧挨着的下一张卡片头像上方有连接线，连着这一张（这一张自己的头像下方没测到）' : '头像下方有连接线（下面还连着帖子）');
   if (s.connectorAbove) basis.push(ABOVE_TEXT[s.aboveAuthor ?? 'unknown']);
-  if (s.connectorAbove && s.connectorBelow === null) basis.push('看不出头像下方有没有连接线');
+  // 帖子页的回复区：没有连接线的直接回复主帖；看不出有没有线的，也一定在回复某一条，只是不知道是哪一条
+  const inReplies = s.place === 'reply' && s.connectorAbove !== true;
+  if (inReplies) basis.push(...(xRepliesToFocal(s) ? ['在这一页主帖下面的回复区里，头像上方没有连接线：直接回复主帖', FOCAL_TEXT[s.aboveAuthor ?? 'unknown']] : ['在这一页主帖下面的回复区里（看不出头像上方有没有连接线，不知道回复的是哪一条）']));
+  if (s.connectorAbove && s.connectorBelow === null && !s.continued) basis.push('看不出头像下方有没有连接线');
+  if (s.continued) basis.push('这一页的主帖，下面的回复区里有同一作者自己接着写的');
   if (s.replyRow) basis.push('有回复对象行');
   if (s.quoteCard) basis.push('有内嵌的引用卡片');
 
   const layers = { repost: s.repostContext, quote: s.quoteCard };
-  if (s.connectorAbove && s.aboveAuthor === 'same') return { kind: s.connectorBelow ? 'thread-middle' : 'thread-tail', ...layers, basis };
-  if (s.replyRow || s.connectorAbove) return { kind: 'reply', ...layers, basis };
+  const above = s.connectorAbove || inReplies;
+  if (above && s.aboveAuthor === 'same') return { kind: s.connectorBelow || s.continued ? 'thread-middle' : 'thread-tail', ...layers, basis };
+  if (s.replyRow || above) return { kind: 'reply', ...layers, basis };
   if (s.quoteCard) return { kind: 'quote', ...layers, basis };
 
   const unsure: string[] = [];
   if (s.connectorAbove === null) unsure.push(DOUBT_TEXT[s.connectorDoubt || 'avatar']);
   if (!s.permalink) unsure.push('没有带发布时间的帖子链接（多半是广告）');
   if (s.strayContext) unsure.push('作者栏上方有一行认不出的提示（可能是转发提示）');
+  if (s.place === 'lost') unsure.push('没认出这一页的主帖，不知道这一条是不是对它的回复');
+  if (s.maskedAbove) unsure.push('这一页的主帖上面有一块不是帖子的东西（可能是看不到了的原帖）');
   if (unsure.length) return { kind: 'unknown', ...layers, basis: [...basis, ...unsure] };
   return { kind: 'standalone', ...layers, basis: [...basis, `没有${s.repostContext ? '' : '转发提示行、'}回复对象行、引用卡片，头像上方也没有连接线`] };
 }
@@ -292,10 +320,24 @@ function xPath(href: string, prefixes: readonly string[]): string | undefined {
   return prefix === undefined ? undefined : full.slice(prefix.length).replace(/\/+$/, '');
 }
 
-/** 这一页是不是时间线（只认首页时间线，见 X_CONTEXT.timelinePaths） */
+/** 这一页是不是首页时间线（见 X_CONTEXT.timelinePaths） */
 export function isXTimelineUrl(href: string, prefixes: readonly string[]): boolean {
   const path = xPath(href, prefixes);
   return path !== undefined && (X_CONTEXT.timelinePaths as readonly string[]).includes(path);
+}
+
+/** 徽章、解读、预览、藏广告工作的页面（DECISIONS §133）：首页时间线，或一条帖子自己的页面 */
+export type XPage =
+  | { kind: 'home' }
+  /** id = 网址里的那条帖子；viewer = 点开图片 / 视频的看图层（…/photo/1）：右边那一栏就是这条帖子的帖子页，底下还盖着原来那一页 */
+  | { kind: 'post'; id: string; viewer: boolean };
+
+/** 网址 → 是哪一种页面；别的页面（搜索、个人主页、书签、帖子的"查看引用"列表）返回 undefined */
+export function xPageOf(href: string, prefixes: readonly string[]): XPage | undefined {
+  if (isXTimelineUrl(href, prefixes)) return { kind: 'home' };
+  const path = xPath(href, prefixes);
+  const m = path === undefined ? null : /^[A-Za-z0-9_]{1,15}\/status\/(\d{5,25})(\/(?:photo|video)\/\d{1,2})?$/.exec(path);
+  return m?.[1] ? { kind: 'post', id: m[1], viewer: !!m[2] } : undefined;
 }
 
 /** 用户主页的链接 → 用户名（不带 @）；别的链接返回 undefined */
@@ -332,6 +374,20 @@ export function xLinkKind(href: string, prefixes: readonly string[]): '主页' |
   return xHandleFromHref(href, prefixes) ? '主页' : 'X 的其他页';
 }
 
+// ── 帖子页上一张卡片在哪儿（DECISIONS §133）──
+
+/** 主帖在列表里的位置（相对列表顶端，像素）；end = 回复区到哪儿为止（后面那一段有自己的标题，不是回复），没有就是没见到 */
+export interface XFocalSpot {
+  top: number;
+  end?: number;
+}
+
+/**
+ * 一张卡片在主帖下面的回复区里吗：在主帖之下、又在回复区结束之前。top = 这张卡片相对同一个列表顶端的位置。
+ * 主帖滚出去、被 X 拿掉之后靠记下来的位置认，所以比的是位置，不是页面上还剩哪几张。
+ */
+export const xInReplies = (top: number, spot: XFocalSpot | undefined): boolean => !!spot && top > spot.top && (spot.end === undefined || top < spot.end);
+
 // ── 串帖里带上哪几条 ──
 
 /** 时间线上按页面顺序排的一张卡片（只有判定相邻要用的几样） */
@@ -342,6 +398,15 @@ export interface XThreadCard {
   connectorBelow: boolean;
   /** 和上一张卡片在时间线上紧挨着（中间没有"显示更多"之类别的东西） */
   adjacentToPrev: boolean;
+  /** 帖子页上直接回复主帖的（X 不画线）：主帖是第几张；主帖现在不在页面上时是 null */
+  focal?: number | null;
+}
+
+/** 第 index 张接在哪一张下面：直接回复主帖的是主帖，别的是上面用连接线连着的那一张；没有、或不在页面上返回 undefined */
+export function xParentOf(cards: readonly XThreadCard[], index: number): number | undefined {
+  const me = cards[index];
+  if (me?.focal !== undefined) return me.focal ?? undefined;
+  return xLinked(cards[index - 1], me) ? index - 1 : undefined;
 }
 
 /** 两张卡片是不是用连接线连着：紧挨着，而且上面那张的头像下方有线、或下面那张的头像上方有线（一头测到就算，DECISIONS §122） */
@@ -379,18 +444,27 @@ export function pickThreadContext(cards: readonly XThreadCard[], index: number):
   const me = cards[index];
   const pick: XThreadPick = { before: [], after: [], parentMissing: false, nextMissing: false };
   if (!me) return pick;
-  const linked = (upper: number): boolean => xLinked(cards[upper], cards[upper + 1]);
   const same = (i: number): boolean => !!me.handle && cards[i]?.handle.toLowerCase() === me.handle.toLowerCase();
-  if (me.connectorAbove) {
-    if (linked(index - 1)) {
-      pick.parent = index - 1;
+  if (me.connectorAbove || me.focal !== undefined) {
+    const parent = xParentOf(cards, index);
+    if (parent === undefined) pick.parentMissing = true;
+    else {
+      pick.parent = parent;
       // 再往上：上一条也是同一作者时才接着找（"同一作者相邻的"）
-      for (let i = index - 2; same(index - 1) && i >= 0 && same(i) && linked(i) && pick.before.length < X_CONTEXT.maxThreadEachSide; i--) pick.before.unshift(i);
-    } else pick.parentMissing = true;
+      for (let i = same(parent) ? xParentOf(cards, parent) : undefined; i !== undefined && same(i) && pick.before.length < X_CONTEXT.maxThreadEachSide; i = xParentOf(cards, i)) pick.before.unshift(i);
+    }
   }
+  // 往下：接在这一条、或接在已经带上的某一条下面的，同一作者的（时间线上就是一条接一条连着的；主帖下面还有不画线、直接接着写的几条）
   if (me.connectorBelow) {
-    if (!linked(index)) pick.nextMissing = true;
-    for (let i = index + 1; i < cards.length && same(i) && linked(i - 1) && pick.after.length < X_CONTEXT.maxThreadEachSide; i++) pick.after.push(i);
+    const chain = new Set([index]);
+    pick.nextMissing = true;
+    for (let i = index + 1; i < cards.length; i++) {
+      const parent = xParentOf(cards, i);
+      if (parent === index) pick.nextMissing = false;
+      if (parent === undefined || !chain.has(parent) || !same(i) || pick.after.length >= X_CONTEXT.maxThreadEachSide) continue;
+      chain.add(i);
+      pick.after.push(i);
+    }
   }
   return pick;
 }
@@ -601,8 +675,10 @@ export const X_QUOTED_KINDS: readonly XQuotedKind[] = ['reply', 'thread-middle',
 export interface XDiagReport {
   /** 设置里开着 */
   enabled: boolean;
-  /** 这一页是首页时间线 */
+  /** 这一页是首页时间线，或一条帖子自己的页面（DECISIONS §133） */
   timeline: boolean;
+  /** 帖子页上的明细；首页时间线上是 null。focal = 认出了主帖；replies = 主帖下面回复区里的几张；direct = 其中没有连接线、按位置算直接回复主帖的几张 */
+  post: { focal: boolean; replies: number; direct: XAboveCounts } | null;
   /** 页面上的帖子卡片一共多少张（最外层的 <article>） */
   articles: number;
   /** 其中里面还套着一层 <article> 的（真实页面上的转帖和引用，DECISIONS §127） */
@@ -677,9 +753,11 @@ export function sanitizeXDiagReport(raw: unknown): XDiagReport | undefined {
   const doubt = group(connectors.doubt);
   const drawn = group(connectors.drawn);
   const ads = group(r.ads);
+  const post = group(r.post);
   return {
     enabled: r.enabled,
     timeline: r.timeline,
+    post: r.post && typeof r.post === 'object' ? { focal: post.focal === true, replies: count(post.replies), direct: above(post.direct) } : null,
     articles: count(r.articles),
     nested: count(r.nested),
     marked: count(r.marked),
@@ -714,8 +792,15 @@ export function sanitizeXDiagReport(raw: unknown): XDiagReport | undefined {
 export function xDiagSummary(d: XDiagReport): { ok: boolean; verdict: string; lines: string[] } {
   const lines: string[] = [];
   if (!d.enabled) return { ok: false, verdict: 'X 上下文解读在设置里关着（上面的勾没打）：页面脚本什么都不读，所以没有徽章。', lines };
-  if (!d.timeline) return { ok: false, verdict: '那个标签页现在不在首页时间线（x.com/home）上：徽章只加在首页时间线。', lines };
+  if (!d.timeline) return { ok: false, verdict: '那个标签页现在不在首页时间线（x.com/home）上，也不在某一条帖子的页面上：徽章只加在这两种页面。', lines };
   const failed = d.missing.author + d.missing.anchor + d.missing.error;
+  if (d.post) {
+    const n = d.post.direct;
+    lines.push(
+      `这一页是帖子页：${d.post.focal ? '认出了主帖' : '现在页面上没有认出主帖（可能滚出去了）'}；主帖下面回复区里的 ${d.post.replies} 张，其中没有连接线、按位置算直接回复主帖的 ${n.same + n.other + n.unknown} 张` +
+        `（主帖作者自己接着写的 ${n.same} 张，算串帖；别人的 ${n.other} 张、认不出主帖是谁发的 ${n.unknown} 张，都算回复）`,
+    );
+  }
   lines.push(`页面上的帖子卡片（<article>）：${d.articles} 张，其中带 X 的卡片标记的 ${d.marked} 张、里面还套着一层 <article> 的 ${d.nested} 张`);
   lines.push(`读出骨架的：${d.read} 张；读不出的：${failed} 张（认不出作者 ${d.missing.author}、找不到放徽章的位置 ${d.missing.anchor}、读的时候出错 ${d.missing.error}）`);
   lines.push(`作者怎么认的：X 的作者栏标记 ${d.author.mark} 张，帖子链接 ${d.author.link} 张`);

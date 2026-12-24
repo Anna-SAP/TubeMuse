@@ -17,6 +17,7 @@ import { E2E_CLIENT_SECRET, PORT, dubTranscribes, startMockServer } from '../moc
 import { SUNO_SONGS } from '../suno-pages.mjs';
 import { QQ_MUSIC_SONGS, qqMusicSongPath } from '../qqmusic-pages.mjs';
 import { X_ADS_HIDE, X_ADS_KEEP, X_ADS_PATH } from '../x-ads-page.mjs';
+import { X_POST_A, X_POST_PATHS } from '../x-post-pages.mjs';
 import { X_TL, X_TL_ALT, X_TL_ALT_PATH, X_TL_BARE, X_TL_BARE_PATH, X_TL_CONV, X_TL_CONV_PATH, X_TL_PATH } from '../x-timeline-pages.mjs';
 import { MUSE_APP_PATH, MUSE_MAIN_LAST, MUSE_THREADS, MUSE_VISIBLE, museThreadPath } from '../muse-pages.mjs';
 import { findFirefox } from './find-firefox.mjs';
@@ -815,6 +816,10 @@ try {
   const storyX = await openActiveTab(`${MOCK}/xpage/elonmusk/status/2122810772967575759?s=20&t=sharerToken`);
   await b.switchTo(storyX);
   await b.waitFor(`document.querySelector('#story-main') && document.readyState === 'complete'`, { what: '仿 X 帖子页' });
+  // 帖子页上现在也有「X 上下文解读」的类型徽章（DECISIONS §133）：等它放好再清零，下面数的才只是读故事时的改动
+  await b.waitFor(`return !!document.querySelector('#story-main [data-tubemuse="x-context"]')`, { timeout: 15_000, what: '主帖上的类型徽章' });
+  await new Promise((r) => setTimeout(r, 1200));
+  await b.exec(`window.__mutations = 0; return true;`);
   await b.switchTo(handles.panel);
   await tap('[data-testid=story-read]');
   const storyPost = await b.waitFor(`return document.querySelector('[data-testid=story-post]')?.textContent || false`, { timeout: 15_000, what: '读到的主帖' });
@@ -981,6 +986,23 @@ try {
   check(Object.entries(adHeights).every(([id, h]) => (adIds.has(id) ? h === 0 : h > 100)) && (adHeights[X_ADS_KEEP.named.el] ?? 0) > 100, `Firefox 里广告藏了、别的都在：${JSON.stringify(adHeights)}`);
   await closeTab(xAdsTab);
 
+  console.log('\n[X 帖子页（DECISIONS §133）：主帖、直接回复、楼主接着写的、对话组各有徽章；回复区里的广告藏了]');
+  const xPostTab = await openActiveTab(`${MOCK}${X_POST_PATHS.a}`);
+  await b.switchTo(xPostTab);
+  const PA = X_POST_A;
+  // 虚拟列表只装眼前的几张：标签页的高度不够时，靠下的几张不在页面上，只核对开头的
+  const postBadges = /** @type {Record<string, string>} */ (
+    await b.waitFor(
+      `const out = {}; for (const a of document.querySelectorAll('article[id]')) out[a.id] = [...(a.querySelector('[data-tubemuse="x-context"]')?.shadowRoot?.querySelectorAll('.badge') ?? [])].map((x) => x.textContent).join('+'); return arguments[0].every((id) => out[id]) && document.getElementById(arguments[1])?.getBoundingClientRect().height === 0 ? out : false;`,
+      { args: [[PA.parent.el, PA.main.el, PA.r1.el, PA.g1.el, PA.g2.el], PA.ad.el], timeout: 15_000, what: '帖子页上的徽章，广告折叠' },
+    )
+  );
+  check(
+    postBadges[PA.parent.el] === '引用' && postBadges[PA.main.el] === '回复' && postBadges[PA.r1.el] === '回复' && postBadges[PA.g1.el] === '回复' && postBadges[PA.g2.el] === '回复',
+    `Firefox 里帖子页的原帖 / 主帖 / 直接回复 / 对话组：${[PA.parent, PA.main, PA.r1, PA.g1, PA.g2].map((c) => postBadges[c.el]).join(' / ')}；广告藏了`,
+  );
+  await closeTab(xPostTab);
+
   console.log('\n[自动字幕：设置页按 Firefox 写——浏览器识别只在本机、没有云端；本地翻译 Firefox 没有]');
   const OPENAI_KEY = 'e2e-openai-test-key-not-real';
   await b.switchTo(handles.options);
@@ -1005,7 +1027,8 @@ try {
   await b.waitFor(`[...document.querySelectorAll('button')].some((e) => e.textContent.includes('为这个视频生成字幕'))`, { what: '"为这个视频生成字幕"按钮' });
   await tapText('为这个视频生成字幕');
   await b.switchTo(bsub);
-  const chip = await b.waitFor(`return document.querySelector('[data-tubemuse="subtitles"]')?.shadowRoot?.querySelector('.status')?.textContent || document.querySelector('[data-tubemuse="subtitles"] .status')?.textContent || false`, { timeout: 15_000, what: '字幕层的状态' });
+  // 状态先是"准备中……"，查过本机模型才换成原因：等它换掉再核对
+  const chip = await b.waitFor(`const t = document.querySelector('[data-tubemuse="subtitles"]')?.shadowRoot?.querySelector('.status')?.textContent || document.querySelector('[data-tubemuse="subtitles"] .status')?.textContent || ''; return !!t && !t.includes('准备中') && t;`, { timeout: 15_000, what: '字幕层的状态' });
   check(String(chip).includes('本机语音模型') && String(chip).includes('OpenAI'), `播放器里说明原因与办法：${String(chip).slice(0, 70)}…`);
   await closeTab(bsub);
 

@@ -36,6 +36,10 @@ export async function story(t) {
 
   console.log('\n[故事：X 帖子页（用户给的例子）——只读这一条帖子和它引用的那一条]');
   const { page: xp } = await open(`${MOCK}/xpage/${STORY_X_POST.user}/status/${STORY_X_POST.id}?s=20&t=sharerToken`);
+  // 帖子页上现在也有「X 上下文解读」的类型徽章（DECISIONS §133）：等它放好再清零，下面数的才只是读故事时的改动
+  await xp.locator('#story-main [data-tubemuse="x-context"]').waitFor({ state: 'attached', timeout: 8000 });
+  await xp.waitForTimeout(1200);
+  await xp.evaluate(() => (/** @type {any} */ (window).__mutations = 0));
   await panel.getByTestId('story-read').click();
   await panel.getByTestId('story-page').waitFor({ timeout: 8000 });
   const post = await text('story-post');

@@ -29,8 +29,11 @@ import {
   xDiagSummary,
   xDiagText,
   xHandleFromHref,
+  xInReplies,
   xInterpretable,
   xLinkKind,
+  xPageOf,
+  xRepliesToFocal,
   xRepostNotice,
   xStatusHandleFromHref,
   xStatusIdFromAnyHref,
@@ -59,6 +62,9 @@ const NONE: XCardSignals = {
   connectorDoubt: '',
   permalink: true,
   strayContext: false,
+  place: '',
+  continued: false,
+  maskedAbove: false,
 };
 const sig = (over: Partial<XCardSignals>): XCardSignals => ({ ...NONE, ...over });
 const X = ['https://x.com/'];
@@ -159,7 +165,7 @@ describe('类型徽章：只凭 DOM 结构信号判定', () => {
   });
 
   it('信号里没有任何来自正文的东西；每种类型都有标签，悬停提示写明"只看页面结构"', () => {
-    expect(Object.keys(NONE).sort()).toEqual(['aboveAuthor', 'borrowedAbove', 'borrowedBelow', 'connectorAbove', 'connectorBelow', 'connectorDoubt', 'permalink', 'quoteCard', 'replyRow', 'repostContext', 'strayContext']);
+    expect(Object.keys(NONE).sort()).toEqual(['aboveAuthor', 'borrowedAbove', 'borrowedBelow', 'connectorAbove', 'connectorBelow', 'connectorDoubt', 'continued', 'maskedAbove', 'permalink', 'place', 'quoteCard', 'replyRow', 'repostContext', 'strayContext']);
     expect(X_KIND_LABEL).toEqual({ standalone: '独立帖', reply: '回复', quote: '引用', 'thread-middle': '串帖中段', 'thread-tail': '串帖续帖', unknown: '未知' });
     expect(X_THREAD_MIDDLE_HINT).toBe('这是串帖中间一条');
     expect(xBadgeTitle(classifyXCard(sig({ quoteCard: true })))).toBe('TubeMuse：引用。只看页面结构，不看正文——有内嵌的引用卡片');
@@ -844,6 +850,7 @@ describe('X 上下文解读：检查 X 页面', () => {
   const report = (over: Partial<XDiagReport> = {}): XDiagReport => ({
     enabled: true,
     timeline: true,
+    post: null,
     articles: 8,
     nested: 2,
     marked: 8,
@@ -916,6 +923,7 @@ describe('X 上下文解读：检查 X 页面', () => {
     expect(d).toEqual({
       enabled: true,
       timeline: true,
+      post: null,
       articles: 12,
       nested: 4,
       marked: 0,
@@ -946,7 +954,7 @@ describe('X 上下文解读：检查 X 页面', () => {
     // 设置里关着、不在时间线上：不往下数
     expect(xDiagSummary(report({ enabled: false }))).toMatchObject({ ok: false, lines: [] });
     expect(xDiagSummary(report({ enabled: false })).verdict).toContain('设置里关着');
-    expect(xDiagSummary(report({ timeline: false })).verdict).toContain('不在首页时间线');
+    expect(xDiagSummary(report({ timeline: false })).verdict).toContain('不在首页时间线（x.com/home）上，也不在某一条帖子的页面上');
     // 一张卡片都没有
     const none = xDiagSummary(report({ articles: 0, marked: 0, read: 0, badges: 0 }));
     expect(none.ok).toBe(false);
@@ -1004,5 +1012,104 @@ describe('X 上下文解读：检查 X 页面', () => {
     expect(text.split('\n')[0]).toBe('TubeMuse 0.1.0.104「X 上下文解读」检查结果（不含帖子的文字、用户名和链接）');
     expect(text).toContain('卡片的结构摘要：\n── 第 1 张：读出来了\n<article role="none">');
     expect(xDiagText(report({ sample: '' }), '1')).not.toContain('结构摘要');
+  });
+});
+
+describe('帖子页（DECISIONS §133）', () => {
+  const X = ['https://x.com/'];
+
+  it('认得出首页时间线、帖子页和看图层；别的页面都不算', () => {
+    expect(xPageOf('https://x.com/home', X)).toEqual({ kind: 'home' });
+    expect(xPageOf('https://x.com/AndrewCurran_/status/2135810964352352256', X)).toEqual({ kind: 'post', id: '2135810964352352256', viewer: false });
+    expect(xPageOf('https://x.com/i/status/2135810964352352256/?s=20&t=abc#x', X)).toEqual({ kind: 'post', id: '2135810964352352256', viewer: false });
+    expect(xPageOf('https://x.com/a/status/2135810964352352256/photo/2', X)).toEqual({ kind: 'post', id: '2135810964352352256', viewer: true });
+    expect(xPageOf('https://x.com/a/status/2135810964352352256/video/1', X)).toMatchObject({ viewer: true });
+    for (const u of [
+      'https://x.com/a',
+      'https://x.com/search?q=a',
+      'https://x.com/a/status/2135810964352352256/quotes',
+      'https://x.com/a/status/2135810964352352256/analytics',
+      'https://x.com/a/status/2135810964352352256/photo/1/edit',
+      'https://x.com/a/status/abc',
+      'https://x.com/i/bookmarks',
+      'https://example.com/a/status/2135810964352352256',
+    ])
+      expect(xPageOf(u, X), u).toBeUndefined();
+  });
+
+  it('回复区：主帖之下、到下一段的标题为止；没见过主帖就说不出', () => {
+    expect(xInReplies(900, { top: 243 })).toBe(true);
+    expect(xInReplies(0, { top: 243 })).toBe(false);
+    expect(xInReplies(243, { top: 243 })).toBe(false);
+    expect(xInReplies(900, { top: 243, end: 2000 })).toBe(true);
+    expect(xInReplies(2100, { top: 243, end: 2000 })).toBe(false);
+    expect(xInReplies(900, undefined)).toBe(false);
+  });
+
+  it('回复区里没有连接线的：直接回复主帖，不标独立帖；主帖作者自己接着写的算串帖', () => {
+    const at = (over: Partial<XCardSignals>) => classifyXCard(sig({ place: 'reply', ...over }));
+    expect(xBadgeText(at({ aboveAuthor: 'other' }))).toBe('回复');
+    expect(at({ aboveAuthor: 'other' }).basis.join('；')).toContain('头像上方没有连接线：直接回复主帖；主帖是别人发的，这一条是对它的回复');
+    expect(xBadgeText(at({}))).toBe('回复');
+    expect(xBadgeText(at({ aboveAuthor: 'other', connectorBelow: true }))).toBe('回复');
+    expect(xBadgeText(at({ aboveAuthor: 'other', quoteCard: true }))).toBe('回复 + 引用');
+    expect(xBadgeText(at({ aboveAuthor: 'same' }))).toBe('串帖续帖');
+    expect(xBadgeText(at({ aboveAuthor: 'same', connectorBelow: true }))).toBe('串帖中段');
+    // 看不出有没有连接线：一定在回复某一条，只是不知道是哪一条；不当成直接回复主帖
+    const vague = sig({ place: 'reply', connectorAbove: null, connectorDoubt: 'suspect' });
+    expect(xRepliesToFocal(vague)).toBe(false);
+    expect(xBadgeText(classifyXCard(vague))).toBe('回复');
+    expect(classifyXCard(vague).basis.join('；')).toContain('不知道回复的是哪一条');
+    // 对话组里连着线的照原来的规则（§130、§132），不看主帖
+    expect(xRepliesToFocal(sig({ place: 'reply', connectorAbove: true }))).toBe(false);
+    expect(xBadgeText(at({ connectorAbove: true, connectorBelow: true, aboveAuthor: 'other' }))).toBe('回复');
+    expect(xBadgeText(at({ connectorAbove: true, aboveAuthor: 'same' }))).toBe('串帖续帖');
+    expect(at({ connectorAbove: true, aboveAuthor: 'other' }).basis.join('；')).not.toContain('主帖');
+  });
+
+  it('主帖：规则和时间线上一样；下面有作者自己接着写的就算下面还连着', () => {
+    const main = (over: Partial<XCardSignals>) => classifyXCard(sig({ place: 'focal', ...over }));
+    expect(xBadgeText(main({}))).toBe('独立帖');
+    expect(xBadgeText(main({ quoteCard: true }))).toBe('引用');
+    expect(xBadgeText(main({ connectorAbove: true, aboveAuthor: 'other' }))).toBe('回复');
+    expect(xBadgeText(main({ connectorAbove: true, aboveAuthor: 'other', continued: true }))).toBe('回复');
+    expect(xBadgeText(main({ connectorAbove: true, aboveAuthor: 'same' }))).toBe('串帖续帖');
+    expect(xBadgeText(main({ connectorAbove: true, aboveAuthor: 'same', continued: true }))).toBe('串帖中段');
+    // 串帖第一条：和时间线上一样，不是接着谁写的
+    expect(xBadgeText(main({ continued: true }))).toBe('独立帖');
+    // 上面那一块不是帖子（原帖看不到了）：不敢说是独立帖
+    expect(xBadgeText(main({ maskedAbove: true }))).toBe('未知');
+    expect(xBadgeText(main({ maskedAbove: true, replyRow: true }))).toBe('回复');
+  });
+
+  it('还没认出主帖：没有别的信号的标「未知」，不标独立帖', () => {
+    const lost = classifyXCard(sig({ place: 'lost' }));
+    expect(lost.kind).toBe('unknown');
+    expect(lost.basis.join('；')).toContain('没认出这一页的主帖');
+    expect(classifyXCard(sig({ place: 'lost', connectorAbove: true, aboveAuthor: 'other' })).kind).toBe('reply');
+  });
+
+  it('解读带上主帖：直接回复主帖的，父帖就是它，不管隔着几张', () => {
+    const c = (handle: string, above: boolean, below: boolean, focal?: number | null): XThreadCard => ({ handle, connectorAbove: above, connectorBelow: below, adjacentToPrev: true, ...(focal === undefined ? {} : { focal }) });
+    // 原帖 → 主帖（作者 me）｜别人、别人 → me、me、me → me
+    const cards = [c('root', false, true), c('me', true, true), c('a', false, false, 1), c('b', false, true, 1), c('me', true, false), c('ME', false, false, 1), c('me', false, true, 1), c('me', true, false)];
+    expect(pickThreadContext(cards, 2)).toEqual({ parent: 1, before: [], after: [], parentMissing: false, nextMissing: false });
+    expect(pickThreadContext(cards, 4)).toMatchObject({ parent: 3, before: [], after: [] });
+    // 主帖：上面是它回复的那一条，下面是作者自己直接接着写的（第 4 张接在别人下面，不算）
+    expect(pickThreadContext(cards, 1)).toEqual({ parent: 0, before: [], after: [5, 6, 7], parentMissing: false, nextMissing: false });
+    // 作者自己接着写的：上一条是主帖
+    expect(pickThreadContext(cards, 6)).toMatchObject({ parent: 1, after: [7] });
+    expect(pickThreadContext(cards, 7)).toMatchObject({ parent: 6, before: [1] });
+    // 主帖滚出去了：照实说没有
+    expect(pickThreadContext([c('a', false, false, null)], 0)).toMatchObject({ parentMissing: true });
+  });
+
+  it('检查结果多一行帖子页的明细；不像样的当 0', () => {
+    const raw = { enabled: true, timeline: true, articles: 5, read: 5, badges: 5, anchor: { group: 5 }, kinds: { reply: 5 }, post: { focal: true, replies: 4.5, direct: { same: 1, other: 2, unknown: 'x' }, extra: 1 } };
+    const d = sanitizeXDiagReport(raw)!;
+    expect(d.post).toEqual({ focal: true, replies: 4, direct: { same: 1, other: 2, unknown: 0 } });
+    expect(xDiagSummary(d).lines[0]).toBe('这一页是帖子页：认出了主帖；主帖下面回复区里的 4 张，其中没有连接线、按位置算直接回复主帖的 3 张（主帖作者自己接着写的 1 张，算串帖；别人的 2 张、认不出主帖是谁发的 0 张，都算回复）');
+    expect(xDiagSummary({ ...d, post: null }).lines.some((l) => l.includes('帖子页'))).toBe(false);
+    expect(xDiagSummary({ ...d, post: { focal: false, replies: 0, direct: { same: 0, other: 0, unknown: 0 } } }).lines[0]).toContain('没有认出主帖');
   });
 });
