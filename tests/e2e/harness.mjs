@@ -84,6 +84,8 @@ export async function launch() {
     }
     // X 的动图：跨站视频（实测真实页面就是 video.twimg.com 的地址，不是 blob:），在本地应答，绝不出网
     if (url === X_GIF_POST.src) return route.fulfill({ status: 200, contentType: 'video/webm', body: xGifBody });
+    // 「查 UD」（DECISIONS §138）：你点了才由浏览器开的标签页，不是扩展发的请求；在本地应答，绝不出网
+    if (url.startsWith('https://www.urbandictionary.com/define.php?term=')) return route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><link rel="icon" href="data:,"><title>UD</title>' });
     blocked.push(url);
     return route.abort();
   };

@@ -3,10 +3,12 @@
 // 为什么放在后台：语言包能不能用，Chrome 是按来源记的（没在这个来源下建过的一律答"要下载"）。后台和设置页是同一个来源，
 // 在设置页下载过，这里就答"可以用"；放在 x.com 的页面脚本里，设置页下载了也不算数。
 // 术语表（DECISIONS §135）每次现读：你刚存的一条，下一次译就用上。
+// 疑似俚语提醒（DECISIONS §138）也在这里判：译完拿原文和译文看一遍，只在本机，不发请求；术语表在后台，已经定过译法的词这里就能排除。
 // 语言包没下载时只如实回答，绝不在这里触发下载（translator.translate 先查状态，不是 available 就不创建）。
 
-import { sanitizeXSegments, sanitizeXTranslateTo, translateBlock, type XSegment, type XSegmentReply, type XTermFinder, type XTranslateReply } from '../core/x-translate';
+import { sanitizeXSegments, sanitizeXTranslateTo, translateBlock, xSlangLines, type XSegment, type XSegmentReply, type XTermFinder, type XTranslateReply } from '../core/x-translate';
 import { effectiveTerms, termFinder } from '../core/x-glossary';
+import { findXSlang, type XSlang } from '../core/x-slang';
 import type { AppContext } from './context';
 import { LocalTranslateError } from './local-translator';
 import { stores } from './repo';
@@ -21,9 +23,19 @@ export async function translateXPost(ctx: AppContext, raw: { segments?: unknown;
   for (const segment of sanitizeXSegments(raw.segments) ?? []) {
     const part = await translateSegment(ctx, segment, target, goOn, find);
     if (!part) return { dropped: 'superseded' };
-    parts.push(part);
+    const slang = part.ok && xContext.slangHint ? suspects(segment, target, part.text, find) : [];
+    parts.push(part.ok && slang.length ? { ...part, slang } : part);
   }
   return { parts };
+}
+
+/** 疑似俚语：只是附带的提示，判的时候出错就当没有，译文照给 */
+function suspects({ source, runs }: XSegment, target: string, translation: string, find: XTermFinder | undefined): XSlang[] {
+  try {
+    return findXSlang({ lines: xSlangLines(runs), source, target, translation, keeps: runs.flatMap((r) => (r.keep ? r.text : [])), find });
+  } catch {
+    return [];
+  }
 }
 
 async function translateSegment(ctx: AppContext, { source, runs }: XSegment, target: string, goOn: () => boolean, find: XTermFinder | undefined): Promise<XSegmentReply | undefined> {

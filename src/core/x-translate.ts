@@ -7,6 +7,7 @@
 
 import { X_TRANSLATE } from '../config/defaults';
 import { clip, dominantScript, wellFormed } from './text';
+import { sanitizeXSlang, type XSlang } from './x-slang';
 
 export const X_TRANSLATE_MSG = {
   /** 页面脚本 → 后台：译这几段 */
@@ -35,8 +36,8 @@ export type XTermFinder = (text: string) => { from: number; to: number; source: 
 /** 译文里的一截：第几个字到第几个字 */
 export type XMark = [from: number, to: number];
 
-/** 一块的结果。used / missed：术语表里的哪些词换上了 / 命中了但没换成（核对不过，这一行用了普通译文）；marks：换上的译法在译文里的位置（浮层拿来加底色）。no_api = 浏览器没有本机翻译；need_download = 语言包还没下载；unsupported = 浏览器说这一对用不了；failed = 译的时候出错 */
-export type XSegmentReply = { ok: true; text: string; used?: string[]; missed?: string[]; marks?: XMark[] } | { ok: false; reason: 'no_api' | 'need_download' | 'unsupported' | 'failed' };
+/** 一块的结果。used / missed：术语表里的哪些词换上了 / 命中了但没换成（核对不过，这一行用了普通译文）；marks：换上的译法在译文里的位置（浮层拿来加底色）；slang：原文里疑似俚语、机器多半译不准的词（DECISIONS §138，设置里开着才有）。no_api = 浏览器没有本机翻译；need_download = 语言包还没下载；unsupported = 浏览器说这一对用不了；failed = 译的时候出错 */
+export type XSegmentReply = { ok: true; text: string; used?: string[]; missed?: string[]; marks?: XMark[]; slang?: XSlang[] } | { ok: false; reason: 'no_api' | 'need_download' | 'unsupported' | 'failed' };
 
 /** 后台的回答。dropped：设置里关着（off），或同一个标签页又要译别的帖子了、这一条没译完（superseded） */
 export type XTranslateReply = { parts: XSegmentReply[] } | { dropped: 'off' | 'superseded' };
@@ -251,10 +252,11 @@ export function sanitizeXTranslateReply(raw: unknown, count: number): XTranslate
   const parts = Array.isArray(r.parts) ? (r.parts as unknown[]) : [];
   return {
     parts: Array.from({ length: count }, (_, i): XSegmentReply => {
-      const p = (parts[i] && typeof parts[i] === 'object' ? parts[i] : {}) as { ok?: unknown; text?: unknown; reason?: unknown; used?: unknown; missed?: unknown; marks?: unknown };
+      const p = (parts[i] && typeof parts[i] === 'object' ? parts[i] : {}) as { ok?: unknown; text?: unknown; reason?: unknown; used?: unknown; missed?: unknown; marks?: unknown; slang?: unknown };
       if (p.ok === true && typeof p.text === 'string') {
         const marks = sanitizeMarks(p.marks, p.text.length);
-        return { ok: true, text: p.text, ...withTerms(terms(p.used), terms(p.missed)), ...(marks.length ? { marks } : {}) };
+        const slang = sanitizeXSlang(p.slang);
+        return { ok: true, text: p.text, ...withTerms(terms(p.used), terms(p.missed)), ...(marks.length ? { marks } : {}), ...(slang.length ? { slang } : {}) };
       }
       return { ok: false, reason: REASONS.find((x) => x === p.reason) ?? 'failed' };
     }),
@@ -430,6 +432,9 @@ function linesOf(runs: readonly XRun[]): XRun[][] {
   }
   return lines;
 }
+
+/** 看俚语时的原文（DECISIONS §138）：一行一行，链接、@、# 各换成一个占位的字，前后的字不会连到一起 */
+export const xSlangLines = (runs: readonly XRun[]): string[] => linesOf(runs).map((line) => line.map((r) => (r.keep ? '\uFFFC' : r.text)).join(''));
 
 /** 找术语时看得到的原文：一行一行，链接、@、# 不算在内（要存一条术语时拿它核对，和翻译时找词看的是同一份） */
 export const xTermTexts = (runs: readonly XRun[]): string[] => linesOf(runs).flatMap((line) => line.flatMap((r) => (r.keep ? [] : r.text)));

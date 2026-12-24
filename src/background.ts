@@ -30,6 +30,8 @@ import { interpretXPost } from './services/x-context-service';
 import { translateXPost } from './services/x-translate-service';
 import { X_GLOSSARY_MSG } from './core/x-glossary';
 import { addTermFromTip, syncGlossary, type XGlossaryReply } from './services/x-glossary-service';
+import { X_SLANG_MSG, xSlangUrl, type XSlangReply } from './core/x-slang';
+import { explainXSlang } from './services/x-slang-service';
 import { X_AUTHOR_MSG } from './core/x-author';
 import { lookupXAuthor } from './services/x-author-service';
 import { ingestMuseSnapshot } from './services/muse-chats-service';
@@ -224,7 +226,7 @@ type XyzWindowResponse = ({ ok: true } & XyzWindowReply) | { ok: false; message:
 /** X 悬停翻译：各标签页要到第几条了（只译最新的那一条） */
 const xTranslateTurns = new Map<number, number>();
 
-chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: AuthConnectReply | XhsReply | BiliReply | BiliPubdateReply | BiliPartsReply | { lang?: string; note?: string } | XyzWindowResponse | XInterpretReply | XTranslateReply | XGlossaryReply) => void) => {
+chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: AuthConnectReply | XhsReply | BiliReply | BiliPubdateReply | BiliPartsReply | { lang?: string; note?: string } | XyzWindowResponse | XInterpretReply | XTranslateReply | XGlossaryReply | XSlangReply) => void) => {
   const m = msg as { type?: string; session?: unknown } | undefined;
   if (m?.type === AUTH_CONNECT_MESSAGE) {
     if (!fromExtensionPage(sender)) return false;
@@ -319,6 +321,19 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: Au
     if (!fromXPage(sender)) return false;
     addTermFromTip(ctx, m as { source?: unknown; target?: unknown; to?: unknown }).then(sendResponse, () => sendResponse({ ok: false, problem: '没存成，再点一次试试' }));
     return true;
+  }
+  // 疑似俚语（DECISIONS §138）：你点了某个词的「解释」——调一次解读用的大模型。只认注入 X 网页版的脚本发来的
+  if (m?.type === X_SLANG_MSG.explain) {
+    if (!fromXPage(sender)) return false;
+    keepAlive(() => explainXSlang(ctx, m as { word?: unknown; translation?: unknown; to?: unknown; input?: unknown })).then(sendResponse, () => sendResponse({ ok: false, message: '解释时出了意外错误', hint: '再点一次试试' }));
+    return true;
+  }
+  // 你点了「查 UD」：浏览器在旁边开一个标签页看这个词条。网址由后台拼，页面脚本只给词；扩展自己不向那个网站发请求
+  if (m?.type === X_SLANG_MSG.lookup) {
+    if (!fromXPage(sender)) return false;
+    const url = xSlangUrl((m as { word?: unknown }).word);
+    if (url) void chrome.tabs.create({ url, ...(sender.tab ? { index: sender.tab.index + 1, windowId: sender.tab.windowId } : {}) });
+    return false;
   }
   // 浮层里点了"去设置页"：打开设置页的悬停翻译那一块，带上缺的是哪种语言
   if (m?.type === X_TRANSLATE_MSG.settings) {
