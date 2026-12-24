@@ -298,9 +298,19 @@ export async function xPost(t) {
   console.log('\n[X 帖子页：设置里的几个开关在这里同样生效]');
   await go(P.a);
   await settle(nav, { [A.main.el]: '回复', [A.r1.el]: '回复' });
+  /** 勾 / 取消一项，等它写进设置再往下走：设置页的勾选框要等上一项存好、重画之后才认下一次点击 */
+  const toggle = async (/** @type {string} */ testId, /** @type {'enabled' | 'hideAds' | 'replyPreview'} */ key, /** @type {boolean} */ on) => {
+    await options.getByTestId(testId).setChecked(on);
+    await options.waitForFunction(
+      async ([k, v]) => (await /** @type {any} */ (globalThis).chrome.storage.local.get('settings')).settings?.xContext?.[/** @type {string} */ (k)] === v,
+      /** @type {[string, boolean]} */ ([key, on]),
+      { timeout: 5000 },
+    );
+    await options.waitForTimeout(100);
+  };
   await options.bringToFront();
-  await options.getByTestId('xcontext-hide-ads').uncheck();
-  await options.getByTestId('xcontext-preview').uncheck();
+  await toggle('xcontext-hide-ads', 'hideAds', false);
+  await toggle('xcontext-preview', 'replyPreview', false);
   await nav.bringToFront();
   await nav.waitForFunction((id) => (document.getElementById(id)?.getBoundingClientRect().height ?? 0) > 50, A.ad.el, { timeout: 8000 });
   check(true, '关掉"隐藏广告帖"：广告马上回来');
@@ -310,14 +320,14 @@ export async function xPost(t) {
   check((await nav.locator('.peek:popover-open').count()) === 0, '关掉"悬停预览原帖"：停上来什么都不弹');
   await nav.mouse.move(880, 5);
   await options.bringToFront();
-  await options.getByTestId('xcontext-hide-ads').check();
-  await options.getByTestId('xcontext-preview').check();
-  await options.getByTestId('xcontext-enabled').uncheck();
+  await toggle('xcontext-hide-ads', 'hideAds', true);
+  await toggle('xcontext-preview', 'replyPreview', true);
+  await toggle('xcontext-enabled', 'enabled', false);
   await nav.bringToFront();
   await nav.waitForFunction(() => document.querySelectorAll('[data-tubemuse]').length === 0, null, { timeout: 5000 });
   check(((await read(nav))[A.ad.el]?.height ?? 0) > 50, '整个关掉：徽章都拿走，广告也恢复');
   await options.bringToFront();
-  await options.getByTestId('xcontext-enabled').check();
+  await toggle('xcontext-enabled', 'enabled', true);
   await nav.bringToFront();
   is(await settle(nav, { [A.main.el]: '回复' }), A.main.el, '回复', '再打开：徽章回来');
   await quiet(nav, '跳转几次之后');
