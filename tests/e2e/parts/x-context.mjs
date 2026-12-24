@@ -3,6 +3,7 @@
 // 以及这一页的红线（只读：不点 X 的任何东西、不滚动、不往控制台写；不点「解读」就一个字都不发；抓不到结构时什么都不显示）。
 import { join } from 'node:path';
 import { check, FAKE_KEY, MOCK, shots } from '../harness.mjs';
+import { X_POST_PATHS } from '../x-post-pages.mjs';
 import { X_TL, X_TL_ALT, X_TL_ALT_PATH, X_TL_APPENDED, X_TL_BARE, X_TL_BARE_PATH, X_TL_CONV, X_TL_CONV_PATH, X_TL_CONV_REUSED, X_TL_NESTED, X_TL_NESTED_PATH, X_PEEK_ORIGIN, X_TL_PATH } from '../x-timeline-pages.mjs';
 
 /** @param {import('../harness.mjs').Harness} t */
@@ -332,15 +333,15 @@ export async function xContext(t) {
   });
   check(dom.onlyOurs && dom.outside === 0, '往页面里加的只有每张卡片里那一块（Shadow DOM），卡片之外什么都不加');
 
-  console.log('\n[X 上下文解读：片段录制用的那个首页（卡片没有操作栏）和帖子页上什么都不加]');
+  console.log('\n[X 上下文解读：片段录制用的那个首页（卡片没有操作栏）和帖子的「查看引用」列表上什么都不加（帖子页见 x-post）]');
   const feed = await open(`${MOCK}/xpage/home`);
   await feed.waitForTimeout(1200);
   check((await feed.locator(HOST).count()) === 0, '卡片骨架对不上（没有操作栏）：不显示徽章，不报错');
   await feed.close();
-  const status = await open(`${MOCK}/xpage/${X_TL.quote.user}/status/${X_TL.quote.id}`);
-  await status.waitForTimeout(1200);
-  check((await status.locator(HOST).count()) === 0, '帖子页不是时间线：什么都不加');
-  await status.close();
+  const quotes = await open(`${MOCK}${X_POST_PATHS.quotes}`);
+  await quotes.waitForTimeout(1200);
+  check((await quotes.locator('article').count()) > 0 && (await quotes.locator(HOST).count()) === 0, '不是首页时间线、也不是一条帖子自己的页面：有卡片也什么都不加');
+  await quotes.close();
 
   console.log('\n[X 上下文解读：在设置里关掉 → 页面上的徽章、按钮、结果全部拿走；再打开又回来]');
   await options.bringToFront();

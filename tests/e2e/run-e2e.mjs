@@ -32,10 +32,11 @@ import { voiceSwap } from './parts/voice-swap.mjs';
 import { xAds } from './parts/x-ads.mjs';
 import { xAuthor } from './parts/x-author.mjs';
 import { xContext } from './parts/x-context.mjs';
+import { xPost } from './parts/x-post.mjs';
 import { xyz } from './parts/xyz.mjs';
 
 /** @type {Record<string, (t: import('./harness.mjs').Harness) => Promise<void>>} */
-const PARTS = { core, subtitles, clips, emails, muse, 'muse-chats': museChats, settings, xyz, dub, 'dub-full': dubFull, story, bili, suno, qqmusic, favorites, today, 'voice-swap': voiceSwap, 'x-context': xContext, 'x-ads': xAds, 'x-author': xAuthor };
+const PARTS = { core, subtitles, clips, emails, muse, 'muse-chats': museChats, settings, xyz, dub, 'dub-full': dubFull, story, bili, suno, qqmusic, favorites, today, 'voice-swap': voiceSwap, 'x-context': xContext, 'x-ads': xAds, 'x-post': xPost, 'x-author': xAuthor };
 /** @type {Record<string, string[]>} */
 const SHARDS = JSON.parse(readFileSync(new URL('./shards.json', import.meta.url), 'utf8'));
 
