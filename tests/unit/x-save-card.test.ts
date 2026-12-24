@@ -4,7 +4,7 @@ import { X_SAVE } from '../../src/config/defaults';
 import type { XAuthorReply } from '../../src/core/x-author';
 import { xBadges } from '../../src/core/x-context';
 import { xPostedAt } from '../../src/core/x-reply-peek';
-import { breakLines, fitXCard, isRtl, layoutXCard, xSaveFileName, xSaveSections, xSaveText, type XSaveBlock, type XSaveInput } from '../../src/core/x-save-card';
+import { breakLines, fitXCard, isRtl, layoutXCard, splitGraphemes, xSaveFileName, xSaveSections, xSaveText, type XSaveBlock, type XSaveInput } from '../../src/core/x-save-card';
 
 const TZ = 'Asia/Shanghai';
 const AT = Date.UTC(2026, 11, 24, 17, 45, 10);
@@ -141,6 +141,19 @@ describe('折行', () => {
         expect(l, `${w}`).not.toMatch(/^[，。」）”、！—]/);
         expect(l, `${w}`).not.toMatch(/[「（“]$/);
       }
+  });
+  it('一小段一小段地切字，和一次切完结果一样：组合表情、国旗、附加符号都不切开', () => {
+    const whole = (s: string): string[] => Array.from(new Intl.Segmenter().segment(s), (x) => x.segment);
+    const mixed = '字a👩🏽‍💻👨‍👩‍👧‍👦🇸🇬🇨🇳👍🏽e\u0301한국어𠮷。'.repeat(30);
+    for (let i = 0; i < 40; i++) {
+      const s = 'x'.repeat(i) + mixed;
+      expect(splitGraphemes(s)).toEqual(whole(s));
+    }
+    // 一个字比一段还长；一连串国旗只有从头数才分得清哪两个是一对
+    const long = `👩${'\u200d👩'.repeat(400)}完`;
+    expect(splitGraphemes(long)).toEqual(whole(long));
+    expect(splitGraphemes('🇸🇬'.repeat(500))).toEqual(whole('🇸🇬'.repeat(500)));
+    expect(splitGraphemes('')).toEqual([]);
   });
   it('英文按词断，不切开单词；空格不带到下一行开头；原文的换行和空行留着', () => {
     expect(wrap('the quick brown fox', 5)).toEqual(['the quick', 'brown fox']);

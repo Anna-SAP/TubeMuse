@@ -175,6 +175,36 @@ export function xSaveSections(d: XSaveInput): XSaveBlock[] {
 // ── 折行 ──
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+
+/**
+ * 切成"看得见的一个字"。一小段一小段地切：旧一点的 V8（Node 20 那一代）切出来的每个字都带着一份完整的原文，
+ * 25,000 字的帖子一次切完要占 1 GB 多内存。每段最后一个字可能没完，留给下一段；一个字比一段还长时把这一段加长
+ */
+export function splitGraphemes(text: string): string[] {
+  const out: string[] = [];
+  let at = 0;
+  let size = 256;
+  while (at < text.length) {
+    let end = Math.min(at + size, text.length);
+    // 不从一个代理对中间切开
+    if (end < text.length && /[\ud800-\udbff]/.test(text[end - 1]!)) end++;
+    const got: string[] = [];
+    for (const s of graphemes.segment(text.slice(at, end))) got.push(s.segment);
+    if (end < text.length) {
+      if (got.length < 2) {
+        size *= 2;
+        continue;
+      }
+      got.pop();
+    }
+    for (const g of got) {
+      out.push(g);
+      at += g.length;
+    }
+    size = 256;
+  }
+  return out;
+}
 /** 逐字可断的：汉字、假名、全角标点、表情 */
 const WIDE = /^(?:[\u2e80-\u312f\u3190-\u4dbf\u4e00-\u9fff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uffef]|[\u{1b000}-\u{1b16f}\u{20000}-\u{3fffd}]|\p{Emoji_Presentation}|\p{Extended_Pictographic}\ufe0f)/u;
 /** 不能放在行首的：收尾的标点、小假名、长音符 */
@@ -201,7 +231,7 @@ export function breakLines(text: string, width: number, measure: (s: string) => 
   const out: string[] = [];
   const fits = (s: string): boolean => measure(s.trimEnd()) <= width;
   for (const para of text.split('\n')) {
-    const chars = [...graphemes.segment(para)].map((s) => s.segment);
+    const chars = splitGraphemes(para);
     const chunks: string[] = [];
     chars.forEach((c, i) => {
       if (i && !breakable(chars[i - 1]!, c)) chunks[chunks.length - 1] += c;
@@ -225,12 +255,12 @@ export function breakLines(text: string, width: number, measure: (s: string) => 
         continue;
       }
       // 一截就比整行还宽：逐字放，放不下时退到最近一个能断的符号后面
-      for (const { segment: c } of graphemes.segment(start)) {
+      for (const c of splitGraphemes(start)) {
         if (!line || fits(line + c)) {
           line += c;
           continue;
         }
-        const now = [...graphemes.segment(line)].map((s) => s.segment);
+        const now = splitGraphemes(line);
         let cut = now.length;
         for (let i = now.length - 1; i >= now.length / 2; i--) {
           if (SOFT.test(now[i]!)) {
