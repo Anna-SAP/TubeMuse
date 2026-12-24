@@ -72,9 +72,28 @@ export async function xSlang(t) {
 
   console.log('\n[疑似俚语提醒：「查 UD」在新标签页打开那个词条]');
   await enter(X_TS.banger);
+  // 扩展新开的标签页，第一个请求赶在测试的网络护栏接上之前就发出去了，会真的连到 Urban Dictionary。
+  // 所以在后台把 tabs.create 包一层：记下扩展要开的网址和位置，照样开一个标签页，只是换成空白页，绝不出网。
+  await sw.evaluate(() => {
+    const g = /** @type {any} */ (globalThis);
+    g.__udCreate = g.chrome.tabs.create;
+    g.__ud = [];
+    g.chrome.tabs.create = (/** @type {any} */ props) => {
+      g.__ud.push(props);
+      return g.__udCreate.call(g.chrome.tabs, { ...props, url: 'about:blank' });
+    };
+    if (g.chrome.tabs.create === g.__udCreate) throw new Error('tabs.create 没有换成记录用的那一个');
+  });
   const [ud] = await Promise.all([context.waitForEvent('page'), btn(X_TS.banger, '查 UD').click()]);
-  await ud.waitForURL(/urbandictionary/, { timeout: 5000 });
-  check(ud.url() === 'https://www.urbandictionary.com/define.php?term=banger', `打开的网址：${ud.url()}`);
+  const opened = /** @type {any[]} */ (
+    await sw.evaluate(() => {
+      const g = /** @type {any} */ (globalThis);
+      g.chrome.tabs.create = g.__udCreate;
+      return g.__ud;
+    })
+  );
+  check(opened.length === 1 && opened[0].url === 'https://www.urbandictionary.com/define.php?term=banger', `只开一个标签页，网址：${opened.map((o) => o.url).join(' ')}`);
+  check(opened[0]?.index > 0 && typeof opened[0]?.windowId === 'number', `开在这个标签页的右边：index ${opened[0]?.index}`);
   await ud.close();
 
   console.log('\n[疑似俚语提醒：「解释」点了才问，连点、移开都不重复问；迟到的结果记着，再停上来就有]');
