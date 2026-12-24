@@ -11,6 +11,8 @@
 //    同源取一次这条回复自己的帖子页（x.com 上的 GET，不带任何帖子内容），从里面找出它接的那一条。设置里可以关掉。
 // 5. 隐藏广告帖（2026-12-24，DECISIONS §131）：没有帖子链接、而且作者栏右边有「广告」标记的卡片，整张折叠不占高度；两条缺一条都不藏。
 //    只给那一格加一条行内样式 display: none，不删、不改 X 的元素；卡片换成别的帖子、关掉开关、离开时间线时原样恢复。
+// 6. 悬停翻译（2026-12-24，DECISIONS §134）：鼠标在一张外文帖子的卡片上停满时间，旁边弹出正文的译文。计时和浮层在 x-hover-translate.ts，
+//    译的活在扩展后台用 Chrome 自带的本机翻译做，文字不离开这台电脑。设置里可以关掉。
 // 红线（构建时检查）：除了第 4 条那一处之外不发任何网络请求、不读写 Cookie / 页面存储、不点击或模拟点击 X 的任何按钮（不展开串帖、不点"显示更多"）、
 // 不滚动页面、不写扩展存储；写页面只用 createElement + textContent，自己的东西放在 Shadow DOM 里。
 // X 的页面结构会变：所有选择器集中在下面的 SEL；抓不到卡片骨架（作者、放徽章的位置）或读的时候出错，就不显示徽章，
@@ -87,6 +89,8 @@ import {
   type XPostText,
   type XThreadCard,
 } from '../core/x-context';
+import { sanitizeXTranslateDelay, sanitizeXTranslateTo, type XRun } from '../core/x-translate';
+import { HOVER_CSS, installHoverTranslate, type HoverCard } from './x-hover-translate';
 import { parseXReplyParent, xPeekImage, xPeekText, xPostedAt, type XPeekPost, type XPeekResult } from '../core/x-reply-peek';
 
 // ── 选择器：X 改版时只改这里 ──
@@ -226,6 +230,20 @@ function readText(el: Element | null | undefined): string {
     else if (!(n instanceof HTMLButtonElement)) n.childNodes.forEach(walk);
   };
   if (el) walk(el);
+  return out;
+}
+
+/** 同 readText，但链接（含 @提及、话题标签）单独成段、标上"原样留着"：悬停翻译用 */
+function readRuns(el: Element): XRun[] {
+  const out: XRun[] = [];
+  const walk = (n: Node): void => {
+    if (n instanceof HTMLAnchorElement) out.push({ text: readText(n), keep: true });
+    else if (n.nodeType === Node.TEXT_NODE) out.push({ text: n.nodeValue ?? '', keep: false });
+    else if (n instanceof HTMLImageElement) out.push({ text: n.alt, keep: false });
+    else if (n instanceof HTMLBRElement) out.push({ text: '\n', keep: false });
+    else if (!(n instanceof HTMLButtonElement)) n.childNodes.forEach(walk);
+  };
+  walk(el);
   return out;
 }
 
@@ -1133,12 +1151,15 @@ function keep<V>(map: Map<string, V>, key: string, value: V, max: number): void 
   }
 }
 
+/** 这条帖子自己的正文块；几个字的正文 X 不标语言，按样子找 */
+const bodyOf = (c: CardRead): Element | undefined =>
+  c.text ?? [...c.article.querySelectorAll(SEL.plainText)].find((e) => !(c.quote?.contains(e) ?? false) && !e.closest(`[${ATTR}]`) && !c.head.contains(e) && !(c.bar?.contains(e) ?? false) && follows(c.head, e) && !e.closest('a, button'));
+
 /** 一张卡片 → 预览要用的几样；读不到文字也没有图时返回 undefined（不拿空的当原帖） */
 function toPeekPost(c: CardRead): XPeekPost | undefined {
   if (!c.id || !c.author.handle) return undefined;
   const own = (e: Element): boolean => !(c.quote?.contains(e) ?? false) && !e.closest(`[${ATTR}]`) && !c.head.contains(e) && !(c.bar?.contains(e) ?? false);
-  const text = c.text ?? [...c.article.querySelectorAll(SEL.plainText)].find((e) => own(e) && follows(c.head, e) && !e.closest('a, button'));
-  const body = xPeekText(readText(text));
+  const body = xPeekText(readText(bodyOf(c)));
   const image = [...c.article.querySelectorAll<HTMLImageElement | HTMLVideoElement>(SEL.picture)]
     .filter(own)
     .map((e) => xPeekImage(e instanceof HTMLImageElement ? e.currentSrc || e.src : e.poster, X_MEDIA_ORIGINS))
@@ -1327,6 +1348,47 @@ function placePeek(): void {
   p.style.top = `${top}px`;
 }
 
+// ── 悬停翻译（DECISIONS §134）：这里只管认卡片、读正文，别的在 x-hover-translate.ts ──
+
+/** 事件路径 → 停在哪张帖子卡片上。停在我们自己的徽章、按钮、解读结果、预览上，和主帖的回复框里时不算（我们那一行的空白处算） */
+function hoveredCard(path: readonly EventTarget[]): HTMLElement | undefined {
+  const at = path[0];
+  if (!(at instanceof Element)) return undefined;
+  const host = path.find((e): e is HTMLElement => e instanceof HTMLElement && e.hasAttribute(ATTR));
+  if (host ? at !== host && !at.classList.contains('row') : !!at.closest(`[${ATTR}], ${SEL.composer}`)) return undefined;
+  return topCard(host ?? at);
+}
+
+function hoverCard(article: HTMLElement): HoverCard | 'wait' | undefined {
+  if (hiddenAds.has(article) || !pageCards().includes(article)) return undefined;
+  const c = readCard(article);
+  // 没有帖子链接的（广告）不译
+  if (!c?.id) return undefined;
+  const ui = [...article.querySelectorAll<HTMLElement>(`[${ATTR}="${HOST}"]`)].map((h) => uis.get(h)).find((u) => !!u);
+  if (!ui || ui.id !== c.id || !ui.host.shadowRoot) return 'wait';
+  const body = (e: Element | undefined): HoverCard['post'] => e && { runs: readRuns(e), lang: e.getAttribute('lang') };
+  const text = bodyOf(c);
+  const quoted = c.quote && [...article.querySelectorAll(SEL.text)].find((e) => c.quote?.contains(e) && !e.closest(`[${ATTR}]`));
+  const { permalink, href } = c;
+  return {
+    id: c.id,
+    post: body(text),
+    quote: body(quoted),
+    quoteHandle: readPost(c, 'quote')?.author.handle ?? '',
+    truncated: !!article.querySelector(SEL.showMore),
+    texts: [text, quoted].filter((e): e is Element => !!e),
+    root: ui.host.shadowRoot,
+    intact: () => ui.host.isConnected && !!permalink && article.contains(permalink) && permalink.href === href,
+  };
+}
+
+const hover = installHoverTranslate({
+  settings: () => ({ on: !dead && settingsReady && alive() && settings.enabled && settings.hoverTranslate, to: settings.translateTo, delayMs: settings.translateDelayMs }),
+  cardAt: hoveredCard,
+  read: hoverCard,
+  busy: () => !!peeking,
+});
+
 // ── 页面上我们加的东西：每张卡片一个 Shadow DOM 宿主（徽章、提示、按钮、结果）──
 
 const CSS = `
@@ -1376,7 +1438,7 @@ button[disabled] { cursor: default; opacity: .6; }
 .panel a:hover { text-decoration: underline; }
 .panel a:focus-visible { outline: 2px solid #1d9bf0; outline-offset: 1px; }
 [hidden] { display: none !important; }
-`;
+${HOVER_CSS}`;
 
 interface Ui {
   host: HTMLElement;
@@ -1740,6 +1802,7 @@ function scan(): void {
   if (!settings.enabled || !currentPage()) {
     clearTimeout(peekTimer);
     closePeek();
+    hover.reset();
     return removeAll();
   }
   const changed = dirty;
@@ -1801,6 +1864,7 @@ function scan(): void {
   }
   // 预览开着的那张卡片滚没了、或换成了另一条帖子：收起来
   if (peeking && (!peeking.ui.host.isConnected || peeking.ui.id !== peeking.id || peeking.ui.badge.dataset.peek === undefined)) closePeek();
+  hover.sync();
   // 抓不到卡片骨架：不显示徽章（原来有的拿掉）
   for (const article of articles) {
     if (shownIn.has(article)) continue;
@@ -2118,6 +2182,7 @@ const observer = new MutationObserver((records) => {
     if (article) dirty.add(article);
   }
   if (!relevant) return;
+  hover.sync();
   syncAds();
   schedule();
 });
@@ -2128,6 +2193,7 @@ function teardown(): void {
   observer.disconnect();
   clearTimeout(settle);
   forgetPeeks();
+  hover.reset();
   syncAds();
   try {
     removeAll();
@@ -2139,8 +2205,11 @@ function teardown(): void {
 function applySettings(raw: unknown): void {
   const x = (raw as { xContext?: Partial<XContextSettings> } | undefined)?.xContext;
   settings = { ...DEFAULT_SETTINGS.xContext, ...(x && typeof x === 'object' ? x : {}) };
+  settings.translateTo = sanitizeXTranslateTo(settings.translateTo);
+  settings.translateDelayMs = sanitizeXTranslateDelay(settings.translateDelayMs);
   if (!settings.enabled || !settings.replyPreview) forgetPeeks();
   settingsReady = true;
+  hover.reset();
   syncAds();
   schedule(0);
 }

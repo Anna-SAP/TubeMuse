@@ -1,0 +1,69 @@
+// @ts-check
+// 悬停翻译（DECISIONS §134）用的仿 X 首页时间线：/xpage/home?tl=tr。卡片结构照登录后的真实页面（见 x-timeline-pages.mjs 的 X_TL_BARE）：
+// 没有任何 data-testid、没有 <time>；正文是 div[dir][lang]，很短的不带 lang；链接、@提及、话题标签是正文里的 <a>；引用是 role="link" 的块。
+// 时间线在页面左边、宽 600：窗口宽时右边放得下浮层，窄时放不下。
+
+export const X_TR_PATH = '/xpage/home?tl=tr';
+
+/** @typedef {{ id: string; el: string; user: string; name: string; lang?: string; html: string; quote?: { id: string; user: string; name: string; lang: string; text: string }; replyTo?: string }} TrCard */
+const a = (/** @type {string} */ text, /** @type {string} */ path) => `<a href="/xpage/${path}">${text}</a>`;
+
+/** @satisfies {Record<string, TrCard>} */
+export const X_TR = {
+  en: { id: '2130000000000000701', el: 'tr-en', user: 'tr_english', name: 'English Author', lang: 'en', html: `<span>Models are getting &lt;b&gt;cheaper&lt;/b&gt;, says </span>${a('@some_lab', 'some_lab')}<span> today.\nSecond line.</span> ${a('#OpenWeights', 'hashtag/OpenWeights')} ${a('example.com/post…', 'link')}` },
+  zh: { id: '2130000000000000702', el: 'tr-zh', user: 'tr_chinese', name: '中文作者', lang: 'zh', html: '<span>这一条本来就是中文。</span>' },
+  short: { id: '2130000000000000703', el: 'tr-short', user: 'tr_short', name: 'Short', html: '<span>Ship it</span>' },
+  quote: { id: '2130000000000000704', el: 'tr-quote', user: 'tr_quoter', name: 'Quoter', lang: 'en', html: '<span>This is a big deal.</span>', quote: { id: '2130000000000000804', user: 'tr_quoted', name: '引用された人', lang: 'ja', text: 'これは引用の本文です。' } },
+  ja: { id: '2130000000000000705', el: 'tr-ja', user: 'tr_japanese', name: '日本の人', lang: 'ja', html: '<span>今日はいい天気ですね。</span>' },
+  slow: { id: '2130000000000000706', el: 'tr-slow', user: 'tr_slow', name: 'Slow', lang: 'en', html: '<span>SLOW post that takes a while.</span>' },
+  reply: { id: '2130000000000000707', el: 'tr-reply', user: 'tr_replier', name: 'Replier', lang: 'en', html: '<span>I agree with this one.</span>', replyTo: 'tr_origin' },
+};
+export const X_TR_REUSED = { id: '2130000000000000799', user: 'tr_reused', text: 'A different post now.' };
+
+const PIC = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
+
+/** @param {TrCard} c */
+function card(c) {
+  const link = (/** @type {string} */ inner) => `<a href="/xpage/${c.user}">${inner}</a>`;
+  const btn = (/** @type {string} */ label) => `<div><button aria-label="${label}" type="button"><span>1</span></button></div>`;
+  const q = c.quote;
+  return (
+    `<div><article role="none" id="${c.el}"><div class="row"><div class="left"><div class="pic"></div></div><div class="right"><div>` +
+    `<div class="headrow"><div class="head"><div><div>${link(`<img src="${PIC}" width="20" height="20">`)}</div><div><span>${link(`<div dir="ltr">${c.name}</div>`)}</span><span>${link(`<span dir="ltr">@${c.user}</span>`)}</span></div></div>` +
+    `<span><a href="/xpage/${c.user}/status/${c.id}">55分钟</a></span></div><div><button aria-label="更多" type="button">…</button></div></div>` +
+    (c.replyTo ? `<div>回复 <a href="/xpage/${c.replyTo}"><span dir="ltr">@${c.replyTo}</span></a></div>` : '') +
+    `<div dir="auto" class="text"${c.lang ? ` lang="${c.lang}"` : ''}>${c.html}</div></div>` +
+    (q ? `<div><div class="quote" role="link" tabindex="0"><div><div dir="ltr">${q.name}</div><span dir="ltr">@${q.user}</span><span>·</span><span>1小时</span></div><div dir="auto" lang="${q.lang}"><span>${q.text}</span></div></div></div>` : '') +
+    `<div><div role="group" class="actions">${btn('回复')}${btn('转帖')}${btn('喜欢')}</div></div></div></div></article></div>`
+  );
+}
+
+const STYLE = `
+body { margin: 0; font-family: system-ui, sans-serif; font-size: 15px; background: rgb(255, 255, 255); }
+#timeline { width: 600px; }
+article { display: block; padding: 12px 16px; border-bottom: 1px solid rgb(239, 243, 244); }
+.row { display: flex; } .left { width: 40px; margin-right: 8px; flex: none; } .right { flex: 1; min-width: 0; }
+.pic { width: 40px; height: 40px; border-radius: 50%; background-image: linear-gradient(#ccd, #ccd); }
+.headrow, .head, .head > div, .actions { display: flex; justify-content: space-between; gap: 4px; }
+.text { white-space: pre-wrap; } .quote { border: 1px solid rgb(207, 217, 222); border-radius: 16px; padding: 12px; margin-top: 12px; }
+#tail { height: 2000px; }
+`;
+
+const SCRIPT = `
+window.__nativeClicks = 0; window.__logs = 0;
+document.addEventListener('click', (e) => { if (!(e.target instanceof Element && e.target.closest('[data-tubemuse]'))) window.__nativeClicks++; }, true);
+for (const k of ['log', 'info', 'warn', 'error', 'debug']) { const orig = console[k]; console[k] = (...a) => { window.__logs++; orig.apply(console, a); }; }
+// X 复用元素：同一个 <article> 换成另一条帖子
+window.__reuse = (el, user, id, text) => { const art = document.getElementById(el);
+  art.querySelector('a[href*="/status/"]').setAttribute('href', '/xpage/' + user + '/status/' + id); art.querySelector('.text span').textContent = text; };
+`;
+
+export function xTranslatePage() {
+  return (
+    `<!doctype html><html><head><meta charset="utf-8"><title>主页 / X</title><style>${STYLE}</style></head>` +
+    `<body><div id="timeline">${Object.values(X_TR).map(card).join('')}</div><div id="tail"></div><script>${SCRIPT}</script></body></html>`
+  );
+}
+
+/** 「回复」预览会取一次那条回复自己的帖子页：给一页认不出会话数据的（预览照实写"原帖取不到"），别的路径不认 */
+export const xTranslateStatusPage = (/** @type {string} */ path) => (path === `/xpage/${X_TR.reply.user}/status/${X_TR.reply.id}` ? '<!doctype html><title>X</title>' : undefined);

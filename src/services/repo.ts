@@ -26,6 +26,7 @@ import { emptyVoiceSwapState, sanitizeVoiceSwapSettings, sanitizeVoiceSwapState,
 import { dubSubsKey, sanitizeDubSubStyle, sanitizeDubSubsDoc, type DubSubsDoc } from '../core/dub-subs';
 import { dubAsrKey, sanitizeDubAsrDoc, type DubAsrDoc } from '../core/dub-asr';
 import { normalizeZoom } from '../core/zoom';
+import { sanitizeXTranslateDelay, sanitizeXTranslateTo } from '../core/x-translate';
 import type {
   Adjustment,
   ClusterState,
@@ -157,7 +158,7 @@ export function mergeSettings(stored: unknown): Settings {
     dub: { ...d.dub, ...(s.dub as object), originalDuckPct: sanitizeDuckPct(s.dub?.originalDuckPct), subtitles: sanitizeDubSubStyle(s.dub?.subtitles) },
     voiceSwap: sanitizeVoiceSwapSettings(s.voiceSwap),
     story: { ...d.story, ...(s.story as object) },
-    xContext: { ...d.xContext, ...(s.xContext as object) },
+    xContext: { ...d.xContext, ...(s.xContext as object), translateTo: sanitizeXTranslateTo(s.xContext?.translateTo), translateDelayMs: sanitizeXTranslateDelay(s.xContext?.translateDelayMs) },
     ui: { ...d.ui, ...(s.ui as object), zoom: normalizeZoom(s.ui?.zoom) },
   } as Settings;
 }

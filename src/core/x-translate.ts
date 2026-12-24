@@ -1,0 +1,365 @@
+// X 帖子悬停翻译（2026-12-24 新增，见 DECISIONS §134）的纯逻辑：不碰页面、不调翻译接口，可以脱离浏览器单独测。
+// - 正文是什么语言、要不要译（planXTranslation）：先看 X 给正文标的 lang，没标或明显标错的按文字猜；和目标是同一种语言的不译。
+// - 哪些字原样留着：链接、@提及、话题标签。整句连着它们一起译（译得通顺），译完逐个核对还在不在；少了一个就改成按它们切开、分段译（translateRuns）。
+// - 浮层放哪儿（placeXTranslation）：卡片右边 → 左边 → 下面 → 上面；都放不下时找一处不盖正文、不压着鼠标的地方。
+// 帖子内容和页面脚本交来的消息都是不可信输入：全部当文字，长度和段数有上限。
+
+import { X_TRANSLATE } from '../config/defaults';
+import { clip, dominantScript, wellFormed } from './text';
+
+export const X_TRANSLATE_MSG = {
+  /** 页面脚本 → 后台：译这几段 */
+  translate: 'x-translate',
+  /** 页面脚本 → 后台：你点了浮层里的"去设置页" */
+  settings: 'x-translate-settings',
+} as const;
+
+/** 正文里的一段：keep = 原样留着不译的（链接、@提及、话题标签） */
+export interface XRun {
+  text: string;
+  keep: boolean;
+}
+
+/** 要译的一块：这条帖子自己的正文，或它引用的那一条的 */
+export interface XSegment {
+  role: 'post' | 'quote';
+  /** 原文语言（Translator API 的代码） */
+  source: string;
+  runs: XRun[];
+}
+
+/** 一块的结果。no_api = 浏览器没有本机翻译；need_download = 语言包还没下载；unsupported = 浏览器说这一对用不了；failed = 译的时候出错 */
+export type XSegmentReply = { ok: true; text: string } | { ok: false; reason: 'no_api' | 'need_download' | 'unsupported' | 'failed' };
+
+/** 后台的回答。dropped：设置里关着（off），或同一个标签页又要译别的帖子了、这一条没译完（superseded） */
+export type XTranslateReply = { parts: XSegmentReply[] } | { dropped: 'off' | 'superseded' };
+
+// ── 语言 ──
+
+/** X 用的几个旧代码 / 挪威语的两种写法 → Translator API 的代码 */
+const LANG_ALIAS: Record<string, string> = { in: 'id', iw: 'he', nb: 'no', nn: 'no' };
+/** 不是语言：没认出来（und）、只有表情 / 链接 / 话题 / 提及 / 图片（X 的 q?? 和 zxx）、艺术字 */
+const NOT_A_LANG = /^(und|zxx|art|mul|mis|q[a-z]{2})$/;
+
+/** 页面上写的 lang → Translator API 的代码；没写、不是一种语言的返回 undefined */
+export function xLangCode(raw: string | null | undefined): string | undefined {
+  const lang = (raw ?? '').trim().toLowerCase();
+  const m = /^([a-z]{2,3})(?:[-_][a-z0-9-]+)*$/.exec(lang);
+  const base = m?.[1];
+  if (!base || NOT_A_LANG.test(base)) return undefined;
+  if (base === 'zh') return /hant|[-_](tw|hk|mo)\b/.test(lang) ? 'zh-Hant' : 'zh';
+  return LANG_ALIAS[base] ?? base;
+}
+
+const family = (code: string): string => code.split('-')[0]!;
+/** 是不是同一种语言（简体、繁体算同一种：看中文帖不用译） */
+export const sameXLang = (a: string, b: string): boolean => family(a) === family(b);
+
+/** 目标语言：只认支持的那几种，别的一律按默认的简体中文 */
+export const sanitizeXTranslateTo = (v: unknown): string => X_TRANSLATE.languages.find((l) => l === v) ?? 'zh';
+export const sanitizeXTranslateDelay = (v: unknown): number =>
+  typeof v === 'number' && Number.isFinite(v) ? Math.min(X_TRANSLATE.maxDelayMs, Math.max(X_TRANSLATE.minDelayMs, Math.round(v))) : 600;
+
+/** 语言的中文名；target = 当目标语言说（zh 要说清是简体） */
+export function xLangName(code: string, target = false): string {
+  if (code === 'zh') return target ? '简体中文' : '中文';
+  if (code === 'zh-Hant') return '繁体中文';
+  try {
+    return new Intl.DisplayNames(['zh-CN'], { type: 'language' }).of(code) ?? code;
+  } catch {
+    return code;
+  }
+}
+
+/** 只有一种（主要）语言在用的文字 → 语言 */
+const SCRIPTS: readonly [RegExp, string][] = [
+  [/\p{Script=Thai}/u, 'th'],
+  [/\p{Script=Hebrew}/u, 'he'],
+  [/\p{Script=Greek}/u, 'el'],
+  [/\p{Script=Devanagari}/u, 'hi'],
+  [/\p{Script=Bengali}/u, 'bn'],
+  [/\p{Script=Tamil}/u, 'ta'],
+  [/\p{Script=Telugu}/u, 'te'],
+  [/\p{Script=Kannada}/u, 'kn'],
+  [/[іїєґ]/iu, 'uk'],
+  [/\p{Script=Cyrillic}/u, 'ru'],
+  [/[پچژگ]/u, 'fa'],
+  [/\p{Script=Arabic}/u, 'ar'],
+];
+
+const count = (text: string, re: RegExp): number => text.match(re)?.length ?? 0;
+
+/**
+ * 一段文字是什么语言。X 标的 lang 为准，除了两种明显标错的：标着别的语言、其实是中文；标着中文、一个汉字都没有。
+ * 没标的按文字猜（guessed = true，界面上注明）。一个字母都没有时返回 undefined（没有可译的）。
+ */
+export function detectXLang(text: string, declared: string | null | undefined): { lang: string; guessed: boolean } | undefined {
+  if (!/\p{L}/u.test(text)) return undefined;
+  const lang = xLangCode(declared);
+  const han = count(text, /\p{Script=Han}/gu);
+  const kana = count(text, /[\p{Script=Hiragana}\p{Script=Katakana}]/gu);
+  const latin = count(text, /\p{Script=Latin}/gu);
+  if (lang && family(lang) === 'zh') {
+    if (han > 0) return { lang, guessed: false };
+  } else if (lang) {
+    // X 常把短的中文帖标成日语；日语里连着好几个汉字、一个假名都没有的很少见
+    const chinese = !kana && (lang === 'ja' ? han >= 6 : han >= 2 && han * 2 >= latin);
+    return chinese ? { lang: 'zh', guessed: true } : { lang, guessed: false };
+  }
+  const script = dominantScript(text);
+  if (script === 'kana') return { lang: 'ja', guessed: true };
+  if (script === 'hangul') return { lang: 'ko', guessed: true };
+  if (script === 'han') return { lang: 'zh', guessed: true };
+  const other = SCRIPTS.find(([re]) => re.test(text));
+  // 拉丁字母分不清是哪一种：时间线上绝大多数是英语
+  return { lang: other && count(text, /\p{L}/gu) > latin * 2 ? other[1] : 'en', guessed: true };
+}
+
+// ── 正文 → 几段 ──
+
+/** 没有做成链接的正文里，也按写法认出链接、@提及、话题标签 */
+const KEEP = /https?:\/\/[^\s<>"'，。！？；：、（）【】「」]+|(?<![\p{L}\p{N}_@.])@[A-Za-z0-9_]{1,15}(?![A-Za-z0-9_])|(?<![\p{L}\p{N}_&/])[#＃][\p{L}\p{N}\p{M}_]+/gu;
+
+function* splitKeeps(text: string): Generator<XRun> {
+  let from = 0;
+  for (const m of text.matchAll(KEEP)) {
+    if (m.index > from) yield { text: text.slice(from, m.index), keep: false };
+    yield { text: m[0], keep: true };
+    from = m.index + m[0].length;
+  }
+  if (from < text.length) yield { text: text.slice(from), keep: false };
+}
+
+/** 页面脚本读到的（链接元素已经标了 keep）→ 切好、有上限的几段；cut = 太长、后面的没要 */
+export function normalizeXRuns(raw: readonly XRun[]): { runs: XRun[]; cut: boolean } {
+  const runs: XRun[] = [];
+  let left: number = X_TRANSLATE.maxChars;
+  for (const r of raw) {
+    for (const piece of r.keep ? [r] : splitKeeps(r.text)) {
+      if (!piece.text) continue;
+      if (left <= 0 || runs.length >= X_TRANSLATE.maxRuns) return { runs, cut: true };
+      const text = wellFormed(clip(piece.text, left));
+      left -= text.length;
+      const last = runs.at(-1);
+      if (last && !piece.keep && !last.keep) last.text += text;
+      else runs.push({ text, keep: piece.keep });
+      if (text.length < piece.text.length) return { runs, cut: true };
+    }
+  }
+  return { runs, cut: false };
+}
+
+const prose = (runs: readonly XRun[]): string => runs.filter((r) => !r.keep).map((r) => r.text).join(' ');
+
+/** 页面脚本从卡片上读到的一块 */
+export interface XBody {
+  runs: readonly XRun[];
+  lang: string | null | undefined;
+}
+
+export interface XPlanPart {
+  role: 'post' | 'quote';
+  /** 要译的那一块；same = 引用的原帖本来就是目标语言，不用译 */
+  segment: XSegment | undefined;
+  source: string;
+  guessed: boolean;
+  cut: boolean;
+}
+
+/**
+ * 这条帖子要不要弹、译哪几块。看的是它自己的正文：和目标是同一种语言就不弹（引用的是外文也不弹）；没有可译的正文（只有图、链接、表情）时，
+ * 引用的那一条是外文才弹。目标是中文时就是"正文不是中文的才弹"。
+ */
+export function planXTranslation(post: XBody | undefined, quote: XBody | undefined, target: string): XPlanPart[] | undefined {
+  const part = (role: XPlanPart['role'], body: XBody | undefined): XPlanPart | undefined => {
+    if (!body) return undefined;
+    const { runs, cut } = normalizeXRuns(body.runs);
+    const found = detectXLang(prose(runs), body.lang);
+    if (!found) return undefined;
+    return { role, segment: sameXLang(found.lang, target) ? undefined : { role, source: found.lang, runs }, source: found.lang, guessed: found.guessed, cut };
+  };
+  const own = part('post', post);
+  if (own && !own.segment) return undefined;
+  const inner = part('quote', quote);
+  if (!own && !inner?.segment) return undefined;
+  return [own, inner].filter((p): p is XPlanPart => !!p);
+}
+
+/** 后台收到的几段：形状不对的整个不要 */
+export function sanitizeXSegments(raw: unknown): XSegment[] | undefined {
+  if (!Array.isArray(raw) || !raw.length || raw.length > 2) return undefined;
+  const out: XSegment[] = [];
+  for (const s of raw as unknown[]) {
+    const { role, source, runs } = (s && typeof s === 'object' ? s : {}) as Partial<Record<keyof XSegment, unknown>>;
+    const code = typeof source === 'string' ? xSourceCode(source) : undefined;
+    if ((role !== 'post' && role !== 'quote') || !code || !Array.isArray(runs)) return undefined;
+    const clean = (runs as unknown[]).flatMap((r) => {
+      const { text, keep } = (r && typeof r === 'object' ? r : {}) as Partial<Record<keyof XRun, unknown>>;
+      return typeof text === 'string' ? [{ text, keep: keep === true }] : [];
+    });
+    out.push({ role, source: code, runs: normalizeXRuns(clean).runs });
+  }
+  return out;
+}
+
+/** 一个像样的语言代码（设置页的网址、消息里带来的都过这一道） */
+export const xSourceCode = (v: unknown): string | undefined => (typeof v === 'string' && /^[a-z]{2,3}(-Hant)?$/.test(v) ? v : undefined);
+
+const REASONS = ['no_api', 'need_download', 'unsupported', 'failed'] as const;
+
+/** 页面脚本收到的回答；count = 问了几块。对不上的当出错 */
+export function sanitizeXTranslateReply(raw: unknown, count: number): XTranslateReply {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as { parts?: unknown; dropped?: unknown };
+  if (r.dropped === 'off' || r.dropped === 'superseded') return { dropped: r.dropped };
+  const parts = Array.isArray(r.parts) ? (r.parts as unknown[]) : [];
+  return {
+    parts: Array.from({ length: count }, (_, i): XSegmentReply => {
+      const p = (parts[i] && typeof parts[i] === 'object' ? parts[i] : {}) as { ok?: unknown; text?: unknown; reason?: unknown };
+      if (p.ok === true && typeof p.text === 'string') return { ok: true, text: p.text };
+      return { ok: false, reason: REASONS.find((x) => x === p.reason) ?? 'failed' };
+    }),
+  };
+}
+
+// ── 译一块 ──
+
+const hasLetters = (s: string): boolean => /\p{L}/u.test(s);
+
+/** 要原样留着的几处，在译文里是不是一处不少（长的先找，免得 @ab 顶了 @a 的数） */
+export function keepsAll(translated: string, keeps: readonly string[]): boolean {
+  let rest = translated;
+  for (const k of [...keeps].sort((a, b) => b.length - a.length)) {
+    const at = rest.indexOf(k);
+    if (at < 0) return false;
+    rest = `${rest.slice(0, at)}\u0000${rest.slice(at + k.length)}`;
+  }
+  return true;
+}
+
+/** 译一小段纯文字，前后的空白留着；没有字母的（标点、表情、数字）原样 */
+async function translatePiece(text: string, translate: (t: string) => Promise<string>): Promise<string> {
+  if (!hasLetters(text)) return text;
+  const [, head = '', body = '', tail = ''] = /^(\s*)([\s\S]*?)(\s*)$/.exec(text) ?? [];
+  return head + (await translate(body)).trim() + tail;
+}
+
+/** 译一行：开头、末尾要留着的（"@某某 …"、"… #话题 链接"）先放一边；中间的连着一起译，译丢了就切开分段译 */
+async function translateLine(line: readonly XRun[], translate: (t: string) => Promise<string>): Promise<string> {
+  const plain = (r: XRun): boolean => !r.keep && hasLetters(r.text);
+  const first = line.findIndex(plain);
+  if (first < 0) return line.map((r) => r.text).join('');
+  const last = line.findLastIndex(plain);
+  const join = (runs: readonly XRun[]): string => runs.map((r) => r.text).join('');
+  const middle = line.slice(first, last + 1);
+  const keeps = middle.filter((r) => r.keep).map((r) => r.text);
+  let out = await translatePiece(join(middle), translate);
+  if (!keepsAll(out, keeps)) {
+    out = '';
+    for (const r of middle) out += r.keep ? r.text : await translatePiece(r.text, translate);
+  }
+  return join(line.slice(0, first)) + out + join(line.slice(last + 1));
+}
+
+/** 按换行切成一行一行：一行一行译，原来的分段不乱 */
+function linesOf(runs: readonly XRun[]): XRun[][] {
+  const lines: XRun[][] = [[]];
+  for (const r of runs) {
+    r.text.split('\n').forEach((text, i) => {
+      if (i) lines.push([]);
+      if (text) lines.at(-1)!.push({ text, keep: r.keep });
+    });
+  }
+  return lines;
+}
+
+/** 译一块。translate 译一小段；goOn 返回 false（又要译别的帖子了）时停下，返回 undefined */
+export async function translateRuns(runs: readonly XRun[], translate: (t: string) => Promise<string>, goOn: () => boolean = () => true): Promise<string | undefined> {
+  const out: string[] = [];
+  for (const line of linesOf(runs)) {
+    if (!goOn()) return undefined;
+    out.push(await translateLine(line, translate));
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// ── 浮层放哪儿 ──
+
+export interface XRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+const G = X_TRANSLATE.gapPx;
+const clamp = (v: number, min: number, max: number): number => Math.max(min, Math.min(v, max));
+
+/** 卡片左右哪一侧放得下、浮层多宽。先定宽度才量得出高度，所以和 placeXTranslation 分两步 */
+export function xTranslationWidth(card: XRect, view: { width: number; height: number }): { side: 'right' | 'left' | 'none'; width: number } {
+  const right = view.width - card.right - G * 2;
+  const left = card.left - G * 2;
+  if (right >= X_TRANSLATE.minSideWidthPx) return { side: 'right', width: Math.min(right, X_TRANSLATE.maxWidthPx) };
+  if (left >= X_TRANSLATE.minSideWidthPx) return { side: 'left', width: Math.min(left, X_TRANSLATE.maxWidthPx) };
+  return { side: 'none', width: Math.min(view.width - G * 2, Math.max(X_TRANSLATE.minSideWidthPx, card.right - card.left)) };
+}
+
+/**
+ * 放在哪儿、最高多高（内容更高时浮层里滚动）。左右放得下：和正文顶端对齐。放不下（窄屏）：贴着卡片下面；下面不够高就贴着上面；
+ * 上下都不够（卡片比屏幕还高）：正文下面、正文上面、屏幕最下、最上，挑盖住正文最少、不压着鼠标、又不至于只剩一条缝的。
+ */
+export function placeXTranslation(p: { side: 'right' | 'left' | 'none'; width: number; height: number; card: XRect; text: readonly XRect[]; pointer: { x: number; y: number }; view: { width: number; height: number } }): { left: number; top: number; maxHeight: number } {
+  const { card, view, pointer } = p;
+  const room = view.height - G * 2;
+  if (p.side !== 'none') {
+    const maxHeight = room;
+    const want = p.text[0]?.top ?? card.top;
+    return { left: p.side === 'right' ? card.right + G : card.left - G - p.width, top: clamp(want, G, Math.max(G, view.height - G - Math.min(p.height, maxHeight))), maxHeight };
+  }
+  const left = clamp(card.left, G, Math.max(G, view.width - G - p.width));
+  const below = view.height - G - (card.bottom + G);
+  const above = card.top - G * 2;
+  const least = Math.min(p.height, X_TRANSLATE.minHeightPx);
+  if (below >= p.height || (below >= least && below >= above)) return { left, top: Math.max(G, card.bottom + G), maxHeight: below };
+  if (above >= least) return { left, top: Math.max(G, card.top - G - Math.min(p.height, above)), maxHeight: above };
+  const texts = p.text.filter((r) => r.bottom > 0 && r.top < view.height);
+  const top = Math.min(...texts.map((r) => r.top), view.height);
+  const bottom = Math.max(...texts.map((r) => r.bottom), 0);
+  const spots: { y: (h: number) => number; max: number }[] = [
+    { y: () => bottom + G, max: view.height - bottom - G * 2 },
+    { y: (h) => top - G - h, max: top - G * 2 },
+    { y: (h) => view.height - G - h, max: room },
+    { y: () => G, max: room },
+    // 正文占满屏幕：退到鼠标的下面 / 上面
+    { y: () => pointer.y + G * 2, max: view.height - pointer.y - G * 3 },
+    { y: (h) => pointer.y - G * 2 - h, max: pointer.y - G * 3 },
+  ];
+  const [best] = spots
+    .filter((s) => s.max >= least)
+    .map((s) => {
+      const h = Math.min(p.height, s.max);
+      const y = clamp(s.y(h), G, Math.max(G, view.height - G - h));
+      const covered = texts.reduce((n, r) => n + Math.max(0, Math.min(r.bottom, y + h) - Math.max(r.top, y)), 0);
+      const onPointer = pointer.x >= left - G && pointer.x <= left + p.width + G && pointer.y >= y - G && pointer.y <= y + h + G;
+      return { top: y, maxHeight: s.max, cost: covered + (onPointer ? view.height * 2 : 0) + (h < p.height ? 1 + Math.max(0, X_TRANSLATE.comfortHeightPx - h) * 4 : 0) };
+    })
+    .sort((m, n) => m.cost - n.cost);
+  return { left, top: best?.top ?? G, maxHeight: best?.maxHeight ?? room };
+}
+
+// ── 界面上的话 ──
+
+/** 这一块没译成时怎么说（浮层里写，设置入口另放一个按钮）。firefox = 这是 Firefox 版 */
+export function xTranslateProblem(reason: Exclude<XSegmentReply, { ok: true }>['reason'], source: string, target: string, firefox: boolean): string {
+  const pair = `${xLangName(source)} → ${xLangName(target, true)}`;
+  switch (reason) {
+    case 'no_api':
+      return firefox ? 'Firefox 没有给扩展用的本机翻译接口，悬停翻译用不了。' : '这个浏览器没有自带的本机翻译（要电脑版 Chrome 138 或更新的版本），悬停翻译用不了。';
+    case 'need_download':
+      return `还没下载「${pair}」的本机语言包。悬停时不会自动下载，到设置页点一下就能启用。`;
+    case 'unsupported':
+      return (X_TRANSLATE.languages as readonly string[]).includes(source)
+        ? `Chrome 说「${pair}」现在用不了：可能是磁盘空间不够，或者这项功能被关掉了。`
+        : `Chrome 的本机翻译不支持「${pair}」。`;
+    case 'failed':
+      return '本机翻译没译成。移开再停上来会重试；一直这样就到设置页看看语言包。';
+  }
+}

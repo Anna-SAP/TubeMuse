@@ -18,6 +18,7 @@ import { SUNO_SONGS } from '../suno-pages.mjs';
 import { QQ_MUSIC_SONGS, qqMusicSongPath } from '../qqmusic-pages.mjs';
 import { X_ADS_HIDE, X_ADS_KEEP, X_ADS_PATH } from '../x-ads-page.mjs';
 import { X_POST_A, X_POST_PATHS } from '../x-post-pages.mjs';
+import { X_TR, X_TR_PATH } from '../x-translate-page.mjs';
 import { X_TL, X_TL_ALT, X_TL_ALT_PATH, X_TL_BARE, X_TL_BARE_PATH, X_TL_CONV, X_TL_CONV_PATH, X_TL_PATH } from '../x-timeline-pages.mjs';
 import { MUSE_APP_PATH, MUSE_MAIN_LAST, MUSE_THREADS, MUSE_VISIBLE, museThreadPath } from '../muse-pages.mjs';
 import { findFirefox } from './find-firefox.mjs';
@@ -1003,6 +1004,17 @@ try {
   );
   await closeTab(xPostTab);
 
+  console.log('\n[X 悬停翻译（DECISIONS §134）：Firefox 没有本机翻译接口——停上去照实说明并给设置入口，不静默]');
+  const xTrTab = await openActiveTab(`${MOCK}${X_TR_PATH}`);
+  await b.switchTo(xTrTab);
+  await b.waitFor(`return !!document.getElementById(arguments[0])?.querySelector('[data-tubemuse="x-context"]')?.shadowRoot?.querySelector('.badge')?.textContent;`, { args: [X_TR.en.el], timeout: 15_000, what: '卡片上的徽章' });
+  await b.hover(`#${X_TR.en.el} .text`);
+  const xTrTip = String(
+    await b.waitFor(`const t = document.getElementById(arguments[0])?.querySelector('[data-tubemuse="x-context"]')?.shadowRoot?.querySelector('.tip'); return t?.querySelector('[data-tip-problem="no_api"]') ? t.textContent : false;`, { args: [X_TR.en.el], timeout: 10_000, what: '悬停翻译的浮层' }),
+  );
+  check(xTrTip.includes('Firefox 没有给扩展用的本机翻译接口') && xTrTip.includes('去设置页'), `浮层照实说明：${xTrTip}`);
+  await closeTab(xTrTab);
+
   console.log('\n[自动字幕：设置页按 Firefox 写——浏览器识别只在本机、没有云端；本地翻译 Firefox 没有]');
   const OPENAI_KEY = 'e2e-openai-test-key-not-real';
   await b.switchTo(handles.options);
@@ -1012,6 +1024,7 @@ try {
   check(subSection.includes('只在本机识别') && !subSection.includes('没装时用 Chrome 云端识别'), '"浏览器识别"写明 Firefox 只在本机识别，不说"没装时用 Chrome 云端识别"');
   check(subSection.includes('本地语音包') || subSection.includes('本机语音模型'), '显示这个语言的本机语音模型状态');
   check((await b.exec(`return !!document.querySelector('[data-testid=local-translate-missing]')`)) === true && subSection.includes('Firefox 没有给扩展用的本地翻译接口'), '本地翻译：写明 Firefox 没有，第二行不会显示（不假装能翻）');
+  check((await b.exec(`return document.querySelector('[data-testid=xtranslate-missing]')?.textContent.includes('Firefox 没有给扩展用的本机翻译接口') ?? false`)) === true, '悬停翻译帖子：写明 Firefox 没有这种接口');
   check(((await text('#voice')) ?? '').includes('只在本机进行') && !((await text('#voice')) ?? '').includes('云端语音服务'), '"语音"一节写明 Firefox 只在本机识别');
   check(((await text('#egress')) ?? '').includes('extensions.allizom.org') && !((await text('#egress')) ?? '').includes('chromiumapp.org'), '网络说明里的授权回跳域名是 extensions.allizom.org');
 

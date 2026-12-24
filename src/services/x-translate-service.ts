@@ -1,0 +1,35 @@
+// X 帖子悬停翻译（2026-12-24 新增，见 DECISIONS §134）：鼠标在一张外文帖子上停满时间，页面脚本把正文（和引用的原文）交过来，
+// 这里用 Chrome 自带的本机翻译（Translator API，端侧模型）译好交回去。文字不离开这台电脑：不发网络请求、不调大模型、不存本机。
+// 为什么放在后台：语言包能不能用，Chrome 是按来源记的（没在这个来源下建过的一律答"要下载"）。后台和设置页是同一个来源，
+// 在设置页下载过，这里就答"可以用"；放在 x.com 的页面脚本里，设置页下载了也不算数。
+// 语言包没下载时只如实回答，绝不在这里触发下载（translator.translate 先查状态，不是 available 就不创建）。
+
+import { sanitizeXSegments, sanitizeXTranslateTo, translateRuns, type XSegment, type XSegmentReply, type XTranslateReply } from '../core/x-translate';
+import type { AppContext } from './context';
+import { LocalTranslateError } from './local-translator';
+import { stores } from './repo';
+
+/** goOn 返回 false：同一个标签页又要译别的帖子了，这一条停下不译完（不堆积） */
+export async function translateXPost(ctx: AppContext, raw: { segments?: unknown; to?: unknown }, goOn: () => boolean): Promise<XTranslateReply> {
+  const { xContext } = await stores.settings.read(ctx.kv);
+  if (!xContext.enabled || !xContext.hoverTranslate) return { dropped: 'off' };
+  const target = sanitizeXTranslateTo(raw.to);
+  const parts: XSegmentReply[] = [];
+  for (const segment of sanitizeXSegments(raw.segments) ?? []) {
+    const part = await translateSegment(ctx, segment, target, goOn);
+    if (!part) return { dropped: 'superseded' };
+    parts.push(part);
+  }
+  return { parts };
+}
+
+async function translateSegment(ctx: AppContext, { source, runs }: XSegment, target: string, goOn: () => boolean): Promise<XSegmentReply | undefined> {
+  const { translator } = ctx;
+  if (!translator) return { ok: false, reason: 'no_api' };
+  try {
+    const text = await translateRuns(runs, (t) => translator.translate({ source, target }, t), goOn);
+    return text === undefined ? undefined : { ok: true, text };
+  } catch (e) {
+    return { ok: false, reason: e instanceof LocalTranslateError ? e.reason : 'failed' };
+  }
+}

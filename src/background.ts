@@ -25,7 +25,9 @@ import { BILI_MSG, type BiliPartsReply, type BiliPubdateReply } from './core/bil
 import { applyBiliFromPage, lookupBiliParts, lookupBiliPubdates, type BiliReply } from './services/bili-service';
 import { MUSE_CHATS_MSG } from './core/muse-chats';
 import { X_CONTEXT_MSG, type XInterpretReply } from './core/x-context';
+import { X_TRANSLATE_MSG, xSourceCode, type XTranslateReply } from './core/x-translate';
 import { interpretXPost } from './services/x-context-service';
+import { translateXPost } from './services/x-translate-service';
 import { X_AUTHOR_MSG } from './core/x-author';
 import { lookupXAuthor } from './services/x-author-service';
 import { ingestMuseSnapshot } from './services/muse-chats-service';
@@ -191,7 +193,10 @@ let connecting: Promise<void> | undefined;
 let reminderTimer: ReturnType<typeof setTimeout> | undefined;
 type XyzWindowResponse = ({ ok: true } & XyzWindowReply) | { ok: false; message: string; hint?: string; wait?: boolean };
 
-chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: AuthConnectReply | XhsReply | BiliReply | BiliPubdateReply | BiliPartsReply | { lang?: string; note?: string } | XyzWindowResponse | XInterpretReply) => void) => {
+/** X 悬停翻译：各标签页要到第几条了（只译最新的那一条） */
+const xTranslateTurns = new Map<number, number>();
+
+chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: AuthConnectReply | XhsReply | BiliReply | BiliPubdateReply | BiliPartsReply | { lang?: string; note?: string } | XyzWindowResponse | XInterpretReply | XTranslateReply) => void) => {
   const m = msg as { type?: string; session?: unknown } | undefined;
   if (m?.type === AUTH_CONNECT_MESSAGE) {
     if (!fromExtensionPage(sender)) return false;
@@ -270,6 +275,22 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: Au
     if (!fromXPage(sender)) return false;
     keepAlive(() => lookupXAuthor(ctx, (m as { author?: unknown }).author, (m as { fresh?: unknown }).fresh === true)).then(sendResponse, () => sendResponse({ ok: false, message: '查作者背景时出了意外错误', hint: '再点一次试试' }));
     return true;
+  }
+  // X 帖子悬停翻译（DECISIONS §134）：用 Chrome 自带的本机翻译，文字不离开这台电脑。每个标签页只译最新要的那一条，前一条没译完就停下
+  if (m?.type === X_TRANSLATE_MSG.translate) {
+    const tabId = sender.tab?.id;
+    if (!fromXPage(sender) || tabId === undefined) return false;
+    const mine = (xTranslateTurns.get(tabId) ?? 0) + 1;
+    xTranslateTurns.set(tabId, mine);
+    const goOn = () => xTranslateTurns.get(tabId) === mine;
+    translateXPost(ctx, m as { segments?: unknown; to?: unknown }, goOn).then(sendResponse, () => sendResponse({ parts: [] }));
+    return true;
+  }
+  // 浮层里点了"去设置页"：打开设置页的悬停翻译那一块，带上缺的是哪种语言
+  if (m?.type === X_TRANSLATE_MSG.settings) {
+    if (!fromXPage(sender)) return false;
+    void chrome.tabs.create({ url: chrome.runtime.getURL(`options.html#${X_TRANSLATE_MSG.settings}=${xSourceCode((m as { source?: unknown }).source) ?? ''}`) });
+    return false;
   }
   // 小宇宙：收听记录（累计值，可重复上报）
   if (m?.type === XYZ_MSG.listen) {
@@ -355,6 +376,7 @@ function renderBadge(tabId: number): void {
 chrome.tabs.onRemoved.addListener((tabId) => {
   clipBadges.delete(tabId);
   dubBadges.delete(tabId);
+  xTranslateTurns.delete(tabId);
 });
 
 // 自动字幕：YouTube 播放页里的字幕脚本经长连接送来切好的音频片段，这里转写、翻译后回传。
