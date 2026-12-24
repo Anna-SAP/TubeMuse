@@ -101,6 +101,8 @@ interface Showing {
   form: { save: () => void; cancel: () => void } | undefined;
   /** 刚在这里存下的词：重译回来没用上时说一声 */
   saved: string | undefined;
+  /** 刚点了保存：表单收起后浮层变矮、鼠标下面换成了别的东西，但鼠标没动。鼠标还在表单原来占的这块地方时，当作没离开 */
+  hold: XRect | undefined;
   box: XRect;
 }
 
@@ -195,7 +197,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
     const tip = document.createElement('div');
     tip.className = 'tip';
     tip.popover = 'manual';
-    showing = { article, card, key, to, plan, tip, parts: known === 'pending' ? undefined : known, orphaned: false, enter: undefined, patient: false, form: undefined, saved: undefined, box: { left: 0, top: 0, right: 0, bottom: 0 } };
+    showing = { article, card, key, to, plan, tip, parts: known === 'pending' ? undefined : known, orphaned: false, enter: undefined, patient: false, form: undefined, saved: undefined, hold: undefined, box: { left: 0, top: 0, right: 0, bottom: 0 } };
     card.root.append(tip);
     tip.showPopover();
     paint();
@@ -404,6 +406,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
           draft = { source: '', target: '' };
           mine.form = undefined;
           mine.saved = check.source;
+          mine.hold = within(mine.box, pointer) ? mine.box : undefined;
           // 术语表变了的通知可能先到（那时还在填，没有重译）、也可能后到：都只重译一次
           if (reply.rev !== rev) glossaryChanged(reply.rev);
           else if (showing === mine) again();
@@ -502,12 +505,38 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
   const real = (e: PointerEvent): boolean => e.isTrusted && e.pointerType !== 'touch' && deps.settings().on;
   const LISTEN = { capture: true, passive: true } as const;
 
+  /** 鼠标现在停在 path 上：在浮层里（或刚存完、还没动）就留着；换了卡片就收起来、重新计时 */
+  function enter(path: readonly EventTarget[]): void {
+    if (showing && (showing.form || path.includes(showing.tip) || (showing.hold && within(showing.hold, pointer)))) {
+      stay();
+      disarm();
+      over = undefined;
+      return;
+    }
+    const next = deps.cardAt(path);
+    if (showing) {
+      if (next === showing.article) stay();
+      else leave();
+    }
+    if (next === over) return;
+    over = next;
+    retries = 0;
+    if (next) arm();
+    else disarm();
+  }
+
   document.addEventListener(
     'pointermove',
     (e) => {
       if (!real(e)) return;
       pointer.x = e.clientX;
       pointer.y = e.clientY;
+      if (showing?.hold) {
+        if (within(showing.hold, pointer)) return;
+        showing.hold = undefined;
+        enter(e.composedPath());
+        return;
+      }
       // 浮层在卡片里面（卡片比屏幕还高）而鼠标移到了它下面：让开
       if (showing && !showing.enter && within(showing.box, pointer)) place('no');
       // 只有按钮点得到的浮层：鼠标正穿过它往按钮去，等着
@@ -524,23 +553,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
       if (!real(e)) return;
       pointer.x = e.clientX;
       pointer.y = e.clientY;
-      const path = e.composedPath();
-      if (showing && (showing.form || path.includes(showing.tip))) {
-        stay();
-        disarm();
-        over = undefined;
-        return;
-      }
-      const next = deps.cardAt(path);
-      if (showing) {
-        if (next === showing.article) stay();
-        else leave();
-      }
-      if (next === over) return;
-      over = next;
-      retries = 0;
-      if (next) arm();
-      else disarm();
+      enter(e.composedPath());
     },
     LISTEN,
   );

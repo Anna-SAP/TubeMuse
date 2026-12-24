@@ -205,6 +205,12 @@ export async function xGlossary(t) {
   await row('EA').waitFor({ timeout: 3000 });
   check((await tip(X_TG.ea).locator('[data-tip-unused]').count()) === 0 && ((await tip(X_TG.ea).locator('[data-tip-foot]').textContent()) ?? '').includes('按术语表：EA'), `校验过了才存、重译、用上：${await eaBody.textContent()}`);
 
+  await page.waitForTimeout(1200);
+  check((await eaBody.isVisible()) && (await page.locator('.tip').count()) === 1, '用鼠标点的保存、之后没动：表单收起、浮层变矮了也不跟着关，不弹别的帖子');
+  await away();
+  await page.waitForTimeout(400);
+  check((await page.locator('.tip').count()) === 0, '鼠标移开：照常收起');
+
   const bad = await openForm(X_TG.broken);
   await bad.source.fill('prompt');
   await bad.target.fill('提示');
