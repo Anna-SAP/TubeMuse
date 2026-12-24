@@ -355,12 +355,17 @@ export const DEFAULT_SETTINGS = {
    * 没有才由页面脚本向 x.com 取一次这条回复的帖子页（不带帖子内容、不用 Key、不走付费 API）；关掉后页面脚本一个请求都不发。
    * hideAds（2026-12-24 新增，用户要求，见 DECISIONS §131）：时间线上的广告卡整张折叠、不占高度。没有帖子链接、而且作者栏右边有「广告」标记，
    * 两条都满足才藏；关掉立即恢复。
+   * hoverTranslate（2026-12-24 新增，用户要求，见 DECISIONS §134）：鼠标在一张外文帖子的卡片上停一会儿，旁边弹出正文的译文。只用 Chrome 自带的
+   * 本机翻译，文字不离开电脑；关掉后不读、不译、不弹。translateTo 是译成哪种语言（Translator API 的代码），translateDelayMs 是停多久才弹。
    */
   xContext: {
     enabled: true,
     authorBackground: true,
     replyPreview: true,
     hideAds: true,
+    hoverTranslate: true,
+    translateTo: 'zh',
+    translateDelayMs: 600,
   },
   /**
    * 故事（2026-11-18 新增，用户要求，见 DECISIONS §88）：读你停留的新闻 / 帖子页面，联网调研它的来龙去脉。
@@ -1253,6 +1258,39 @@ export const STORAGE_LIMITS = {
   spendDaysKept: 7,
   /** 理解结果缓存多少句 */
   intentCacheKept: 30,
+} as const;
+
+/** X 帖子悬停翻译的内部参数（DECISIONS §134） */
+export const X_TRANSLATE = {
+  /**
+   * Chrome 的 Translator API 支持的语言（https://developer.chrome.com/docs/ai/translator-api 的名单，2026-12-24 核对；Chrome 说会变）。
+   * 设置页的"译成"从这里选；真正能不能译以浏览器自己答的为准，这份名单只用来把"不支持这种语言"和"这台电脑现在用不了"分开说
+   */
+  languages: ['zh', 'zh-Hant', 'en', 'ja', 'ko', 'es', 'fr', 'de', 'pt', 'it', 'ru', 'ar', 'nl', 'pl', 'tr', 'vi', 'id', 'th', 'hi', 'uk', 'sv', 'da', 'fi', 'no', 'cs', 'sk', 'sl', 'hu', 'ro', 'bg', 'hr', 'el', 'he', 'lt', 'bn', 'kn', 'mr', 'ta', 'te'],
+  /** 设置页默认列出的原文语言：时间线上最常见的几种，第一个是"一键启用"下载的那个；别的语言碰到时由浮层带过去 */
+  packSources: ['en', 'ja', 'ko', 'es', 'fr', 'de'],
+  /** 设置页"停多久才弹"给的选项（毫秒），和存着的值允许的范围 */
+  delayChoices: [300, 400, 600, 800, 1_000, 1_500, 2_000],
+  minDelayMs: 200,
+  maxDelayMs: 5_000,
+  /** 移开之后稍等一下再收：只在浮层里有东西可点、或要滚动着看时（来得及移进去）；平常移开立刻收 */
+  leaveMs: 250,
+  /** 徽章还没跟上（X 刚换了卡片）时再等几轮扫描 */
+  maxRetries: 4,
+  /** 一条帖子（正文 + 引用）最多译多少字；超出的不译并注明 */
+  maxChars: 4_000,
+  /** 一条帖子最多切成多少小段（链接、@提及、话题标签各算一段）：防着构造出来的正文 */
+  maxRuns: 400,
+  /** 译文在那个标签页的内存里最多留多少条 */
+  maxCached: 200,
+  /** 浮层：最宽多少；放在卡片左右时那一侧至少要有这么宽；最矮给多高（放不下时里面滚动）、矮于多少就尽量换个地方；离卡片和屏幕边多远 */
+  maxWidthPx: 380,
+  minSideWidthPx: 240,
+  minHeightPx: 96,
+  comfortHeightPx: 240,
+  gapPx: 8,
+  /** 语言包下载多久没有动静就算没成（有些浏览器会一直不应答） */
+  downloadStallMs: 180_000,
 } as const;
 
 /** X 时间线「上下文解读」的内部参数（DECISIONS §118） */

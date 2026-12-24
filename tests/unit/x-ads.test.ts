@@ -31,7 +31,7 @@ describe('隐藏广告帖：双信号', () => {
 describe('隐藏广告帖：设置', () => {
   it('默认开；以前存下的设置里没有这一项时也是开；关掉的留着', () => {
     expect(DEFAULT_SETTINGS.xContext.hideAds).toBe(true);
-    expect(mergeSettings({ xContext: { enabled: true, authorBackground: true, replyPreview: false } } as never).xContext).toEqual({ enabled: true, authorBackground: true, replyPreview: false, hideAds: true });
+    expect(mergeSettings({ xContext: { enabled: true, authorBackground: true, replyPreview: false } } as never).xContext).toEqual({ enabled: true, authorBackground: true, replyPreview: false, hideAds: true, hoverTranslate: true, translateTo: 'zh', translateDelayMs: 600 });
     expect(mergeSettings({ xContext: { hideAds: false } } as never).xContext.hideAds).toBe(false);
   });
 });

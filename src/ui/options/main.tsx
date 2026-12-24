@@ -28,6 +28,7 @@ import { appCtx, asAppError, requestYouTubeConnect, useLlmSpend, useQuota, useSt
 import { AuthAttemptNote, ErrorBox, Notice, QuotaMeter } from '../shared/components';
 import { HostAccessBanner } from '../shared/host-access';
 import { XContextDiag } from './XContextDiag';
+import { XHoverTranslate } from './XHoverTranslate';
 
 function Section({ title, children, id }: { title: string; children: ComponentChildren; id?: string }) {
   return (
@@ -967,7 +968,7 @@ function App() {
         </p>
         <label class="inline">
           <input type="checkbox" data-testid="xcontext-enabled" checked={settings.xContext.enabled} onChange={(e) => updateSection('xContext', { enabled: e.currentTarget.checked })} />
-          启用 X 上下文解读（关掉后页面上的徽章和「解读」按钮都拿掉，藏起来的广告帖恢复显示，脚本不再读时间线和帖子页）
+          启用 X 上下文解读（关掉后页面上的徽章和「解读」按钮都拿掉，藏起来的广告帖恢复显示，悬停翻译也停下，脚本不再读时间线和帖子页）
         </label>
         <label class="inline">
           <input
@@ -995,6 +996,7 @@ function App() {
         <p class="muted small" data-testid="xcontext-hide-ads-note">
           两条都满足才藏：卡片里没有带发布时间的帖子链接，而且作者栏右边、"…"按钮旁边写着「广告」（英文界面是 Ad 或 Promoted，日文界面是 広告 或 プロモーション）。只满足一条的不藏，也不加徽章；别的界面语言还没有把握，广告照旧显示。帖子的名字、正文、引用、链接卡片里出现"广告"不算。只是在你的页面上收起来，不点 X 的任何东西，不发请求。藏了几张，点下面的「检查 X 页面」看。
         </p>
+        <XHoverTranslate settings={settings.xContext} update={(patch) => updateSection('xContext', patch)} />
         <h3>作者背景（第四项，联网搜索）</h3>
         <p class="muted small" data-testid="xcontext-author-note">
           点「解读」时另外查这条帖子的作者：这个人是谁（公开的职业身份、所属机构或代表作）、在 X 上主要以什么出名、口碑如何（只写有出处的公开评价和有可靠报道的争议），作为第四项「作者背景」显示在三项解读下面，附最多 {X_CONTEXT.author.maxSources}{' '}
@@ -1109,6 +1111,7 @@ function App() {
           你点某一条的「解读」时，它读那一条的作者和正文，以及页面上已经有的引用原帖、回复对象、同一作者相邻的帖子，经扩展内部消息交给后台，由后台发给你选的大模型（{new URL(ENDPOINTS.anthropic).host} / {new URL(ENDPOINTS.openai).host}）。
           开着"作者背景"时，它另外把这条帖子作者的显示名和 @用户名交给后台，由大模型用服务方自带的联网搜索去查（搜索是服务方做的，扩展自己不连别的地址）；来源链接只在你点的时候由浏览器在新标签页打开。
           开着"悬停预览原帖"时，你的鼠标在「回复」徽章上停一会儿、而原帖没在这一页上显示过，它会向 x.com 同源取一次这条回复的帖子页（只有这一种请求，不带任何内容；原帖的第一张图由页面从 {X_MEDIA_ORIGINS[0]} 加载）。
+          开着"悬停翻译帖子"时，你的鼠标在一张外文帖子上停满时间，它读那一条的正文和引用的原文，经扩展内部消息交给后台，由后台用浏览器自带的本机翻译译好：文字不离开这台电脑，没有新的网络出口（语言包由 Chrome 自己下载，只在你点设置页的按钮时）。
           除此之外它自己不发任何网络请求，不点击 X 的任何按钮，不滚动页面，不读写 Cookie 与本地存储；扩展的后台和侧边栏不向 x.com 发任何请求（X 的数据仍只走官方 API）。
         </p>
         <p class="muted small">

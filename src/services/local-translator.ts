@@ -32,11 +32,16 @@ export class LocalTranslateError extends Error {
 
 interface TranslatorSession {
   translate(text: string): Promise<string>;
+  destroy?(): void;
+}
+
+interface DownloadMonitor {
+  addEventListener(type: 'downloadprogress', listener: (e: { loaded: number }) => void): void;
 }
 
 interface TranslatorApi {
   availability(o: { sourceLanguage: string; targetLanguage: string }): Promise<string>;
-  create(o: { sourceLanguage: string; targetLanguage: string }): Promise<TranslatorSession>;
+  create(o: { sourceLanguage: string; targetLanguage: string; monitor?: (m: DownloadMonitor) => void }): Promise<TranslatorSession>;
 }
 
 const api = () => (globalThis as { Translator?: TranslatorApi }).Translator;
@@ -89,4 +94,42 @@ export function chromeLocalTranslator(): LocalTranslator | undefined {
       return { ready: results.length - failed.length, failed };
     },
   };
+}
+
+/**
+ * 下载一对语言的语言包，带进度（设置页"悬停翻译"用，DECISIONS §134）。必须在按钮的点击事件里同步调用：Chrome 一次点击只准下载一对，
+ * 所以这里也只收一对。onProgress 给 0–1 的比例；stallMs 内没有动静（有的浏览器一直不应答）就算没成。
+ */
+export function downloadLanguagePack(pair: LanguagePair, onProgress: (ratio: number) => void, stallMs: number): Promise<void> {
+  const translator = api();
+  if (!translator) return Promise.reject(new LocalTranslateError('unsupported', '这个浏览器没有本机翻译'));
+  return new Promise((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const alive = (): void => {
+      clearTimeout(timer);
+      timer = setTimeout(() => reject(new LocalTranslateError('failed', '等了很久没有动静，可能是网络不通，或这个浏览器下载不了')), stallMs);
+    };
+    alive();
+    translator
+      .create({
+        ...options(pair),
+        monitor: (m) =>
+          m.addEventListener('downloadprogress', (e) => {
+            alive();
+            onProgress(Math.min(1, Math.max(0, Number(e.loaded) || 0)));
+          }),
+      })
+      .then((session) => {
+        // 只为了下载：后台要译的时候自己另建
+        session.destroy?.();
+        resolve();
+      })
+      .catch((e: unknown) => {
+        const name = e instanceof Error ? e.name : '';
+        const why =
+          name === 'NotAllowedError' ? '浏览器没有放行，再点一次按钮' : name === 'NotSupportedError' ? '浏览器说这一对语言现在用不了' : name === 'NetworkError' ? '下载中断了，检查网络后再点一次' : e instanceof Error ? e.message : String(e);
+        reject(new LocalTranslateError(name === 'NotSupportedError' ? 'unsupported' : 'failed', why));
+      })
+      .finally(() => clearTimeout(timer));
+  });
 }

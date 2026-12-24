@@ -183,6 +183,13 @@ export class Browser {
     await this.m.send('WebDriver:ElementClick', { id: el.value?.[ELEMENT] ?? el[ELEMENT] ?? el.value });
   }
 
+  /** 真的把鼠标移到一个元素中间并停在那里（可信的指针事件）。元素要在可见区域里 @param {string} css */
+  async hover(css) {
+    const el = await this.m.send('WebDriver:FindElement', { using: 'css selector', value: css });
+    const origin = { [ELEMENT]: el.value?.[ELEMENT] ?? el[ELEMENT] ?? el.value };
+    await this.m.send('WebDriver:PerformActions', { actions: [{ type: 'pointer', id: 'mouse', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerMove', duration: 50, origin, x: 0, y: 0 }] }] });
+  }
+
   /** 往输入框里打字（逐键输入，页面收到 input 事件） @param {string} css @param {string} text */
   async type(css, text) {
     const el = await this.m.send('WebDriver:FindElement', { using: 'css selector', value: css });
