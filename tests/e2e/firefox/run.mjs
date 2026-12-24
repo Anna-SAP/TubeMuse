@@ -1027,7 +1027,8 @@ try {
   await b.waitFor(`[...document.querySelectorAll('button')].some((e) => e.textContent.includes('为这个视频生成字幕'))`, { what: '"为这个视频生成字幕"按钮' });
   await tapText('为这个视频生成字幕');
   await b.switchTo(bsub);
-  const chip = await b.waitFor(`return document.querySelector('[data-tubemuse="subtitles"]')?.shadowRoot?.querySelector('.status')?.textContent || document.querySelector('[data-tubemuse="subtitles"] .status')?.textContent || false`, { timeout: 15_000, what: '字幕层的状态' });
+  // 状态先是"准备中……"，查过本机模型才换成原因：等它换掉再核对
+  const chip = await b.waitFor(`const t = document.querySelector('[data-tubemuse="subtitles"]')?.shadowRoot?.querySelector('.status')?.textContent || document.querySelector('[data-tubemuse="subtitles"] .status')?.textContent || ''; return !!t && !t.includes('准备中') && t;`, { timeout: 15_000, what: '字幕层的状态' });
   check(String(chip).includes('本机语音模型') && String(chip).includes('OpenAI'), `播放器里说明原因与办法：${String(chip).slice(0, 70)}…`);
   await closeTab(bsub);
 
