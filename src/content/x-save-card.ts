@@ -4,14 +4,15 @@
 // - 帖子、译文、大模型写的都用 fillText 一行一行当文字画，没有 HTML。
 // - 下载链接也不放进页面；整个脚本只有这一处 .click()（点的是我们自己的下载链接）和一处 .download（构建时检查）。
 
+import { X_TRANSLATE } from '../config/defaults';
 import { fitXCard, xSaveSections, type XDraw, type XSaveInput } from '../core/x-save-card';
 
 const FONT = 'system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
 
-type Palette = Record<'bg' | 'panel' | 'line' | Extract<XDraw, { kind: 'text' }>['tone'], string>;
+type Palette = Record<'bg' | 'panel' | 'line' | 'mark' | Extract<XDraw, { kind: 'text' }>['tone'], string>;
 /** 和解读区同一套颜色（见 x-context.ts 的 CSS）；底色跟 X 现在是深是浅 */
-const LIGHT: Palette = { bg: '#ffffff', panel: '#f1f4f6', line: '#d5dde3', text: '#0f1419', muted: '#536471', standalone: '#536471', unknown: '#536471', reply: '#1a8cd8', quote: '#7856ff', repost: '#008f5f', 'thread-middle': '#b5650b', 'thread-tail': '#b5650b' };
-const DARK: Palette = { bg: '#15181c', panel: '#1f2429', line: '#39424a', text: '#e7e9ea', muted: '#8b98a5', standalone: '#8b98a5', unknown: '#8b98a5', reply: '#1d9bf0', quote: '#a08bff', repost: '#00ba7c', 'thread-middle': '#e8a13a', 'thread-tail': '#e8a13a' };
+const LIGHT: Palette = { bg: '#ffffff', panel: '#f1f4f6', line: '#d5dde3', mark: X_TRANSLATE.markColor.light, text: '#0f1419', muted: '#536471', standalone: '#536471', unknown: '#536471', reply: '#1a8cd8', quote: '#7856ff', repost: '#008f5f', 'thread-middle': '#b5650b', 'thread-tail': '#b5650b' };
+const DARK: Palette = { bg: '#15181c', panel: '#1f2429', line: '#39424a', mark: X_TRANSLATE.markColor.dark, text: '#e7e9ea', muted: '#8b98a5', standalone: '#8b98a5', unknown: '#8b98a5', reply: '#1d9bf0', quote: '#a08bff', repost: '#00ba7c', 'thread-middle': '#e8a13a', 'thread-tail': '#e8a13a' };
 
 function draw(ctx: CanvasRenderingContext2D, items: readonly XDraw[], c: Palette): void {
   ctx.textBaseline = 'alphabetic';
@@ -26,8 +27,8 @@ function draw(ctx: CanvasRenderingContext2D, items: readonly XDraw[], c: Palette
     }
     ctx.beginPath();
     ctx.roundRect(it.x, it.y, it.w, it.h, it.r);
-    if (it.paint === 'panel' || it.r === 0) {
-      ctx.fillStyle = it.paint === 'panel' ? c.panel : c.line;
+    if (it.paint === 'panel' || it.paint === 'mark' || it.r === 0) {
+      ctx.fillStyle = it.paint === 'badge' ? c.line : c[it.paint];
       ctx.fill();
       continue;
     }

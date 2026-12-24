@@ -8,7 +8,7 @@
 //   套不套得上，套不上就地说明、不存（§136）；重译后没用上的也写明。译文里换上的译法加底色（§137，设置里能关）。填的时候浮层不自己收，打的字不传给 X（X 的单键快捷键不会被触发）。术语表一变——这里存的、设置页改的、别的电脑同步来的——译过的全部作废重译。
 // - 疑似俚语（DECISIONS §138）：后台译完顺手判出来的可疑词，在译文下面提醒一行，各带「查 UD」（后台开新标签页）和「解释」（点了才把这一条发给解读用的大模型）。
 //   解释按"帖子 + 目标语言 + 正文 + 词"记在内存里：连点、移开再停上来都不重复花钱，迟到的只画给它自己那一条。推荐译法看过、点了才存，走加术语的同一套核对。没有可疑词时浮层和原来一样。
-// - 解读「存为 PNG」（DECISIONS §139）要带上译文时，从这里拿已经译好的（translated）：只看内存里现成的，不为它去译；作废的条件和译文缓存一样。
+// - 解读「存为 PNG」（DECISIONS §139）要带上译文时，从这里拿已经译好的（translated）：只看内存里现成的，不为它去译；作废的条件和译文缓存一样。术语底色的位置也是同一份，「高亮术语」关着时不给。
 // - 「回复」徽章的原帖预览开着、或鼠标在 TubeMuse 自己的徽章和按钮上时不弹，两个浮层不会叠在一起。
 
 import { X_CONTEXT, X_GLOSSARY, X_SLANG, X_TRANSLATE } from '../config/defaults';
@@ -74,8 +74,8 @@ export const HOVER_CSS = `
 .tip p { margin: 0 0 6px; overflow-wrap: anywhere; }
 .tip p:last-child { margin-bottom: 0; }
 .tip .body { white-space: pre-line; }
-.tip .body mark { background: #fff3a3; color: inherit; border-radius: 3px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
-:host([data-theme="dark"]) .tip .body mark { background: rgba(255, 214, 51, .3); color: inherit; }
+.tip .body mark { background: ${X_TRANSLATE.markColor.light}; color: inherit; border-radius: 3px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+:host([data-theme="dark"]) .tip .body mark { background: ${X_TRANSLATE.markColor.dark}; color: inherit; }
 .tip .label { font-size: 12px; font-weight: 600; color: #536471; }
 .tip .body + .label, .tip .foot + .label { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(120, 134, 148, .3); }
 .tip .foot { font-size: 12px; color: #536471; }
@@ -662,7 +662,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
 
   /** 这一条现成的译文（译成现在选的那种语言的）；没译过、作废了就没有。只看内存，不去译 */
   function translated(id: string): XSavedTranslation | undefined {
-    const { on, to, slang } = deps.settings();
+    const { on, to, slang, highlight } = deps.settings();
     const m = on ? made.get(`${id}/${to}`) : undefined;
     if (!m) return undefined;
     const done: XPlanPart[] = [];
@@ -676,7 +676,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
       done.push(p);
       reply.used?.forEach((t) => used.add(t));
       reply.missed?.forEach((t) => missed.add(t));
-      return { role: p.role, text: reply.text };
+      return { role: p.role, text: reply.text, ...(highlight && reply.marks ? { marks: reply.marks } : {}) };
     });
     const doubt = slang ? suspects(m.parts).map((s) => `「${s.word}」`) : [];
     return {

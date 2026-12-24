@@ -1,6 +1,6 @@
 // @ts-check
 // X 解读「存为 PNG」（DECISIONS §139）：按钮只在点过「解读」之后才有，生成中、作者背景还在查、没解读成时点不了并说明；点了才在本机画图存下来，
-// 宽 1080、文件名按发布时间、深浅色跟着 X；译好的译文默认带、可以不带，没译过时不为它去译；存图不发任何请求、不碰 X 的东西。
+// 宽 1080、文件名按发布时间、深浅色跟着 X；译好的译文默认带、可以不带，没译过时不为它去译；术语底色和浮层里的一致（§140）；存图不发任何请求、不碰 X 的东西。
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { check, MOCK, shots } from '../harness.mjs';
@@ -36,12 +36,12 @@ export async function xSave(t) {
   const save = (/** @type {Card} */ c) => page.locator(`#${c.el} ${HOST} [data-save]`);
   const says = (/** @type {Card} */ c) => page.locator(`#${c.el} ${HOST} [data-save-says]`);
   const pick = (/** @type {Card} */ c) => page.locator(`#${c.el} ${HOST} label[data-save-translation]`);
-  /** 存一次：文件名、图的宽高和左上角的底色（在设置页里解码，不碰 X 的页面） */
-  const grab = async (/** @type {Card} */ c) => {
+  /** 存一次：文件名、图的宽高、左上角的底色、某种底色有几块（在设置页里解码，不碰 X 的页面） */
+  const grab = async (/** @type {Card} */ c, lit = [255, 243, 163]) => {
     const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 15000 }), save(c).click()]);
     const file = join(shots, `x-save-${Date.now()}.png`);
     await dl.saveAs(file);
-    const image = await options.evaluate(async (b64) => {
+    const image = await options.evaluate(async ({ b64, lit }) => {
       const img = new Image();
       img.src = `data:image/png;base64,${b64}`;
       await img.decode();
@@ -50,8 +50,33 @@ export async function xSave(t) {
       canvas.height = img.naturalHeight;
       const ctx = /** @type {CanvasRenderingContext2D} */ (canvas.getContext('2d'));
       ctx.drawImage(img, 0, 0);
-      return { width: canvas.width, height: canvas.height, corner: [...ctx.getImageData(2, 2, 1, 1).data] };
-    }, readFileSync(file).toString('base64'));
+      // 一条一条横着看：连着的几行里都有这种颜色的算一条；这一条里从上到下有过这种颜色的列连成几截，就是几块
+      // （字压在底色上，单看某一行会被笔画隔断；窄于 20 像素的不算，那是表情里碰巧同色的点）
+      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const [r = 0, g = 0, b = 0] = lit;
+      let marks = 0;
+      let cols = new Set();
+      for (let y = 0; y <= canvas.height; y++) {
+        const before = cols.size;
+        let any = false;
+        for (let x = 0; y < canvas.height && x < canvas.width; x++) {
+          const at = (y * canvas.width + x) * 4;
+          if (Math.abs((data[at] ?? 0) - r) > 2 || Math.abs((data[at + 1] ?? 0) - g) > 2 || Math.abs((data[at + 2] ?? 0) - b) > 2) continue;
+          any = true;
+          cols.add(x);
+        }
+        if (any || !before) continue;
+        for (let x = 0, len = 0; x <= canvas.width; x++) {
+          if (cols.has(x)) len++;
+          else {
+            if (len >= 20) marks++;
+            len = 0;
+          }
+        }
+        cols = new Set();
+      }
+      return { width: canvas.width, height: canvas.height, corner: [...ctx.getImageData(2, 2, 1, 1).data], marks };
+    }, { b64: readFileSync(file).toString('base64'), lit });
     return { name: dl.suggestedFilename(), ...image };
   };
 
@@ -91,29 +116,45 @@ export async function xSave(t) {
   console.log('\n[X 存为 PNG：悬停译好之后 → 默认勾上、带上译文；去掉勾就不带]');
   await page.locator(`#${X_SV.de.el} .text`).hover();
   await page.locator(`#${X_SV.de.el} ${HOST} [data-tip-part="quote"]`).waitFor({ timeout: 5000 });
+  const inTip = await page.locator(`#${X_SV.de.el} ${HOST} [data-tip-part] mark`).count();
   await page.locator(`#${X_SV.de.el} ${HOST} label[data-save-translation="ready"]`).waitFor({ timeout: 5000 });
   const n = (await asked()).length;
   const box = pick(X_SV.de).locator('input');
   check((await box.isChecked()) && (await box.isEnabled()) && (await pick(X_SV.de).textContent()) === '带上译文', '译好了：默认勾着');
   const withTr = await grab(X_SV.de);
   check(withTr.name === plain.name && withTr.height > plain.height + 150, `带译文的长一截：${withTr.height}（不带 ${plain.height}）`);
+  check(plain.marks === 0 && inTip === 2 && withTr.marks === inTip, `术语底色（§140）：和浮层里一样多、同一个颜色（浮层 ${inTip} 处，图里 ${withTr.marks} 处；没带译文的图 ${plain.marks} 处）`);
   await box.uncheck();
   const without = await grab(X_SV.de);
   check(without.height === plain.height && !(await box.isChecked()), `去掉勾：和没译过时一样高（${without.height}），存完勾还是去掉的`);
   await box.check();
+  const highlight = (/** @type {boolean} */ on) =>
+    panel.evaluate(async (want) => {
+      const { local } = /** @type {any} */ (globalThis).chrome.storage;
+      const { settings } = await local.get('settings');
+      await local.set({ settings: { ...settings, xContext: { ...settings.xContext, highlightTerms: want } } });
+    }, on);
+  await highlight(false);
+  await page.waitForTimeout(800);
+  const bare = await grab(X_SV.de);
+  check(bare.marks === 0 && bare.height === withTr.height, `「高亮术语」关着：图里也没有底色，排版一样（${bare.marks} 处，高 ${bare.height}）`);
+  await highlight(true);
+  await page.waitForTimeout(800);
   check((await asked()).length === n, '用的是现成的译文，没有再译');
 
   console.log('\n[X 存为 PNG：深色主题 → 深色底；收起解读 → 按钮跟着收起]');
   await page.evaluate(() => (document.body.style.backgroundColor = 'rgb(0, 0, 0)'));
   await page.locator(`#${X_SV.de.el} ${HOST}[data-theme="dark"]`).waitFor({ timeout: 5000 });
-  const dark = await grab(X_SV.de);
+  // 三成的黄叠在深色那一块的底色（#1f2429）上
+  const dark = await grab(X_SV.de, [98, 89, 44]);
   check(Math.max(...dark.corner.slice(0, 3)) < 40 && dark.height === withTr.height, `深色页面：深色底（${dark.corner}），排版一样`);
+  check(dark.marks === 2, `深色的图用深色那一份底色（${dark.marks} 处）`);
   await page.evaluate(() => (document.body.style.backgroundColor = 'rgb(255, 255, 255)'));
   await go(X_SV.de).click();
   await save(X_SV.de).waitFor({ state: 'hidden', timeout: 5000 });
   await go(X_SV.de).click();
   await save(X_SV.de).waitFor({ timeout: 5000 });
-  check(requests.length === before, `存了四张图、悬停译了一次：一个请求都没发（${requests.slice(before).map((r) => r.path).join(' ') || '无'}）`);
+  check(requests.length === before, `存了五张图、悬停译了一次：一个请求都没发（${requests.slice(before).map((r) => r.path).join(' ') || '无'}）`);
 
   console.log('\n[X 存为 PNG：原文就是中文的没有译文那一格；页面脚本造的点击不算；不往 X 的页面里放东西]');
   await go(X_SV.zh).click();

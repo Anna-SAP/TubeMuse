@@ -69,7 +69,7 @@ export function XHoverTranslate({ settings, update }: { settings: XContextSettin
       {!IS_FIREFOX && (
         <label class="inline">
           <input type="checkbox" data-testid="xtranslate-highlight" checked={settings.highlightTerms} disabled={off} onChange={(e) => update({ highlightTerms: e.currentTarget.checked })} />
-          高亮术语（译文里按下面的术语表换上的译法加浅黄底色；没换成的不加，照旧在浮层下面写明）
+          高亮术语（译文里按下面的术语表换上的译法加浅黄底色；没换成的不加，照旧在浮层下面写明；「存为 PNG」存下来的图也跟着这个开关）
         </label>
       )}
       {!IS_FIREFOX && (
