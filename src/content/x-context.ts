@@ -1383,7 +1383,7 @@ function hoverCard(article: HTMLElement): HoverCard | 'wait' | undefined {
 }
 
 const hover = installHoverTranslate({
-  settings: () => ({ on: !dead && settingsReady && alive() && settings.enabled && settings.hoverTranslate, to: settings.translateTo, delayMs: settings.translateDelayMs }),
+  settings: () => ({ on: !dead && settingsReady && alive() && settings.enabled && settings.hoverTranslate, to: settings.translateTo, delayMs: settings.translateDelayMs, highlight: settings.highlightTerms }),
   cardAt: hoveredCard,
   read: hoverCard,
   busy: () => !!peeking,

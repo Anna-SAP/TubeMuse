@@ -21,7 +21,7 @@ import {
   type XGlossaryState,
   type XTerm,
 } from '../../src/core/x-glossary';
-import { sanitizeXTranslateReply, translateBlock, xTermTexts, type XRun } from '../../src/core/x-translate';
+import { markedPieces, sanitizeXTranslateReply, translateBlock, xTermTexts, type XRun } from '../../src/core/x-translate';
 import type { AppContext } from '../../src/services/context';
 import { clearAll } from '../../src/services/data-service';
 import { stores } from '../../src/services/repo';
@@ -113,7 +113,7 @@ describe('保护、还原、退回普通译文', () => {
 
   it('译法直接夹在原文里一起译，译文里还在就用；中文两边不留空格', async () => {
     const r = await run([t('LLMs are bad at math')], () => '大语言模型 不擅长数学');
-    expect(r).toEqual({ text: '大语言模型不擅长数学', used: ['LLM'], asked: ['大语言模型 are bad at math'] });
+    expect(r).toEqual({ text: '大语言模型不擅长数学', used: ['LLM'], marks: [[0, 5]], asked: ['大语言模型 are bad at math'] });
   });
 
   it('术语在句首句尾：引号、句号跟着一起译，不留英文标点', async () => {
@@ -406,7 +406,7 @@ describe('两台电脑之间', () => {
     const ask = () => translateXPost(ctx, { segments: [{ role: 'post', source: 'en', runs: [{ text: 'Ship widgets', keep: false }] }], to: 'zh' }, () => true);
     expect(await ask()).toEqual({ parts: [{ ok: true, text: '发布小部件' }] });
     expect(await addTermFromTip(ctx, { source: 'widget', target: '甲乙', to: 'zh' })).toEqual({ ok: true, rev: 1 });
-    expect(await ask()).toEqual({ parts: [{ ok: true, text: '发布甲乙', used: ['widget'] }] });
+    expect(await ask()).toEqual({ parts: [{ ok: true, text: '发布甲乙', used: ['widget'], marks: [[2, 4]] }] });
     expect(await addTermFromTip(ctx, { source: '', target: { evil: 1 } })).toMatchObject({ ok: false });
     await stores.settings.update(ctx.kv, ctx.locker, (s) => ({ ...s, xContext: { ...s.xContext, hoverTranslate: false } }));
     expect(await addTermFromTip(ctx, { source: 'foo', target: '甲', to: 'zh' })).toMatchObject({ ok: false });
@@ -459,5 +459,46 @@ describe('浮层里存之前的核对（DECISIONS §136）', () => {
     for (const s of X_GLOSSARY.seeds) expect(checkTipTerm(s.source, s.target, { texts: [s.source], all: s.source, partial: false }), s.source).toEqual({ source: s.source, problems: [], warnings: [] });
     for (const t of ['EA', '有效利他主义', '有效利他主义（EA）', '有效利他主义（Effective Altruism）', '基于人类反馈的强化学习', 'レトリーバル・オーグメンテッド・ジェネレーション', 'altruismo eficaz']) expect(check('EA', t).warnings, t).toEqual([]);
     for (const t of ['这不过是 Anthropic 在有效利他主义（EA）思路驱动下的营销手段', '这都是营销计划，不是真的。', 'It is all part of the marketing plan of that company']) expect(check('EA', t).warnings, t).toHaveLength(1);
+  });
+});
+
+describe('译文里换上的译法在哪儿（DECISIONS §137）', () => {
+  const find = termFinder([own('LLM', '大语言模型'), own('AI agent', 'AI 智能体'), own('agent', '智能体'), own('token', 'token')]);
+  /** 译一遍，返回要加底色的那几截 */
+  const lit = async (runs: XRun[], reply: (s: string) => string): Promise<string[]> => {
+    const r = await translateBlock(runs, async (s) => reply(s), { find });
+    expect(markedPieces(r!.text, r!.marks ?? []).map((p) => p.text).join('')).toBe(r!.text);
+    return markedPieces(r!.text, r!.marks ?? []).filter((p) => p.mark).map((p) => p.text);
+  };
+  const t = (text: string): XRun => ({ text, keep: false });
+
+  it('几个术语、同一个术语几处：逐个标，长的不拆', async () => {
+    expect(await lit([t('An LLM runs an AI agent and another agent')], () => '大语言模型 运行 AI 智能体 和另一个 智能体，大语言模型 很忙')).toEqual(['大语言模型', 'AI 智能体', '智能体', '大语言模型']);
+  });
+
+  it('用占位符换回来的、保留英文的也标；英文只标整词', async () => {
+    expect(await lit([t('Each token costs money today')], (s) => (s.includes('ZQ1') ? '每个 ZQ1 今天都要花钱，tokenizer 不用' : '每个令牌今天都要花钱'))).toEqual(['token']);
+  });
+
+  it('没换成、退回普通译文的那一行不标；别的行照标，空行收拾掉以后位置还对', async () => {
+    const runs = [t('\n\n\nBROKEN agent here\n\n\n\nThe LLM reads')];
+    const r = await translateBlock(runs, async (s) => (s.startsWith('BROKEN') ? '坏掉的代理在这里' : '大语言模型 在读'), { find });
+    expect(r).toEqual({ text: '坏掉的代理在这里\n\n大语言模型在读', used: ['LLM'], missed: ['agent'], marks: [[10, 15]] });
+  });
+
+  it('链接、@、# 里正好有同样的字：不标', async () => {
+    expect(await lit([t('One token at '), { text: 'https://a.io/token', keep: true }, t(' and '), { text: '#token', keep: true }, t(' now')], (s) => (s.includes('ZQ1') ? '现在一个 ZQ1 在 https://a.io/token 和 #token' : '丢了'))).toEqual(['token']);
+  });
+
+  it('没有术语命中：不带位置', async () => {
+    expect(await translateBlock([t('Hello there')], async () => '你好', { find })).toEqual({ text: '你好' });
+  });
+
+  it('页面脚本收到的位置不可信：越界、倒着、重叠、不是数字的从那里起不要', () => {
+    const marks = (m: unknown): unknown => (sanitizeXTranslateReply({ parts: [{ ok: true, text: '一二三四五', marks: m }] }, 1) as { parts: { marks?: unknown }[] }).parts[0]!.marks;
+    expect(marks([[0, 2], [3, 5]])).toEqual([[0, 2], [3, 5]]);
+    for (const bad of [[[0, 2], [1, 3]], [[0, 2], [4, 9]], [[0, 2], [4, 4]], [[0, 2], ['3', 4]], [[0, 2], null], [[0, 2], [2.5, 3]]]) expect(marks(bad), JSON.stringify(bad)).toEqual([[0, 2]]);
+    expect(marks('x')).toBeUndefined();
+    expect(marks([[-1, 2]])).toBeUndefined();
   });
 });

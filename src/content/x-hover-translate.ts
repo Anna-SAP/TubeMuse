@@ -5,7 +5,7 @@
 // - 浮层放在这张卡片自己那块 Shadow DOM 里、用浏览器的顶层（popover）显示：不占位置，不改动 X 的元素；全部用文字写入。
 //   卡片被 X 拿走，浮层跟着没了；X 把同一个元素换成别的帖子时收起来——迟到的译文只画给它自己那一条。
 // - 「加术语」（DECISIONS §135）：译文下面的小按钮，点了在浮层里填原文词和译法，交给后台存进术语表，存好就按新术语重译。存之前先看这个词在眼前这条帖子里
-//   套不套得上，套不上就地说明、不存（§136）；重译后没用上的也写明。填的时候浮层不自己收，打的字不传给 X（X 的单键快捷键不会被触发）。术语表一变——这里存的、设置页改的、别的电脑同步来的——译过的全部作废重译。
+//   套不套得上，套不上就地说明、不存（§136）；重译后没用上的也写明。译文里换上的译法加底色（§137，设置里能关）。填的时候浮层不自己收，打的字不传给 X（X 的单键快捷键不会被触发）。术语表一变——这里存的、设置页改的、别的电脑同步来的——译过的全部作废重译。
 // - 「回复」徽章的原帖预览开着、或鼠标在 TubeMuse 自己的徽章和按钮上时不弹，两个浮层不会叠在一起。
 
 import { X_CONTEXT, X_GLOSSARY, X_TRANSLATE } from '../config/defaults';
@@ -13,6 +13,7 @@ import { hashString } from '../core/text';
 import { X_GLOSSARY_MSG, checkTipTerm } from '../core/x-glossary';
 import {
   X_TRANSLATE_MSG,
+  markedPieces,
   placeXTranslation,
   planXTranslation,
   sanitizeXTranslateReply,
@@ -47,7 +48,7 @@ export interface HoverCard {
 }
 
 export interface HoverDeps {
-  settings: () => { on: boolean; to: string; delayMs: number };
+  settings: () => { on: boolean; to: string; delayMs: number; highlight: boolean };
   /** 事件路径 → 停在哪张帖子卡片上；停在 TubeMuse 自己的东西、回复框上时没有 */
   cardAt: (path: readonly EventTarget[]) => HTMLElement | undefined;
   /** wait = 徽章那一块还没跟上，过一会儿再看；undefined = 这一张不归我们管 */
@@ -63,6 +64,8 @@ export const HOVER_CSS = `
 .tip p { margin: 0 0 6px; overflow-wrap: anywhere; }
 .tip p:last-child { margin-bottom: 0; }
 .tip .body { white-space: pre-line; }
+.tip .body mark { background: #fff3a3; color: inherit; border-radius: 3px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+:host([data-theme="dark"]) .tip .body mark { background: rgba(255, 214, 51, .3); color: inherit; }
 .tip .label { font-size: 12px; font-weight: 600; color: #536471; }
 .tip .body + .label, .tip .foot + .label { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(120, 134, 148, .3); }
 .tip .foot { font-size: 12px; color: #536471; }
@@ -261,7 +264,17 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
       if (orphaned) continue;
       if (!reply) out.push(line('foot', '正在用本机翻译…'));
       else if (reply.ok) {
-        const body = line('body', reply.text);
+        const body = line('body', '');
+        // 按术语表换上的译法加底色（§137）。每一截都当文字放进去；<mark> 不带边距，字的位置和不加时一样
+        for (const piece of markedPieces(reply.text, deps.settings().highlight ? (reply.marks ?? []) : [])) {
+          if (!piece.mark) {
+            body.append(piece.text);
+            continue;
+          }
+          const mark = document.createElement('mark');
+          mark.textContent = piece.text;
+          body.append(mark);
+        }
         body.lang = to === 'zh' ? 'zh-CN' : to;
         body.dataset.tipPart = p.role;
         out.push(body);
