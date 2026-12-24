@@ -204,11 +204,21 @@ function termPattern(source: string): string {
 /** 找词：不分大小写、整词；几个词叠在一起时长的优先（prompt engineering 不拆成 prompt）。没有条目时返回 undefined */
 export function termFinder(terms: readonly XTerm[]): XTermFinder | undefined {
   if (!terms.length) return undefined;
-  const sorted = [...terms].sort((a, b) => b.source.length - a.source.length);
-  const re = new RegExp(sorted.map((t) => `(${termPattern(t.source)})`).join('|'), 'giu');
+  const all = [...terms]
+    .sort((a, b) => b.source.length - a.source.length)
+    .map((term) => ({
+      term,
+      pattern: `(${termPattern(term.source)})`,
+      // 这几截都在原文里出现过，才轮到正则细看：几百条一起逐字试太慢。词尾的 y 复数会变成 ies，不拿它比
+      parts: term.source.toLowerCase().replace(/y$/, '').split(new RegExp(`(?:\\s|${HYPHENS})+`, 'u')).filter(Boolean),
+    }));
   return (text) => {
+    const low = text.toLowerCase();
+    const maybe = all.filter(({ parts }) => parts.every((p) => low.includes(p)));
+    if (!maybe.length) return [];
+    const sorted = maybe.map((m) => m.term);
+    const re = new RegExp(maybe.map((m) => m.pattern).join('|'), 'giu');
     const out: ReturnType<XTermFinder> = [];
-    re.lastIndex = 0;
     for (let m = re.exec(text); m; m = re.exec(text)) {
       const from = m.index;
       const to = from + m[0].length;
