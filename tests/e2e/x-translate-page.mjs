@@ -24,6 +24,7 @@ export const X_TG_PATH = '/xpage/home?tl=tg';
 export const X_TG = {
   llm: { id: '2130000000000000901', el: 'tg-llm', user: 'tg_llm', name: 'LLM Person', lang: 'fr', html: '<span>An LLM can run many agents.</span>' },
   broken: { id: '2130000000000000902', el: 'tg-broken', user: 'tg_broken', name: 'Broken', lang: 'fr', html: '<span>BROKEN prompt</span>' },
+  ea: { id: '2130000000000000903', el: 'tg-ea', user: 'tg_ea', name: 'EA Person', lang: 'fr', html: '<span>All part of the EA-fueled marketing plan.</span>' },
 };
 export const X_TR_REUSED = { id: '2130000000000000799', user: 'tr_reused', text: 'A different post now.' };
 
