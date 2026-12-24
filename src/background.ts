@@ -29,7 +29,7 @@ import { X_TRANSLATE_MSG, xSourceCode, type XTranslateReply } from './core/x-tra
 import { interpretXPost } from './services/x-context-service';
 import { translateXPost } from './services/x-translate-service';
 import { X_GLOSSARY_MSG } from './core/x-glossary';
-import { addTermFromTip, syncGlossary } from './services/x-glossary-service';
+import { addTermFromTip, syncGlossary, type XGlossaryReply } from './services/x-glossary-service';
 import { X_AUTHOR_MSG } from './core/x-author';
 import { lookupXAuthor } from './services/x-author-service';
 import { ingestMuseSnapshot } from './services/muse-chats-service';
@@ -224,7 +224,7 @@ type XyzWindowResponse = ({ ok: true } & XyzWindowReply) | { ok: false; message:
 /** X 悬停翻译：各标签页要到第几条了（只译最新的那一条） */
 const xTranslateTurns = new Map<number, number>();
 
-chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: AuthConnectReply | XhsReply | BiliReply | BiliPubdateReply | BiliPartsReply | { lang?: string; note?: string } | XyzWindowResponse | XInterpretReply | XTranslateReply) => void) => {
+chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: AuthConnectReply | XhsReply | BiliReply | BiliPubdateReply | BiliPartsReply | { lang?: string; note?: string } | XyzWindowResponse | XInterpretReply | XTranslateReply | XGlossaryReply) => void) => {
   const m = msg as { type?: string; session?: unknown } | undefined;
   if (m?.type === AUTH_CONNECT_MESSAGE) {
     if (!fromExtensionPage(sender)) return false;

@@ -269,8 +269,8 @@ describe('导出和导入', () => {
 describe('两台电脑之间', () => {
   /** 假的同步存储：两台电脑连着同一个 */
   const area = (over: Partial<SyncArea> = {}): SyncArea & { data: Record<string, unknown>; writes: number } => {
-    const a = {
-      data: {} as Record<string, unknown>,
+    const a: SyncArea & { data: Record<string, unknown>; writes: number } = {
+      data: {},
       writes: 0,
       getAll: async () => structuredClone(a.data),
       set: async (items: Record<string, unknown>) => {

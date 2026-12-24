@@ -20,8 +20,11 @@ export async function updateGlossary(ctx: AppContext, fn: (s: XGlossaryState, no
   });
 }
 
+/** 浮层里存一条的回答：rev = 术语表现在是第几版 */
+export type XGlossaryReply = { ok: true; rev: number } | { ok: false; problem: string };
+
 /** 浮层里填的一条：页面脚本交来的，当不可信输入。悬停翻译关着时不收 */
-export async function addTermFromTip(ctx: AppContext, raw: { source?: unknown; target?: unknown; to?: unknown }): Promise<{ ok: true; rev: number } | { ok: false; problem: string }> {
+export async function addTermFromTip(ctx: AppContext, raw: { source?: unknown; target?: unknown; to?: unknown }): Promise<XGlossaryReply> {
   const { xContext } = await stores.settings.read(ctx.kv);
   if (!xContext.enabled || !xContext.hoverTranslate) return { ok: false, problem: '悬停翻译已经在设置里关掉了，没有存' };
   const r = await updateGlossary(ctx, (s, now) => setTerm(s, { source: raw.source, target: raw.target, to: sanitizeXTranslateTo(raw.to) }, now));
