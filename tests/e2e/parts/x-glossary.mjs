@@ -66,10 +66,12 @@ export async function xGlossary(t) {
     });
     check(got.rows === want && got.title === `共 ${want} 条` && got.no.join() === Array.from({ length: want }, (_, i) => i + 1).join(), `${msg}：${got.title}，${got.rows} 行，序号 ${got.no[0]}–${got.no.at(-1)}`);
   };
-  const addedOf = (/** @type {string} */ source) => row(source).getByTestId('xglossary-added').textContent();
+  /** 一行里写的创建、更新日期（DECISIONS §145） */
+  const timesOf = (/** @type {string} */ source) => row(source).getByTestId('xglossary-times').locator('span').allTextContents().then((x) => x.join(' '));
+  const shows = (/** @type {string} */ created, /** @type {string} */ updated) => `创建 ${created} 更新 ${updated}`;
   const today = () => options.evaluate(() => new Date().toLocaleDateString('sv-SE'));
   await counted(preset, '总条数、序号');
-  check((await addedOf('LLM')) === '', '预置的不是你加的：没有添加日期');
+  check((await timesOf('LLM')) === '', '没动过的预置：不写时间');
   await reads('大语言模型可以运行许多智能体。', '预置术语：LLM、agents（复数、整词）换成了表里的译法');
   check(((await tip(X_TG.llm).locator('[data-tip-foot]').textContent()) ?? '').includes('按术语表：LLM、agent'), '小字写明用了哪几个术语');
 
@@ -258,15 +260,15 @@ export async function xGlossary(t) {
   await options.locator('[data-source="agent"][data-origin="seed"]').waitFor({ timeout: 3000 });
   await reads('大语言模型可以运行许多智能体。', '一键恢复预置术语');
 
-  console.log('\n[术语表（DECISIONS §144）：添加日期、总条数、序号]');
+  console.log('\n[术语表（DECISIONS §144、§145）：创建和更新时间、总条数、序号]');
   await options.bringToFront();
   await options.getByTestId('xglossary-source').fill('zeta loop');
   await options.getByTestId('xglossary-target').fill('泽塔');
   await options.getByTestId('xglossary-add').click();
   await row('zeta loop').waitFor({ timeout: 3000 });
-  check((await addedOf('zeta loop')) === (await today()), `新加的写着今天：${await addedOf('zeta loop')}`);
+  check((await timesOf('zeta loop')) === shows(await today(), await today()), `新加的两个都是今天：${await timesOf('zeta loop')}`);
   await counted(preset + 1, '加了一条');
-  // 换成三天前加的，再改译法：日期不变；同时放一条以前的版本存的（只有改动时间）
+  // 换成三天前加的，再改译法：创建不变、更新变成今天；同时放一条以前的版本存的（只有改动时间）
   const past = await sw.evaluate(async () => {
     const { local } = /** @type {any} */ (globalThis).chrome.storage;
     const { xGlossary } = await local.get('xGlossary');
@@ -278,8 +280,8 @@ export async function xGlossary(t) {
   });
   const pastDay = await options.evaluate((at) => new Date(at).toLocaleDateString('sv-SE'), past);
   await row('yota loop').waitFor({ timeout: 3000 });
-  check((await addedOf('yota loop')) === '未记录', '以前加的：写"未记录"，不拿改动时间充数');
-  await row('zeta loop').getByTestId('xglossary-added').filter({ hasText: pastDay }).waitFor({ timeout: 3000 });
+  check((await timesOf('yota loop')) === shows(pastDay, pastDay), `以前加的：创建用那时最近一次改动的时间补上：${await timesOf('yota loop')}`);
+  await row('zeta loop').getByTestId('xglossary-created').filter({ hasText: pastDay }).waitFor({ timeout: 3000 });
   const zeta = row('zeta loop').locator('input').nth(1);
   await zeta.fill('泽塔循环');
   await zeta.blur();
@@ -287,7 +289,12 @@ export async function xGlossary(t) {
     const { local } = /** @type {any} */ (globalThis).chrome.storage;
     for (let i = 0; i < 50 && !Object.values((await local.get('xGlossary')).xGlossary.items).some((/** @type {any} */ r) => r.target === '泽塔循环'); i++) await new Promise((done) => setTimeout(done, 100));
   });
-  check((await addedOf('zeta loop')) === pastDay, `改了译法：添加日期还是 ${pastDay}`);
+  check((await timesOf('zeta loop')) === shows(pastDay, await today()), `改了译法：${await timesOf('zeta loop')}`);
+  const yota = row('yota loop').locator('input').nth(1);
+  await yota.fill('约塔循环');
+  await yota.blur();
+  await row('yota loop').getByTestId('xglossary-updated').filter({ hasText: await today() }).waitFor({ timeout: 3000 });
+  check((await timesOf('yota loop')) === shows(pastDay, await today()), `补上的创建时间以后也不再跟着改动走：${await timesOf('yota loop')}`);
   await counted(preset + 2, '再多一条');
   const look = await options.evaluate(() => {
     const q = (/** @type {string} */ s) => /** @type {HTMLElement} */ (document.querySelector(s));
@@ -301,29 +308,48 @@ export async function xGlossary(t) {
   });
   check(look.rows.length === 1 && look.rows[0] === look.head && look.pinned <= 1 && look.wide === 0 && look.tall <= 40, `每一行和列名对齐，不横向溢出，滚动时列名留在上面：${JSON.stringify(look)}`);
   await options.getByTestId('xglossary').screenshot({ path: join(shots, 'x-glossary-08-dates.png') });
-  // 旧版本的电脑改了译法：它写回来的没有添加日期，这边补回去
-  const refilled = await sw.evaluate(async () => {
+  // 旧版本的电脑改了译法：它写回来的没有创建时间，这边补回去
+  const refilled = await sw.evaluate(async (want) => {
     const { sync } = /** @type {any} */ (globalThis).chrome.storage;
     const find = async () => /** @type {[string, any] | undefined} */ (Object.entries(await sync.get(null)).find(([, v]) => v.source === 'zeta loop'));
     for (let i = 0; i < 50 && (await find())?.[1].target !== '泽塔循环'; i++) await new Promise((done) => setTimeout(done, 100));
     const [key] = /** @type {[string, any]} */ (await find());
     await sync.set({ [key]: { source: 'zeta loop', to: 'zh', state: 'set', target: '远端泽塔', at: Date.now() + 1000 } });
-    for (let i = 0; i < 50 && !(await find())?.[1].added; i++) await new Promise((done) => setTimeout(done, 100));
+    for (let i = 0; i < 50 && (await find())?.[1].added !== want; i++) await new Promise((done) => setTimeout(done, 100));
     return (await find())?.[1];
-  });
+  }, past);
   await options.waitForFunction(() => /** @type {HTMLInputElement | undefined} */ (document.querySelectorAll('[data-source="zeta loop"] input')[1])?.value === '远端泽塔', undefined, { timeout: 3000 });
-  check((await addedOf('zeta loop')) === pastDay && refilled?.added === past && refilled.target === '远端泽塔', `旧版本改过、丢了日期的：译法照收，日期补回来（同步存储里也补上）：${JSON.stringify(refilled)}`);
+  check((await timesOf('zeta loop')).startsWith(`创建 ${pastDay} `) && refilled?.added === past && refilled.target === '远端泽塔', `旧版本改过、丢了创建时间的：译法照收，创建时间补回来（同步存储里也补上）：${JSON.stringify(refilled)}`);
+  // 0.1.0.128 的电脑也加了同一个词，记着更晚的创建时间：取早的，写回去一次就停
+  const settled = await sw.evaluate(async (want) => {
+    const { sync, onChanged } = /** @type {any} */ (globalThis).chrome.storage;
+    const find = async () => /** @type {[string, any]} */ (Object.entries(await sync.get(null)).find(([, v]) => v.source === 'zeta loop'));
+    const [key] = await find();
+    const at = Date.now() + 2000;
+    let writes = 0;
+    const count = (/** @type {any} */ changes, /** @type {string} */ area) => void (area === 'sync' && key in changes && writes++);
+    onChanged.addListener(count);
+    await sync.set({ [key]: { source: 'zeta loop', to: 'zh', state: 'set', target: '远端泽塔', at, added: at } });
+    for (let i = 0; i < 50 && (await find())[1].added !== want; i++) await new Promise((done) => setTimeout(done, 100));
+    await new Promise((done) => setTimeout(done, 1500));
+    onChanged.removeListener(count);
+    return { writes, at, now: (await find())[1] };
+  }, past);
+  check(settled.writes === 2 && settled.now.added === past && settled.now.at === settled.at + 1 && settled.now.updated === settled.at, `另一台记着更晚的创建时间：取早的，只写回一次：${JSON.stringify(settled)}`);
   const [dates] = await Promise.all([options.waitForEvent('download'), options.getByTestId('xglossary-export').click()]);
-  const dated = JSON.parse(readFileSync(await dates.path(), 'utf8')).terms.filter((/** @type {any} */ x) => x.added);
-  check(JSON.stringify(dated) === JSON.stringify([{ source: 'zeta loop', target: '远端泽塔', to: 'zh', added: new Date(past).toISOString() }]), `导出的文件只给知道日期的带上：${JSON.stringify(dated)}`);
+  const dated = JSON.parse(readFileSync(await dates.path(), 'utf8')).terms.filter((/** @type {any} */ x) => x.created || x.updated);
+  const iso = (/** @type {number} */ t) => new Date(t).toISOString();
+  const outZeta = dated.find((/** @type {any} */ x) => x.source === 'zeta loop');
+  check(dated.length === 2 && JSON.stringify(outZeta) === JSON.stringify({ source: 'zeta loop', target: '远端泽塔', to: 'zh', created: iso(past), updated: iso(settled.at) }), `导出的文件带着两个时间，没动过的预置不带：${JSON.stringify(dated)}`);
   for (const word of ['zeta loop', 'yota loop']) {
     await row(word).getByTestId('xglossary-remove').click();
     await row(word).waitFor({ state: 'detached', timeout: 3000 });
   }
   await counted(preset, '删掉两条');
-  await options.getByTestId('xglossary-file').setInputFiles({ name: 'dated.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ app: 'TubeMuse', formatVersion: 1, terms: [...dated, { source: 'yota loop', target: '约塔', to: 'zh' }] })) });
+  await options.getByTestId('xglossary-file').setInputFiles({ name: 'dated.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ app: 'TubeMuse', formatVersion: 1, terms: dated.map((/** @type {any} */ x) => ({ ...x, created: iso(past - 86_400_000), updated: iso(past) })) })) });
   await options.getByTestId('xglossary-result').filter({ hasText: '新加 2 条' }).waitFor({ timeout: 3000 });
-  check((await addedOf('zeta loop')) === pastDay && (await addedOf('yota loop')) === '未记录', '从导出的文件导入：日期跟着过来；文件里没有的写"未记录"，不写成今天');
+  const earlier = await options.evaluate((at) => new Date(at).toLocaleDateString('sv-SE'), past - 86_400_000);
+  check((await timesOf('zeta loop')) === shows(earlier, pastDay) && (await timesOf('yota loop')) === shows(earlier, pastDay), `从文件导入：两个时间照文件里的，不写成今天：${await timesOf('zeta loop')}`);
   for (const word of ['zeta loop', 'yota loop']) {
     await row(word).getByTestId('xglossary-remove').click();
     await row(word).waitFor({ state: 'detached', timeout: 3000 });
