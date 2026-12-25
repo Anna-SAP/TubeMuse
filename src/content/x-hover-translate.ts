@@ -1,6 +1,7 @@
 // X 帖子悬停翻译的页面部分（2026-12-24 新增，见 DECISIONS §134）：鼠标在一张外文帖子的卡片上停满时间，旁边弹出正文的译文，移开就收。
 // 由 x-context.ts 装上（同一个内容脚本）：认卡片、读正文、哪些卡片归我们管都用它的，这里只管计时、向后台要译文、画浮层。
-// - 停满之前什么都不做；停满了才读这一张的正文，交给扩展后台用 Chrome 自带的本机翻译译。这个文件自己不发网络请求。
+// - 停满之前什么都不做；停满了才读这一张的正文，交给扩展后台用 Chrome 自带的本机翻译译（Firefox 没有，你打开「用大模型译」后由后台发给大模型，§142）。
+//   这个文件自己不发网络请求。
 // - 译好的按"帖子 + 目标语言 + 正文"记在这个标签页的内存里，再停上来不再要；同一时间只译最新停上的那一条（后台把前一条停掉）。
 // - 浮层放在这张卡片自己那块 Shadow DOM 里、用浏览器的顶层（popover）显示：不占位置，不改动 X 的元素；全部用文字写入。
 //   卡片被 X 拿走，浮层跟着没了；X 把同一个元素换成别的帖子时收起来——迟到的译文只画给它自己那一条。
@@ -33,6 +34,7 @@ import {
   type XRect,
   type XSegment,
   type XSegmentReply,
+  type XTranslateBill,
   type XTranslateReply,
 } from '../core/x-translate';
 import { IS_FIREFOX } from '../platform';
@@ -111,7 +113,9 @@ interface Showing {
   plan: XPlanPart[];
   tip: HTMLDivElement;
   /** 译回来的；还没有是空的 */
-  parts: XSegmentReply[] | undefined;
+  parts: readonly XSegmentReply[] | undefined;
+  /** 大模型译的：哪个模型、花了多少 */
+  bill: XTranslateBill | undefined;
   /** 后台没应答：扩展刚更新过 */
   orphaned: boolean;
   /** 鼠标能不能移进去。all = 整个；button = 只有按钮，别处穿得过去（窄屏上浮层盖着下一条，不能挡着它） */
@@ -129,10 +133,15 @@ interface Showing {
   box: XRect;
 }
 
-/** 一条译好的，和写它那行小字要用的几样 */
-interface Made {
-  plan: readonly XPlanPart[];
+/** 一条的译文，和是谁译的 */
+interface Answer {
   parts: readonly XSegmentReply[];
+  bill?: XTranslateBill | undefined;
+}
+
+/** 一条译好的，和写它那行小字要用的几样 */
+interface Made extends Answer {
+  plan: readonly XPlanPart[];
   to: string;
   truncated: boolean;
   quoteHandle: string;
@@ -162,10 +171,10 @@ function button(text: string, onClick: () => void): HTMLButtonElement {
 }
 
 /** 译文下面那行小字：什么译成什么、在哪儿译的、哪里要留意 */
-function notesOf(done: readonly XPlanPart[], target: string, truncated: boolean, used: ReadonlySet<string>, missed: ReadonlySet<string>): string[] {
+function notesOf(done: readonly XPlanPart[], target: string, bill: XTranslateBill | undefined, truncated: boolean, used: ReadonlySet<string>, missed: ReadonlySet<string>): string[] {
   const from = [...new Set(done.map((p) => xLangName(p.source)))].join('、');
   return [
-    `${from} → ${target}，Chrome 在本机译的`,
+    `${from} → ${target}，${bill ? `大模型 ${bill.model} 译的，${bill.estimatedPrice ? '约 ' : ''}$${bill.usd.toFixed(bill.usd < 0.01 ? 4 : 3)}` : 'Chrome 在本机译的'}`,
     done.some((p) => p.guessed) && '原文语言是按文字猜的',
     truncated && '帖子折叠着，只译了露出来的部分',
     done.some((p) => p.cut) && `太长，只译了前 ${X_TRANSLATE.maxChars} 字`,
@@ -176,7 +185,7 @@ function notesOf(done: readonly XPlanPart[], target: string, truncated: boolean,
 
 export function installHoverTranslate(deps: HoverDeps): { sync: () => void; reset: () => void; glossaryChanged: (rev: unknown) => void; translated: (id: string) => XSavedTranslation | undefined } {
   /** 要过的译文：pending = 正在译 */
-  const cache = new Map<string, 'pending' | XSegmentReply[]>();
+  const cache = new Map<string, 'pending' | Answer>();
   /** 译出来过的（帖子 ID/目标语言 → 最近一次的那份）：只给「存为 PNG」用 */
   const made = new Map<string, Made>();
   const pointer = { x: -1, y: -1 };
@@ -250,7 +259,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
     const tip = document.createElement('div');
     tip.className = 'tip';
     tip.popover = 'manual';
-    showing = { article, card, key, to, plan, tip, parts: known === 'pending' ? undefined : known, orphaned: false, enter: undefined, patient: false, form: undefined, saved: undefined, adopting: undefined, hold: undefined, box: { left: 0, top: 0, right: 0, bottom: 0 } };
+    showing = { article, card, key, to, plan, tip, parts: known === 'pending' ? undefined : known?.parts, bill: known === 'pending' ? undefined : known?.bill, orphaned: false, enter: undefined, patient: false, form: undefined, saved: undefined, adopting: undefined, hold: undefined, box: { left: 0, top: 0, right: 0, bottom: 0 } };
     card.root.append(tip);
     tip.showPopover();
     paint();
@@ -271,12 +280,12 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
         if (asked !== changes) return;
         const mine = showing?.key === key ? showing : undefined;
         // 全译成了才记着：语言包没下载之类的，下次停上来要重新问
-        if (reply && 'parts' in reply && reply.parts.every((p) => p.ok)) remember(key, reply.parts);
+        if (reply && 'parts' in reply && reply.parts.every((p) => p.ok)) remember(key, { parts: reply.parts, bill: reply.bill });
         else cache.delete(key);
         if (reply && 'parts' in reply && reply.parts.some((p) => p.ok)) {
           const id = `${card.id}/${to}`;
           made.delete(id);
-          made.set(id, { plan, parts: reply.parts, to, truncated: card.truncated, quoteHandle: card.quoteHandle });
+          made.set(id, { plan, parts: reply.parts, bill: reply.bill, to, truncated: card.truncated, quoteHandle: card.quoteHandle });
           for (const k of made.keys()) {
             if (made.size <= X_TRANSLATE.maxCached) break;
             made.delete(k);
@@ -285,7 +294,10 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
         }
         if (!mine) return;
         if (!reply) mine.orphaned = true;
-        else if ('parts' in reply) mine.parts = reply.parts;
+        else if ('parts' in reply) {
+          mine.parts = reply.parts;
+          mine.bill = reply.bill;
+        }
         // 中途去译了别的、现在又停回这一条：再要一次
         else if (reply.dropped === 'superseded') return request(key, segments, to, card, plan);
         else return close();
@@ -294,7 +306,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
       });
   }
 
-  function remember(key: string, value: 'pending' | XSegmentReply[]): void {
+  function remember(key: string, value: 'pending' | Answer): void {
     cache.delete(key);
     cache.set(key, value);
     for (const k of cache.keys()) {
@@ -313,7 +325,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
 
   function paint(): void {
     if (!showing || showing.form) return;
-    const { plan, card, parts, to, tip, orphaned, saved } = showing;
+    const { plan, card, parts, bill, to, tip, orphaned, saved } = showing;
     const target = xLangName(to, true);
     const out: HTMLElement[] = [];
     /** 没译成的那几块缺的是哪种原文（带去设置页） */
@@ -330,7 +342,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
       }
       const reply = parts?.[at++];
       if (orphaned) continue;
-      if (!reply) out.push(line('foot', '正在用本机翻译…'));
+      if (!reply) out.push(line('foot', IS_FIREFOX ? '正在译…' : '正在用本机翻译…'));
       else if (reply.ok) {
         const body = line('body', '');
         // 按术语表换上的译法加底色（§137）。每一截都当文字放进去；<mark> 不带边距，字的位置和不加时一样
@@ -350,7 +362,9 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
         reply.used?.forEach((t) => used.add(t));
         reply.missed?.forEach((t) => missed.add(t));
       } else {
-        const why = line('foot', xTranslateProblem(reply.reason, p.source, to, IS_FIREFOX));
+        const says = xTranslateProblem(reply.reason, p.source, to, reply.why);
+        // 大模型译的正文和引用是同一次请求：没译成的原因一样，不写两遍
+        const why = line('foot', out.some((el) => el.textContent === says) ? '同上' : says);
         why.dataset.tipProblem = reply.reason;
         out.push(why);
         missing ??= p.source;
@@ -369,7 +383,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
     const slang = deps.settings().slang ? suspects(parts) : [];
     if (slang.length) out.push(slangBlock(showing, slang));
     if (done.length) {
-      const foot = line('foot', notesOf(done, target, card.truncated, used, missed).join(' · '));
+      const foot = line('foot', notesOf(done, target, bill, card.truncated, used, missed).join(' · '));
       foot.dataset.tipFoot = '';
       out.push(foot);
       const why = saved && unused(saved, used, missed);
@@ -384,12 +398,9 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
       const add = button('加术语', () => edit());
       add.title = '这里有词译错了？填上正确的译法，存进术语表，马上重译';
       terms.append(add);
-      // Firefox 的设置页不显示术语表，点了没有地方可去
-      if (!IS_FIREFOX) {
-        const list = button('现有术语', () => void openGlossary());
-        list.title = '在新标签页打开设置页的术语表：看、改、删、添加';
-        terms.append(list);
-      }
+      const list = button('现有术语', () => void openGlossary());
+      list.title = '在新标签页打开设置页的术语表：看、改、删、添加';
+      terms.append(list);
       out.push(terms);
     }
     tip.setAttribute('role', 'tooltip');
@@ -660,7 +671,8 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
     if (!showing || showing.form) return;
     const { key, to, plan, card } = showing;
     const known = cache.get(key);
-    showing.parts = known === 'pending' ? undefined : known;
+    showing.parts = known === 'pending' ? undefined : known?.parts;
+    showing.bill = known === 'pending' ? undefined : known?.bill;
     showing.orphaned = false;
     paint();
     if (!known) request(key, plan.flatMap((p) => p.segment ?? []), to, card, plan);
@@ -706,7 +718,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
     return {
       parts,
       quoteHandle: m.quoteHandle,
-      notes: [...notesOf(done, xLangName(to, true), m.truncated, used, missed), ...(doubt.length ? [`疑似俚语/黑话，译文不一定准：${doubt.join('')}`] : [])],
+      notes: [...notesOf(done, xLangName(to, true), m.bill, m.truncated, used, missed), ...(doubt.length ? [`疑似俚语/黑话，译文不一定准：${doubt.join('')}`] : [])],
     };
   }
 

@@ -12,7 +12,7 @@
 // 5. 隐藏广告帖（2026-12-24，DECISIONS §131）：没有帖子链接、而且作者栏右边有「广告」标记的卡片，整张折叠不占高度；两条缺一条都不藏。
 //    只给那一格加一条行内样式 display: none，不删、不改 X 的元素；卡片换成别的帖子、关掉开关、离开时间线时原样恢复。
 // 6. 悬停翻译（2026-12-24，DECISIONS §134）：鼠标在一张外文帖子的卡片上停满时间，旁边弹出正文的译文。计时和浮层在 x-hover-translate.ts，
-//    译的活在扩展后台用 Chrome 自带的本机翻译做，文字不离开这台电脑。设置里可以关掉。
+//    译的活在扩展后台用 Chrome 自带的本机翻译做，文字不离开这台电脑；Firefox 没有本机翻译，你打开「用大模型译」后才由后台发给大模型（§142）。设置里可以关掉。
 //    译文下面的疑似俚语提醒（DECISIONS §138）也在后台本机判；只有你点某个词的「解释」时，才和「解读」一样把这一条交给后台调一次大模型。
 // 7. 存为 PNG（2026-12-25，DECISIONS §139）：解读出来之后，解读区最下面有一个「存为 PNG」。只有你点了，才把屏幕上现在显示的这几样——原帖、三项解读、作者背景、
 //    已经译好的译文（可以不带）——在本机画成一张图，由浏览器存进下载文件夹。排版在 core/x-save-card.ts，画和存在 x-save-card.ts；不截页面、不发请求。
@@ -1634,8 +1634,10 @@ const withoutTranslation = new Set<string>();
 type SaveTranslation = 'ready' | 'none' | '';
 
 function saveTranslation(c: CardRead): SaveTranslation {
-  if (IS_FIREFOX || !settings.hoverTranslate || !c.id) return '';
+  if (!settings.hoverTranslate || !c.id) return '';
   if (hover.translated(c.id)) return 'ready';
+  // Firefox 上「用大模型译」没打开就译不了（DECISIONS §142），不显示那一格
+  if (IS_FIREFOX && !settings.translateLlm) return '';
   // 只看 X 标的语言，不读正文
   const lang = xLangCode(c.text?.getAttribute('lang'));
   return (lang && sameXLang(lang, settings.translateTo)) || (!bodyOf(c) && !c.quote) ? '' : 'none';

@@ -2,6 +2,7 @@
 // - 正文是什么语言、要不要译（planXTranslation）：先看 X 给正文标的 lang，没标或明显标错的按文字猜；和目标是同一种语言的不译。
 // - 哪些字原样留着：链接、@提及、话题标签。整句连着它们一起译（译得通顺），译完逐个核对还在不在；少了一个就改成按它们切开、分段译（translateLine）。
 // - 术语表（DECISIONS §135）：命中的词换成你定的译法，当"要留着的"一起译（translateTermLine）；核对不过就退回上面的普通译法。
+// - 用大模型译时（只有 Firefox 版，DECISIONS §142）：整块一次交出去（askLlm），译回来在这里核对链接、@、# 和术语（readLlm），不再另发请求补译。
 // - 浮层放哪儿（placeXTranslation）：卡片右边 → 左边 → 下面 → 上面；都放不下时找一处不盖正文、不压着鼠标的地方。
 // 帖子内容和页面脚本交来的消息都是不可信输入：全部当文字，长度和段数有上限。
 
@@ -36,11 +37,19 @@ export type XTermFinder = (text: string) => { from: number; to: number; source: 
 /** 译文里的一截：第几个字到第几个字 */
 export type XMark = [from: number, to: number];
 
-/** 一块的结果。used / missed：术语表里的哪些词换上了 / 命中了但没换成（核对不过，这一行用了普通译文）；marks：换上的译法在译文里的位置（浮层拿来加底色）；slang：原文里疑似俚语、机器多半译不准的词（DECISIONS §138，设置里开着才有）。no_api = 浏览器没有本机翻译；need_download = 语言包还没下载；unsupported = 浏览器说这一对用不了；failed = 译的时候出错 */
-export type XSegmentReply = { ok: true; text: string; used?: string[]; missed?: string[]; marks?: XMark[]; slang?: XSlang[] } | { ok: false; reason: 'no_api' | 'need_download' | 'unsupported' | 'failed' };
+/** 一块的结果。used / missed：术语表里的哪些词换上了 / 命中了但没换成（核对不过，这一行用了普通译文）；marks：换上的译法在译文里的位置（浮层拿来加底色）；slang：原文里疑似俚语、机器多半译不准的词（DECISIONS §138，设置里开着才有）。no_api = 浏览器没有本机翻译；llm_off = 没有本机翻译，「用大模型译」也没打开（Firefox）；llm = 大模型没译成，why 是原因；need_download = 语言包还没下载；unsupported = 浏览器说这一对用不了；failed = 译的时候出错 */
+export type XSegmentReply = { ok: true; text: string; used?: string[]; missed?: string[]; marks?: XMark[]; slang?: XSlang[] } | { ok: false; reason: 'no_api' | 'llm_off' | 'llm' | 'need_download' | 'unsupported' | 'failed'; why?: string };
+
+/** 大模型译的那一次：哪个模型、花了多少（浮层里注明）；在本机译的没有 */
+export interface XTranslateBill {
+  model: string;
+  usd: number;
+  /** 模型不在价目表里，钱是按最贵一档估的 */
+  estimatedPrice: boolean;
+}
 
 /** 后台的回答。dropped：设置里关着（off），或同一个标签页又要译别的帖子了、这一条没译完（superseded） */
-export type XTranslateReply = { parts: XSegmentReply[] } | { dropped: 'off' | 'superseded' };
+export type XTranslateReply = { parts: XSegmentReply[]; bill?: XTranslateBill } | { dropped: 'off' | 'superseded' };
 
 // ── 语言 ──
 
@@ -243,22 +252,29 @@ export function markedPieces(text: string, marks: readonly XMark[]): { text: str
   return out;
 }
 
-const REASONS = ['no_api', 'need_download', 'unsupported', 'failed'] as const;
+const REASONS = ['no_api', 'llm_off', 'llm', 'need_download', 'unsupported', 'failed'] as const;
+
+function sanitizeBill(raw: unknown): XTranslateBill | undefined {
+  const { model, usd, estimatedPrice } = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<keyof XTranslateBill, unknown>>;
+  return typeof model === 'string' && typeof usd === 'number' && Number.isFinite(usd) && usd >= 0 ? { model: clip(model, 80), usd, estimatedPrice: estimatedPrice === true } : undefined;
+}
 
 /** 页面脚本收到的回答；count = 问了几块。对不上的当出错 */
 export function sanitizeXTranslateReply(raw: unknown, count: number): XTranslateReply {
-  const r = (raw && typeof raw === 'object' ? raw : {}) as { parts?: unknown; dropped?: unknown };
+  const r = (raw && typeof raw === 'object' ? raw : {}) as { parts?: unknown; dropped?: unknown; bill?: unknown };
   if (r.dropped === 'off' || r.dropped === 'superseded') return { dropped: r.dropped };
   const parts = Array.isArray(r.parts) ? (r.parts as unknown[]) : [];
+  const bill = sanitizeBill(r.bill);
   return {
+    ...(bill ? { bill } : {}),
     parts: Array.from({ length: count }, (_, i): XSegmentReply => {
-      const p = (parts[i] && typeof parts[i] === 'object' ? parts[i] : {}) as { ok?: unknown; text?: unknown; reason?: unknown; used?: unknown; missed?: unknown; marks?: unknown; slang?: unknown };
+      const p = (parts[i] && typeof parts[i] === 'object' ? parts[i] : {}) as { ok?: unknown; text?: unknown; reason?: unknown; why?: unknown; used?: unknown; missed?: unknown; marks?: unknown; slang?: unknown };
       if (p.ok === true && typeof p.text === 'string') {
         const marks = sanitizeMarks(p.marks, p.text.length);
         const slang = sanitizeXSlang(p.slang);
         return { ok: true, text: p.text, ...withTerms(terms(p.used), terms(p.missed)), ...(marks.length ? { marks } : {}), ...(slang.length ? { slang } : {}) };
       }
-      return { ok: false, reason: REASONS.find((x) => x === p.reason) ?? 'failed' };
+      return { ok: false, reason: REASONS.find((x) => x === p.reason) ?? 'failed', ...(typeof p.why === 'string' && p.why ? { why: clip(p.why, X_TRANSLATE.maxWhyChars) } : {}) };
     }),
   };
 }
@@ -267,16 +283,20 @@ export function sanitizeXTranslateReply(raw: unknown, count: number): XTranslate
 
 const hasLetters = (s: string): boolean => /\p{L}/u.test(s);
 
-/** 要原样留着的几处，在译文里是不是一处不少（长的先找，免得 @ab 顶了 @a 的数） */
-export function keepsAll(translated: string, keeps: readonly string[]): boolean {
+/** 要原样留着的几处，译文里少了哪几处，照原文的先后（长的先找，免得 @ab 顶了 @a 的数） */
+function lostKeeps(translated: string, keeps: readonly string[]): string[] {
   let rest = translated;
-  for (const k of [...keeps].sort((a, b) => b.length - a.length)) {
+  const lost = new Set<number>();
+  for (const [i, k] of [...keeps.entries()].sort(([, a], [, b]) => b.length - a.length)) {
     const at = rest.indexOf(k);
-    if (at < 0) return false;
-    rest = `${rest.slice(0, at)}\u0000${rest.slice(at + k.length)}`;
+    if (at < 0) lost.add(i);
+    else rest = `${rest.slice(0, at)}\u0000${rest.slice(at + k.length)}`;
   }
-  return true;
+  return keeps.filter((_, i) => lost.has(i));
 }
+
+/** 要原样留着的几处，在译文里是不是一处不少 */
+export const keepsAll = (translated: string, keeps: readonly string[]): boolean => !lostKeeps(translated, keeps).length;
 
 /** 译一小段纯文字，前后的空白留着；没有字母的（标点、表情、数字）原样 */
 async function translatePiece(text: string, translate: (t: string) => Promise<string>): Promise<string> {
@@ -473,6 +493,58 @@ export async function translateBlock(
   return { text: whole.text, ...withTerms([...used], [...missed]), ...(whole.marks.length ? { marks: whole.marks } : {}) };
 }
 
+// ── 用大模型译（只有 Firefox 版，DECISIONS §142）──
+
+/** 交给大模型的一块。head / tail 是开头、末尾本来就原样留着的那些，不发出去，译完接回来 */
+export interface XLlmAsk {
+  head: string;
+  text: string;
+  tail: string;
+  keeps: string[];
+  /** 这一块里出现了的术语（术语表的原文词 → 译法），一个词一条 */
+  terms: { source: string; target: string }[];
+}
+
+export function askLlm(runs: readonly XRun[], find: XTermFinder | undefined): XLlmAsk {
+  const solid = (r: XRun): boolean => !r.keep && hasLetters(r.text);
+  const join = (part: readonly XRun[]): string => part.map((r) => r.text).join('');
+  const first = runs.findIndex(solid);
+  if (first < 0) return { head: join(runs), text: '', tail: '', keeps: [], terms: [] };
+  const last = runs.findLastIndex(solid);
+  const middle = runs.slice(first, last + 1);
+  const [, lead = '', text = '', trail = ''] = /^(\s*)([\s\S]*?)(\s*)$/.exec(join(middle)) ?? [];
+  const terms = new Map<string, { source: string; target: string }>();
+  for (const r of middle) {
+    if (r.keep || !find) continue;
+    for (const t of find(r.text)) terms.set(`${t.source}\n${t.target}`, { source: t.source, target: t.target });
+  }
+  return { head: join(runs.slice(0, first)) + lead, text, tail: trail + join(runs.slice(last + 1)), keeps: middle.filter((r) => r.keep).map((r) => r.text), terms: [...terms.values()] };
+}
+
+/**
+ * 核对大模型译回来的一块，写法和本机译的一样。漏掉的链接、@、# 补在后面（一处不丢，位置可能不对）——为一处标签再花一次钱、再等一轮不值得；
+ * 译法没用上的术语算没换成，照旧在浮层里写明。空的译文返回 undefined
+ */
+export function readLlm(ask: XLlmAsk, answer: string): { text: string; used?: string[]; missed?: string[]; marks?: XMark[] } | undefined {
+  let body = wellFormed(clip(answer, X_TRANSLATE.maxLlmChars)).replace(/\r\n?/g, '\n').trim();
+  if (ask.text && !body) return undefined;
+  const lost = lostKeeps(body, ask.keeps);
+  if (lost.length) body = `${body} ${lost.join(' ')}`;
+  const used = new Set<string>();
+  const missed = new Set<string>();
+  const targets = new Set<string>();
+  const here = (t: string): boolean => findTargets(body, [t], ask.keeps).length > 0;
+  for (const t of ask.terms) {
+    if (here(t.target)) {
+      used.add(t.source);
+      targets.add(t.target);
+    } else missed.add(t.source);
+  }
+  const marks = findTargets(body, targets, ask.keeps).map(([from, to]): XMark => [from + ask.head.length, to + ask.head.length]);
+  const whole = tidy(ask.head + body + ask.tail, marks);
+  return { text: whole.text, ...withTerms([...used], [...missed]), ...(whole.marks.length ? { marks: whole.marks } : {}) };
+}
+
 // ── 浮层放哪儿 ──
 
 export interface XRect {
@@ -538,12 +610,16 @@ export function placeXTranslation(p: { side: 'right' | 'left' | 'none'; width: n
 
 // ── 界面上的话 ──
 
-/** 这一块没译成时怎么说（浮层里写，设置入口另放一个按钮）。firefox = 这是 Firefox 版 */
-export function xTranslateProblem(reason: Exclude<XSegmentReply, { ok: true }>['reason'], source: string, target: string, firefox: boolean): string {
+/** 这一块没译成时怎么说（浮层里写，设置入口另放一个按钮）。why = 大模型没译成的原因 */
+export function xTranslateProblem(reason: Exclude<XSegmentReply, { ok: true }>['reason'], source: string, target: string, why?: string): string {
   const pair = `${xLangName(source)} → ${xLangName(target, true)}`;
   switch (reason) {
+    case 'llm_off':
+      return 'Firefox 没有给扩展用的本机翻译。到设置页打开「用大模型译」就能译：用你自己的 API Key，这条正文会发给你选的大模型，一次通常不到 $0.001。没打开之前什么都不发。';
+    case 'llm':
+      return `大模型没译成：${why ?? '原因不明，移开再停上来会重试'}`;
     case 'no_api':
-      return firefox ? 'Firefox 没有给扩展用的本机翻译接口，悬停翻译用不了。' : '这个浏览器没有自带的本机翻译（要电脑版 Chrome 138 或更新的版本），悬停翻译用不了。';
+      return '这个浏览器没有自带的本机翻译（要电脑版 Chrome 138 或更新的版本），悬停翻译用不了。';
     case 'need_download':
       return `还没下载「${pair}」的本机语言包。悬停时不会自动下载，到设置页点一下就能启用。`;
     case 'unsupported':

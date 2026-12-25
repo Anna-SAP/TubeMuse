@@ -360,6 +360,8 @@ export const DEFAULT_SETTINGS = {
    * highlightTerms（2026-12-24 新增，用户要求，见 DECISIONS §137）：译文里按术语表换上的译法加底色；只管浮层和「存为 PNG」里怎么显示，关掉不影响译文。
    * slangHint（2026-12-24 新增，用户要求，见 DECISIONS §138）：译完看原文里有没有像俚语、机器多半译不准的词，有就在译文下面提醒一行，给「查 UD」和「解释」。
    * 判定在本机，不发请求；只有你点「解释」时才把那一条发给解读用的大模型。关掉后不判定、不提醒。
+   * translateLlm（2026-12-26 新增，见 DECISIONS §142）：Firefox 没有本机翻译，你打开这一项，悬停翻译就改用你填了 Key 的那个大模型（省钱模型，
+   * 受每日上限约束）：停满时间的那一条的正文会发给它。默认关；有本机翻译的浏览器（Chrome 版）不看这一项，照旧只在本机译。
    */
   xContext: {
     enabled: true,
@@ -371,6 +373,7 @@ export const DEFAULT_SETTINGS = {
     translateDelayMs: 600,
     highlightTerms: true,
     slangHint: true,
+    translateLlm: false,
   },
   /**
    * 故事（2026-11-18 新增，用户要求，见 DECISIONS §88）：读你停留的新闻 / 帖子页面，联网调研它的来龙去脉。
@@ -1292,6 +1295,9 @@ export const X_TRANSLATE = {
   maxMarks: 300,
   /** 术语底色（浅色主题 / 深色主题）：浮层和「存为 PNG」用同一份。深色用半透明的黄，不然浅黄底配浅色字看不清 */
   markColor: { light: '#fff3a3', dark: 'rgba(255, 214, 51, .3)' },
+  /** 大模型译回来的一块最多收多少字；没译成的原因最多显示多少字 */
+  maxLlmChars: 12_000,
+  maxWhyChars: 400,
   /** 译文在那个标签页的内存里最多留多少条 */
   maxCached: 200,
   /** 移开时鼠标离浮层多近（像素）算是要移进去点「加术语」：近的稍等一下再收，别的方向移开立刻收 */
@@ -1304,6 +1310,8 @@ export const X_TRANSLATE = {
   gapPx: 8,
   /** 语言包下载多久没有动静就算没成（有些浏览器会一直不应答） */
   downloadStallMs: 180_000,
+  /** 用大模型译（只有 Firefox 版，DECISIONS §142）：思考强度（译一条短帖，要快）；最多等多久——后面那一条等着它，等太久不如照实说没译成 */
+  llm: { effort: 'low', timeoutMs: 30_000 },
 } as const;
 
 /** 预置术语的一条。not：前后文是这样的不算（只管没动过的预置条目；你改过或自己加的词一律套用） */
@@ -1732,6 +1740,9 @@ export const LLM_TASKS = {
   // 输入里大半是搜到的网页内容（和故事调研同一个量级：一次搜索带回几千 token）；输出是一段约 200 字的话加上 medium 强度的思考。
   // 默认专用模型 Sonnet 5.6：照着搜到的网页写、不凭记忆写，贵在输入量；这样一次点击（解读 + 作者背景）典型约 $0.12
   xAuthor: { label: 'X 作者背景（联网搜索）', tier: 'dedicated', maxOutputTokens: 6_000, typical: { inputTokens: 30_000, outputTokens: 1_500, perDay: 3, searches: 2 } },
+  // X 悬停翻译（DECISIONS §142）：只有 Firefox 版、你打开「用大模型译」之后才会调用，一条帖子一次。高频、简单，走省钱模型。
+  // 典型：提示词加一条帖子约 800 输入，译文加一点思考约 300 输出；输出上限按最长的正文（4000 字，日文译成中文差不多一字一 token）留余量
+  xTranslate: { label: 'X 悬停翻译（Firefox）', tier: 'economy', maxOutputTokens: 8_000, typical: { inputTokens: 800, outputTokens: 300, perDay: 100 } },
   ping: { label: '测试连接', tier: 'main', maxOutputTokens: 500, typical: { inputTokens: 40, outputTokens: 20, perDay: 0 } },
 } as const satisfies Record<string, { label: string; tier: LlmTier; maxOutputTokens: number; typical: { inputTokens: number; outputTokens: number; perDay: number; searches?: number } }>;
 

@@ -18,7 +18,7 @@ import { SUNO_SONGS } from '../suno-pages.mjs';
 import { QQ_MUSIC_SONGS, qqMusicSongPath } from '../qqmusic-pages.mjs';
 import { X_ADS_HIDE, X_ADS_KEEP, X_ADS_PATH } from '../x-ads-page.mjs';
 import { X_POST_A, X_POST_PATHS } from '../x-post-pages.mjs';
-import { X_TR, X_TR_PATH } from '../x-translate-page.mjs';
+import { X_TG, X_TG_PATH, X_TR, X_TR_PATH } from '../x-translate-page.mjs';
 import { X_TL, X_TL_ALT, X_TL_ALT_PATH, X_TL_BARE, X_TL_BARE_PATH, X_TL_CONV, X_TL_CONV_PATH, X_TL_PATH } from '../x-timeline-pages.mjs';
 import { MUSE_APP_PATH, MUSE_MAIN_LAST, MUSE_THREADS, MUSE_VISIBLE, museThreadPath } from '../muse-pages.mjs';
 import { findFirefox } from './find-firefox.mjs';
@@ -1012,16 +1012,63 @@ try {
   );
   await closeTab(xPostTab);
 
-  console.log('\n[X 悬停翻译（DECISIONS §134）：Firefox 没有本机翻译接口——停上去照实说明并给设置入口，不静默]');
+  console.log('\n[X 悬停翻译（DECISIONS §134、§142）：Firefox 没有本机翻译接口——默认不发请求，停上去说明怎么打开「用大模型译」]');
+  const xTrAsks = () => requests.filter((r) => r.path === '/anthropic/v1/messages' && r.body.includes('X 帖子翻译员'));
+  /** 等某一条卡片上的浮层里出现某样东西，返回浮层的样子 */
+  const xTrTipOf = (/** @type {string} */ el, /** @type {string} */ css) =>
+    b.waitFor(
+      `const t = document.getElementById(arguments[0])?.querySelector('[data-tubemuse="x-context"]')?.shadowRoot?.querySelector('.tip'); if (!t?.querySelector(arguments[1])) return false;
+       return { text: t.textContent, body: [...t.querySelectorAll('.body')].map((x) => x.textContent), marks: [...t.querySelectorAll('.body mark')].map((x) => x.textContent), foot: t.querySelector('[data-tip-foot]')?.textContent ?? '', buttons: [...t.querySelectorAll('.terms button')].map((x) => x.textContent), html: t.querySelectorAll('i').length };`,
+      { args: [el, css], timeout: 10_000, what: `${el} 的浮层里的 ${css}` },
+    );
   const xTrTab = await openActiveTab(`${MOCK}${X_TR_PATH}`);
   await b.switchTo(xTrTab);
   await b.waitFor(`return !!document.getElementById(arguments[0])?.querySelector('[data-tubemuse="x-context"]')?.shadowRoot?.querySelector('.badge')?.textContent;`, { args: [X_TR.en.el], timeout: 15_000, what: '卡片上的徽章' });
   await b.hover(`#${X_TR.en.el} .text`);
-  const xTrTip = String(
-    await b.waitFor(`const t = document.getElementById(arguments[0])?.querySelector('[data-tubemuse="x-context"]')?.shadowRoot?.querySelector('.tip'); return t?.querySelector('[data-tip-problem="no_api"]') ? t.textContent : false;`, { args: [X_TR.en.el], timeout: 10_000, what: '悬停翻译的浮层' }),
-  );
-  check(xTrTip.includes('Firefox 没有给扩展用的本机翻译接口') && xTrTip.includes('去设置页') && !xTrTip.includes('现有术语'), `浮层照实说明：${xTrTip}`);
+  const xTrOff = await xTrTipOf(X_TR.en.el, '[data-tip-problem="llm_off"]');
+  check(xTrOff.text.includes('用大模型译') && xTrOff.text.includes('去设置页') && !xTrOff.body.length, `浮层照实说明：${xTrOff.text}`);
+  check(xTrAsks().length === 0, '「用大模型译」没打开：一个请求都没发');
   await closeTab(xTrTab);
+
+  await b.switchTo(handles.options);
+  await b.goto(`${EXT}/options.html`);
+  await b.waitFor(`document.querySelector('[data-testid=xtranslate-llm]') && document.querySelector('[data-testid=xglossary-row]')`, { what: '设置页的「用大模型译」' });
+  const xTrUi = await b.exec(`const q = (id) => document.querySelector('[data-testid=' + id + ']'); return { on: q('xtranslate-llm').checked, note: q('xtranslate-llm-note').textContent, terms: document.querySelectorAll('[data-testid=xglossary-row]').length, sync: q('xglossary-sync').textContent, tier: !!q('tier-xTranslate') };`);
+  check(xTrUi.on === false && xTrUi.note.includes('claude-haiku-5-5') && xTrUi.note.includes('$0.000') && !xTrUi.tier, `默认关，写明发给谁、大约多少钱：${xTrUi.note.slice(0, 160)}…`);
+  check(xTrUi.terms > 20 && xTrUi.sync.includes('Firefox 版不同步'), `术语表在 Firefox 上也有（${xTrUi.terms} 条），写明不同步`);
+  await tap('[data-testid=xtranslate-llm]');
+  await b.waitFor(`document.querySelector('[data-testid=xtranslate-llm]').checked && document.querySelector('[data-testid=tier-xTranslate]')`, { what: '打开之后，"1. 大模型"里多了这一项' });
+  check((await b.exec(`return !!document.querySelector('[data-testid=xtranslate-llm-key]')`)) === false, '填过 Key：不提示没填');
+
+  console.log('\n[X 悬停翻译：打开「用大模型译」之后——一条帖子一次请求，术语、底色、花费都有；再停不重发]');
+  const xTgTab = await openActiveTab(`${MOCK}${X_TG_PATH}`);
+  await b.switchTo(xTgTab);
+  await b.waitFor(`return !!document.getElementById(arguments[0])?.querySelector('[data-tubemuse="x-context"]')?.shadowRoot?.querySelector('.badge')?.textContent;`, { args: [X_TG.llm.el], timeout: 15_000, what: '卡片上的徽章' });
+  await b.hover(`#${X_TG.llm.el} .text`);
+  const xTgTip = await xTrTipOf(X_TG.llm.el, '[data-tip-foot]');
+  check(xTgTip.body.length === 1 && xTgTip.body[0].startsWith('<i>大模型</i>译的正文') && xTgTip.html === 0, `译文当文字写入：${xTgTip.body[0]}`);
+  check(xTgTip.marks.includes('大语言模型') && xTgTip.foot.includes('按术语表：LLM'), `术语换上了、有底色：${xTgTip.marks.join('、')}`);
+  check(xTgTip.foot.includes('大模型 claude-haiku-5-5 译的，$0.0') && !xTgTip.foot.includes('本机'), `写明是谁译的、花了多少：${xTgTip.foot}`);
+  check(xTgTip.buttons.join('/') === '加术语/现有术语', `按钮：${xTgTip.buttons.join(' / ')}`);
+  check(xTrAsks().length === 1 && !xTrAsks()[0].body.includes(X_TG.llm.user) && !xTrAsks()[0].body.includes(X_TG.llm.id), '只发了一次；不带作者、帖子 ID');
+  // 移到别的卡片上再回来：同一条用存着的
+  await b.hover(`#${X_TG.broken.el} .text`);
+  await xTrTipOf(X_TG.broken.el, '[data-tip-foot]');
+  await b.hover(`#${X_TG.llm.el} .text`);
+  await xTrTipOf(X_TG.llm.el, '[data-tip-foot]');
+  check(xTrAsks().length === 2, `再停上来不重发：两条帖子一共 ${xTrAsks().length} 次`);
+  const xTgBefore = await b.handles();
+  await b.clickInShadow(`#${X_TG.llm.el} [data-tubemuse="x-context"]`, '.tip .terms button:nth-child(2)');
+  let xTerms = '';
+  for (const until = Date.now() + 10_000; !xTerms && Date.now() < until; await sleep(200)) xTerms = (await b.handles()).find((h) => !xTgBefore.includes(h)) ?? '';
+  check(!!xTerms, '点「现有术语」开了一个新标签页');
+  if (xTerms) {
+    await b.switchTo(xTerms);
+    const at = await b.waitFor(`const f = document.activeElement?.dataset?.testid; return f === 'xglossary-source' ? { hash: location.hash, focus: f } : false;`, { timeout: 10_000, what: '光标在术语表的"原文词"' });
+    check(at.hash === '#x-glossary-open', `停在术语表的添加行：${at.hash}`);
+    await closeTab(xTerms);
+  }
+  await closeTab(xTgTab);
 
   console.log('\n[自动字幕：设置页按 Firefox 写——浏览器识别只在本机、没有云端；本地翻译 Firefox 没有]');
   const OPENAI_KEY = 'e2e-openai-test-key-not-real';
