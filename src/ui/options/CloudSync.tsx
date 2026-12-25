@@ -189,7 +189,7 @@ export function CloudSync() {
       {!st.enabled && (
         <p class="muted small">
           第一次开启时两边现有的记录会合在一起，不会互相覆盖；开启前可以先在「17. 数据」导出一份备份。会弹出 Google 的授权窗口，多要一项权限："查看和管理自己在 Google 云端硬盘中的配置数据"（只够读写 TubeMuse 自己的文件夹，看不到你 Drive 里别的文件），要勾上。
-          两个浏览器要用同一个 Google 账号，设置页「2. YouTube 账号」里也要是同一个 Google Cloud 项目的 Client ID。
+          同步和 YouTube 用的是同一份授权：选你平时连接 YouTube 的那个账号，两个浏览器选同一个；设置页「2. YouTube 账号」里也要填同一个 Google Cloud 项目的 Client ID。
         </p>
       )}
       <p class="muted small">
