@@ -1971,6 +1971,30 @@ export const GOOGLE_OAUTH = {
 } as const;
 
 /**
+ * 跨浏览器同步（用户 2026-12-26 要求，见 DECISIONS §146）：记录存进你自己 Google Drive 里只有 TubeMuse 看得见的应用数据文件夹。
+ * drive.appdata 只够读写这个文件夹，看不到你 Drive 里别的文件（Google 列为"非敏感"范围，2026-12-25 核实）。只在你开启同步时才申请。
+ */
+export const DRIVE_APPDATA_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
+export const CLOUD_SYNC = {
+  /** 云端文件的格式版本：比这里新的不读，请你先更新这个浏览器里的 TubeMuse */
+  formatVersion: 1,
+  filePrefix: 'tubemuse-sync.',
+  /** 你改了东西以后等这么久再传（连着改几下只传一次） */
+  pushDelayMs: 4_000,
+  /** 没有改动时，隔这么久看一次另一个浏览器有没有新的（分钟） */
+  pullMinutes: 5,
+  /** 打开侧边栏、设置页时顺便看一次；离上次不到这么久就不看 */
+  openPullMs: 20_000,
+  /** 失败后等多久再自动试：第 n 次失败等 n 档，之后都按最后一档 */
+  retryMinutes: [1, 5, 15, 30],
+  requestTimeoutMs: 30_000,
+  /** Google 的简单 / 分段上传最大约 5 MB（2026-12-25 核实），留点余地 */
+  maxFileBytes: 4_800_000,
+  /** 一次找片的结果只带走排在前面的这么多个候选（展开也只看得到 20 条） */
+  sessionCandidates: 30,
+} as const;
+
+/**
  * 换声（用户 2026-12-07 要求，见 DECISIONS §103）。
  * 声音格式、帧移是伴随服务里换声模型定的（companion/tubemuse_voice/__init__.py），两边必须一致；别的是扩展这边的取舍。
  */

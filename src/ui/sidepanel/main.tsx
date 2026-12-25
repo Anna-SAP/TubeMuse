@@ -25,6 +25,7 @@ import { DubPrompt, DubView } from './DubView';
 import { StoryView } from './StoryView';
 import { VoiceSwapView } from './VoiceSwapView';
 import { STORY_REQUEST_FRESH_MS, STORY_REQUEST_KEY, type StoryRequest } from './story-page';
+import { CloudBanner } from './CloudBanner';
 import { ReminderBanner } from './ReminderBanner';
 import { HostAccessBanner } from '../shared/host-access';
 import { useMuseAsk } from './MuseAsk';
@@ -241,6 +242,7 @@ function App({ initialZoom }: { initialZoom: number }) {
       {muse.panel}
       <HostAccessBanner />
       <SetupBanner />
+      <CloudBanner />
       <ReminderBanner
         onUseUtterance={(text) => {
           setPrefill({ text, n: Date.now() });

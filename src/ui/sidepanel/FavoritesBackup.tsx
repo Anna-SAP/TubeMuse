@@ -109,7 +109,7 @@ export function FavoritesBackup({ platform }: { platform: FavoritesPlatform }) {
     <section class="panel fav-backup" data-testid="fav-backup" data-platform={platform}>
       <h2>导出 / 导入收藏</h2>
       <p class="muted small">
-        换浏览器时用：收藏只存在这个浏览器里。在这里导出成一个文件（存进下载文件夹），到另一个浏览器的 TubeMuse 侧边栏「{tab}」页点"导入收藏"选它，和那边已有的收藏合并去重——同一条只留一条，标签合在一起，收藏时间取最早的，什么都不删。
+        换浏览器时用（想让两个浏览器自动一致，用设置页「26. 跨浏览器同步」）。在这里导出成一个文件（存进下载文件夹），到另一个浏览器的 TubeMuse 侧边栏「{tab}」页点"导入收藏"选它，和那边已有的收藏合并去重——同一条只留一条，标签合在一起，收藏时间取最早的，什么都不删。
         {WHAT[platform]}设置页"导出全部数据"的文件也能在这里导入（只取{label}这一部分）。只在本机读写文件，不联网。
       </p>
       <div class="row wrap">

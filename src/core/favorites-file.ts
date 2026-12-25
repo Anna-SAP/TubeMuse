@@ -271,7 +271,7 @@ export interface KeyMerge<S> {
 const empty = (v: unknown): boolean => v === undefined || v === null || v === '';
 
 /** 本机的为准，本机缺的（没有或空字符串）用文件里的补上；skip 里的字段另行处理 */
-function fillMissing<T extends object>(local: T, incoming: T, skip: readonly string[]): T {
+export function fillMissing<T extends object>(local: T, incoming: T, skip: readonly string[]): T {
   const out = { ...local } as Record<string, unknown>;
   for (const [k, v] of Object.entries(incoming)) {
     if (skip.includes(k) || empty(v) || !empty(out[k])) continue;
@@ -333,7 +333,7 @@ function mergeCollection<T extends Collected>(
 
 const hasXsec = (url: string): boolean => /[?&]xsec_token=/.test(url);
 
-function combineXhsNote(local: XhsSavedNote, incoming: XhsSavedNote): XhsSavedNote {
+export function combineXhsNote(local: XhsSavedNote, incoming: XhsSavedNote): XhsSavedNote {
   const out = fillMissing(local, incoming, ['publishedAt', 'timeSource', 'url']);
   // 发布时间只升级：本机没有、或只有由笔记 ID 推算的（≈），文件里有页面数据里的
   const upgrade = incoming.publishedAt !== undefined && incoming.timeSource !== undefined && (local.publishedAt === undefined || (local.timeSource !== 'page' && incoming.timeSource === 'page'));
@@ -368,7 +368,7 @@ export function mergeSunoFavorites(local: SunoState, incoming: SunoState): KeyMe
 }
 
 /** 同一首两边都有：本机的为准、缺的补上；歌手名单是列表，本机的是空的（收藏时歌名还没读到）才用文件里的 */
-function combineQqSong(local: QqSavedSong, incoming: QqSavedSong): QqSavedSong {
+export function combineQqSong(local: QqSavedSong, incoming: QqSavedSong): QqSavedSong {
   const out = fillMissing(local, incoming, ['singers']);
   if (!local.singers.length && incoming.singers.length) out.singers = incoming.singers;
   return out;

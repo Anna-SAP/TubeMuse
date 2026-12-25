@@ -276,7 +276,7 @@ function paintButton(b: SaveButton): void {
   b.icon.querySelector('path')?.setAttribute('fill', on ? 'currentColor' : 'none');
   if (on) b.host.setAttribute('data-saved', '');
   else b.host.removeAttribute('data-saved');
-  const title = on ? `已收进 TubeMuse${item.tags.length ? `，标签：${item.tags.join('、')}` : ''}。点开改标签或移出` : '收进 TubeMuse 并打标签（只存在本机，不会在小红书上收藏或关注）';
+  const title = on ? `已收进 TubeMuse${item.tags.length ? `，标签：${item.tags.join('、')}` : ''}。点开改标签或移出` : '收进 TubeMuse 并打标签（不会在小红书上收藏或关注）';
   if (b.button.title !== title) b.button.title = title;
 }
 
@@ -735,7 +735,7 @@ function renderPop(): void {
   const parts: HTMLElement[] = [header];
   if (pop.target.note) parts.push(renderSection('note', pop.target));
   if (pop.target.user || pop.target.note?.author) parts.push(renderSection('user', pop.target));
-  parts.push(el('p', 'note', '只存在本机，不会在小红书上收藏或关注。在 TubeMuse 侧边栏的"小红书"页查看、筛选、管理标签。'));
+  parts.push(el('p', 'note', '收在 TubeMuse 里，不会在小红书上收藏或关注。在 TubeMuse 侧边栏的"小红书"页查看、筛选、管理标签。'));
   if (pop.error) {
     const err = el('p', 'err', pop.error);
     err.setAttribute('role', 'alert');

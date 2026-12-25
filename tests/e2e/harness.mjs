@@ -38,9 +38,9 @@ export const failureCount = () => failures;
 export async function launch() {
   const { server, requests } = /** @type {{ server: import('node:http').Server; requests: any[] }} */ (await startMockServer());
   const userDataDir = mkdtempSync(join(tmpdir(), 'tubemuse-e2e-'));
-  /** 用同一个用户目录启动浏览器（"重启浏览器"那一节还会再启动一次，验证重启后授权仍在） */
-  const launchBrowser = () =>
-    chromium.launchPersistentContext(userDataDir, {
+  /** 用同一个用户目录启动浏览器（"重启浏览器"那一节还会再启动一次，验证重启后授权仍在）；给了别的目录就是另一个浏览器（跨浏览器同步那一节） */
+  const launchBrowser = (dir = userDataDir) =>
+    chromium.launchPersistentContext(dir, {
       channel: 'chromium',
       headless: true,
       viewport: { width: 420, height: 900 },
@@ -261,6 +261,10 @@ export function redLines(t, ran) {
   check(requests.every((r) => !JSON.stringify(r.query).includes(FAKE_KEY)), 'Key 不出现在任何 URL 中');
   check(requests.filter((r) => r.path !== '/oauth/token').every((r) => !JSON.stringify(r).includes(E2E_CLIENT_SECRET)), 'Google Client Secret 只发往令牌端点');
   check(requests.filter((r) => r.path !== '/oauth/token' && r.path !== '/oauth/revoke').every((r) => !JSON.stringify(r).includes('e2e-refresh-')), '刷新令牌只发往令牌端点（与吊销端点）');
+  // 没开过跨浏览器同步的组里，Drive 一个请求都不该有；开过的那组里，传上去的东西不能带任何密钥（DECISIONS §146）
+  const drive = requests.filter((r) => /^\/(upload\/)?drive\//.test(r.path));
+  check(ran.has('cloud-sync') ? drive.length > 0 : drive.length === 0, `Google Drive 的请求：${drive.length} 个${ran.has('cloud-sync') ? '' : '（没开同步就不发）'}`);
+  check(drive.every((r) => !JSON.stringify([r.query, r.body]).match(/e2e-(fake-token|other-token|refresh-)/) && !JSON.stringify(r).includes(FAKE_KEY) && !JSON.stringify(r).includes(E2E_CLIENT_SECRET)), '传到 Drive 的内容里没有 Key、令牌、Client Secret');
   check(blocked.length === 0, `没有发往 mock 以外的请求${blocked.length ? `：${blocked.join(', ')}` : ''}`);
   check(consoleErrors.length === 0, `页面没有控制台错误${consoleErrors.length ? `：\n    ${consoleErrors.join('\n    ')}` : ''}`);
 }

@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { FIREFOX_E2E_ADDON_ID, firefoxRedirectUrl } from '../../../scripts/firefox.mjs';
 import { E2E_CLIENT_SECRET, PORT, dubTranscribes, startMockServer } from '../mock-server.mjs';
+import { driveFiles, putDriveFile } from '../drive-mock.mjs';
 import { SUNO_SONGS } from '../suno-pages.mjs';
 import { QQ_MUSIC_SONGS, qqMusicSongPath } from '../qqmusic-pages.mjs';
 import { X_ADS_HIDE, X_ADS_KEEP, X_ADS_PATH } from '../x-ads-page.mjs';
@@ -1035,7 +1036,7 @@ try {
   await b.waitFor(`document.querySelector('[data-testid=xtranslate-llm]') && document.querySelector('[data-testid=xglossary-row]')`, { what: '设置页的「用大模型译」' });
   const xTrUi = await b.exec(`const q = (id) => document.querySelector('[data-testid=' + id + ']'); return { on: q('xtranslate-llm').checked, note: q('xtranslate-llm-note').textContent, terms: document.querySelectorAll('[data-testid=xglossary-row]').length, sync: q('xglossary-sync').textContent, tier: !!q('tier-xTranslate') };`);
   check(xTrUi.on === false && xTrUi.note.includes('claude-haiku-5-5') && xTrUi.note.includes('$0.000') && !xTrUi.tier, `默认关，写明发给谁、大约多少钱：${xTrUi.note.slice(0, 160)}…`);
-  check(xTrUi.terms > 20 && xTrUi.sync.includes('Firefox 版不同步'), `术语表在 Firefox 上也有（${xTrUi.terms} 条），写明不同步`);
+  check(xTrUi.terms > 20 && xTrUi.sync.includes('Firefox 版不用浏览器自带的同步') && xTrUi.sync.includes('跨浏览器同步'), `术语表在 Firefox 上也有（${xTrUi.terms} 条），写明怎么和 Chrome 用同一张表`);
 
   console.log('\n[术语表（DECISIONS §144、§145）：创建和更新时间、总条数、序号，和 Chrome 版一样]');
   const xgSeen = () =>
@@ -1063,6 +1064,29 @@ try {
   check(xgBoth.aligned && xgBoth.wide === 0 && xgBoth.tall <= 40, `每一行和列名对齐，不横向溢出：行高 ${xgBoth.tall}`);
   await b.run(`await browser.storage.local.remove('xGlossary');`);
   await b.waitFor(`document.querySelectorAll('[data-testid=xglossary-row]').length === ${xTrUi.terms}`, { what: '测试加的两条收走' });
+
+  console.log('\n[跨浏览器同步（DECISIONS §146）：Firefox 里开启 → 收到 Comet 传上去的、自己的也传上去；删除留记号；断开]');
+  const cloudVideo = (/** @type {string} */ bvid) => ({ bvid, title: `同步测试 ${bvid}`, url: `https://www.bilibili.com/video/${bvid}`, savedAt: 1_760_000_000_000, tags: [] });
+  putDriveFile('anna', 'tubemuse-sync.bili.comet1.json', {
+    app: 'TubeMuse', kind: 'cloud-sync', format: 1, collection: 'bili', device: 'comet1', label: 'Comet', nonce: 'n1', at: 1_760_000_000_000,
+    doc: { ctx: { comet1: 1 }, cells: { 'video/BV1xx411c7mD': [{ v: cloudVideo('BV1xx411c7mD'), d: ['comet1', 1], t: 1_760_000_000_000 }] } },
+  });
+  const cloudBefore = await b.run(`return (await browser.storage.local.get('bili')).bili ?? null;`);
+  await b.run(`await browser.storage.local.set({ bili: { videos: { [args[0].bvid]: args[0] } } });`, [cloudVideo('BV1GJ411x7h7')]);
+  await tap('[data-testid=cloud-enable]');
+  await b.waitFor(`document.querySelector('[data-testid=cloud-status]').textContent === '已同步'`, { timeout: 30_000, what: '同步状态变成"已同步"' });
+  const cloudHave = () => b.run(`return Object.keys((await browser.storage.local.get('bili')).bili.videos).sort();`);
+  const cloudUi = await b.exec(`const q = (id) => document.querySelector('[data-testid=' + id + ']')?.textContent ?? ''; return { account: q('cloud-account'), ok: q('cloud-last-ok'), browsers: q('cloud-browsers') };`);
+  check(JSON.stringify(await cloudHave()) === JSON.stringify(['BV1GJ411x7h7', 'BV1xx411c7mD']), 'Comet 传上去的收到了，自己的也在');
+  check(cloudUi.account === 'anna@example.com' && !cloudUi.ok.includes('还没有') && cloudUi.browsers.includes('Comet'), `写明账号、最近成功时间、一起同步的浏览器：${JSON.stringify(cloudUi)}`);
+  const cloudMine = () => driveFiles('anna').filter((f) => f.name.startsWith('tubemuse-sync.bili.') && !f.name.includes('comet1')).map((f) => JSON.parse(f.text));
+  check(cloudMine().length === 1 && cloudMine()[0].label === 'Firefox' && !!cloudMine()[0].doc.cells['video/BV1GJ411x7h7'], '自己的那份传成了单独一个文件，署名 Firefox');
+  await b.run(`await browser.storage.local.set({ bili: { videos: { [args[0].bvid]: args[0] } } });`, [cloudVideo('BV1GJ411x7h7')]);
+  for (const end = Date.now() + 20_000; Date.now() < end && cloudMine()[0].doc.cells['video/BV1xx411c7mD'][0].v !== null; ) await sleep(200);
+  check(cloudMine()[0].doc.cells['video/BV1xx411c7mD'][0].v === null && (await cloudHave()).length === 1, '在 Firefox 里删掉的，几秒后自动传上去、留着"删了"的记号');
+  await tap('[data-testid=cloud-disable]');
+  await b.waitFor(`document.querySelector('[data-testid=cloud-status]').textContent === '没有开启'`, { what: '断开同步' });
+  await b.run(`if (args[0]) await browser.storage.local.set({ bili: args[0] }); else await browser.storage.local.remove('bili');`, [cloudBefore]);
 
   await tap('[data-testid=xtranslate-llm]');
   await b.waitFor(`document.querySelector('[data-testid=xtranslate-llm]').checked && document.querySelector('[data-testid=tier-xTranslate]')`, { what: '打开之后，"1. 大模型"里多了这一项' });
@@ -1805,7 +1829,7 @@ try {
   // 红线：除本机 mock 以外没有请求能出去（代理是死的）；这里核对 mock 只收到了预期的几类请求
   const paths = [...new Set(requests.map((r) => r.path.split('/').slice(0, 2).join('/')))];
   // /xpage 是故事读的仿 X 帖子页（页面本身，DECISIONS §88）；/suno、/sunoimg 是仿 Suno 页面和它的封面（页面自己和侧边栏的 <img> 载入，DECISIONS §98）；/qqmusic 是仿 QQ 音乐的页面本身（DECISIONS §111）；/mchat 是仿 Muse 的页面本身（DECISIONS §115）
-  check(paths.every((p) => ['/youtube', '/oauth', '/anthropic', '/openai', '/thumb', '/watch', '/media', '/api', '/xhs', '/gmail', '/xpage', '/xyz', '/xyzimg', '/xyzmedia', '/suno', '/sunoimg', '/qqmusic', '/mchat', '/favicon.ico'].includes(p)), `mock 只收到预期的请求：${paths.join(' ')}`);
+  check(paths.every((p) => ['/youtube', '/oauth', '/anthropic', '/openai', '/thumb', '/watch', '/media', '/api', '/xhs', '/gmail', '/xpage', '/xyz', '/xyzimg', '/xyzmedia', '/suno', '/sunoimg', '/qqmusic', '/mchat', '/drive', '/upload', '/favicon.ico'].includes(p)), `mock 只收到预期的请求：${paths.join(' ')}`);
   // 扩展自己的报错（后台、页面、内容脚本）：Firefox 打到标准输出的 JavaScript 错误
   const extErrors = log.filter((l) => /JavaScript error|console\.error|Uncaught/.test(l) && (l.includes(UUID) || /content-[\w-]+\.js|TubeMuse/.test(l)));
   check(extErrors.length === 0, `扩展没有报错${extErrors.length ? `：\n    ${extErrors.slice(0, 10).join('\n    ')}` : ''}`);

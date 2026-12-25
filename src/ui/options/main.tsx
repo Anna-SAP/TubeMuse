@@ -4,7 +4,7 @@ import { requestedOrigins } from '../shared/host-access';
 import { render } from 'preact';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { BROWSER_SPEECH_LANGS, DEFAULT_SETTINGS, GOOGLE_OAUTH, GOOGLE_OAUTH_SCOPE, LLM_TASKS, MULTI_CC, MULTI_CC_LANGS, SUBTITLE_LANGS, WEB_SEARCH_USD_PER_CALL, XHS, XYZ_FOLLOW, X_CONTEXT, X_SLANG, type BrowserSpeechLang, type LlmTask, type LlmTier, type SubtitleLang } from '../../config/defaults';
+import { BROWSER_SPEECH_LANGS, DEFAULT_SETTINGS, DRIVE_APPDATA_SCOPE, GOOGLE_OAUTH, GOOGLE_OAUTH_SCOPE, LLM_TASKS, MULTI_CC, MULTI_CC_LANGS, SUBTITLE_LANGS, WEB_SEARCH_USD_PER_CALL, XHS, XYZ_FOLLOW, X_CONTEXT, X_SLANG, type BrowserSpeechLang, type LlmTask, type LlmTier, type SubtitleLang } from '../../config/defaults';
 import { ORIGINAL } from '../../core/multi-captions';
 import { asrPrice, formatUsd, hourlyEstimateUsd, llmPrice, localPreparePairs } from '../../core/subtitles';
 import { estimateXyzUsd } from '../../core/xyz';
@@ -27,6 +27,7 @@ import type { LlmProvider } from '../../services/llm';
 import { appCtx, asAppError, requestYouTubeConnect, useLlmSpend, useQuota, useStore } from '../shared/app';
 import { AuthAttemptNote, ErrorBox, Notice, QuotaMeter } from '../shared/components';
 import { HostAccessBanner } from '../shared/host-access';
+import { CloudSync } from './CloudSync';
 import { XContextDiag } from './XContextDiag';
 import { XHoverTranslate } from './XHoverTranslate';
 
@@ -180,6 +181,7 @@ function App() {
   const settings = useStore(stores.settings);
   const secrets = useStore(stores.secrets);
   const reminder = useStore(stores.reminderState);
+  const cloud = useStore(stores.cloudSync);
   const ytAuth = useStore(stores.youtubeAuth);
   const authAttempt = useStore(stores.authAttempt);
   const quota = useQuota();
@@ -334,6 +336,11 @@ function App() {
           <dt>申请的权限</dt>
           <dd>
             <code>{GOOGLE_OAUTH_SCOPE}</code>（只读：订阅、喜欢的视频、搜索）
+            {cloud?.enabled && (
+              <div data-testid="scope-drive">
+                <code>{DRIVE_APPDATA_SCOPE}</code>（你开了跨浏览器同步：只够读写 TubeMuse 自己的应用数据文件夹）
+              </div>
+            )}
           </dd>
           <dt>状态</dt>
           <dd data-testid="auth-status">
@@ -381,6 +388,11 @@ function App() {
             </button>
           )}
         </div>
+        {cloud?.enabled && (auth === 'connected' || auth === 'expired') && (
+          <p class="muted small" data-testid="disconnect-note">
+            跨浏览器同步用的是同一份授权。"断开"会向 Google 吊销，另一个浏览器里的授权也一起失效，两边都要重新授权才能接着同步；只想停掉同步，用「26. 跨浏览器同步」里的"断开同步"。
+          </p>
+        )}
       </Section>
 
       <Section title="3. 配额与找片" id="quota">
@@ -686,7 +698,7 @@ function App() {
 
       <Section title="15. 小红书" id="xhs">
         <p class="muted small">
-          在小红书网页版（www.xiaohongshu.com，及其国际域名 www.rednote.com）上：笔记卡片作者那一行显示发布时间，笔记详情的日期旁显示精确到分钟的发布时间；页面上的"收藏"按钮把笔记 / 博主收进 TubeMuse 并打标签，在侧边栏"小红书"页管理。发布时间读自页面里已有的数据（个人主页、笔记详情），没有时由笔记 ID 推算（标"≈"，定时发布的笔记实际发布时间会晚一些）。不向小红书发任何请求，不会在小红书上收藏、点赞或关注；收藏只存在本机。
+          在小红书网页版（www.xiaohongshu.com，及其国际域名 www.rednote.com）上：笔记卡片作者那一行显示发布时间，笔记详情的日期旁显示精确到分钟的发布时间；页面上的"收藏"按钮把笔记 / 博主收进 TubeMuse 并打标签，在侧边栏"小红书"页管理。发布时间读自页面里已有的数据（个人主页、笔记详情），没有时由笔记 ID 推算（标"≈"，定时发布的笔记实际发布时间会晚一些）。不向小红书发任何请求，不会在小红书上收藏、点赞或关注；收藏只存在本机（开着跨浏览器同步时，另存一份在你自己的 Google Drive）。
         </p>
         <label class="inline">
           <input type="checkbox" data-testid="xhs-enabled" checked={settings.xhs.enabled} onChange={(e) => updateSection('xhs', { enabled: e.currentTarget.checked })} />
@@ -708,7 +720,7 @@ function App() {
 
       <Section title="16. eMails" id="email">
         <p class="muted small">
-          在侧边栏"eMails"页列出 Gmail（mail.google.com）里当前打开的文章汇总邮件中的文章，用大模型给每篇打 0–10 分，并一键收藏、打标签。只有这一页开着时才读邮件，只读打开的这一封；只有点"评估"才把文章的标题、摘要、作者、刊物、站点名、阅读时长和互动数发给你选的大模型（不发邮件主题、发件人、收件人和链接）。大模型没有读正文，分数只是预判。不向 Gmail 发任何请求，不改动邮箱里的任何东西，不用 Gmail API；收藏只存在本机。
+          在侧边栏"eMails"页列出 Gmail（mail.google.com）里当前打开的文章汇总邮件中的文章，用大模型给每篇打 0–10 分，并一键收藏、打标签。只有这一页开着时才读邮件，只读打开的这一封；只有点"评估"才把文章的标题、摘要、作者、刊物、站点名、阅读时长和互动数发给你选的大模型（不发邮件主题、发件人、收件人和链接）。大模型没有读正文，分数只是预判。不向 Gmail 发任何请求，不改动邮箱里的任何东西，不用 Gmail API；收藏只存在本机（开着跨浏览器同步时，另存一份在你自己的 Google Drive）。
         </p>
         <label class="inline">
           <input
@@ -722,7 +734,7 @@ function App() {
       </Section>
 
       <Section title="17. 数据" id="data">
-        <p class="muted small">所有数据只保存在这个浏览器里{IS_FIREFOX ? '' : '，只有一样例外：悬停翻译的术语表另放一份在浏览器的同步存储里，开着浏览器同步时会带到你别的电脑上（清空时也一并删掉这一份；别的电脑上的 TubeMuse 还留着术语表的话，会再同步回来）'}。导出文件包含全部本地数据（含观看记录、每日总结、周报、X 热点与花费记录、新博主推荐、豆瓣订阅与读到的评论、自动字幕与字幕花费、录过的片段清单、小红书收藏与标签、B 站收藏的视频与标签和查过的发布时间、eMails 收藏的文章与评分、小宇宙的字幕、收藏、收听记录与快照清单、中文配音的视频与文件对应关系、悬停翻译的术语表里你改过的条目），但不含 API Key、X Token 与授权令牌，也不含中文配音的音频文件本身（那是你自己选的本地文件，只存在这个浏览器里；除此之外从不保存任何音频或视频）。清空时一并删除这些配音音频。换浏览器时，小红书、小宇宙、Suno 的收藏可以在侧边栏各自那一页最下面单独导出、在新浏览器里导入（和那边已有的收藏合并去重）；这里导出的文件也能在那三页导入。</p>
+        <p class="muted small">所有数据只保存在这个浏览器里，除非你开了「26. 跨浏览器同步」（那八类记录另存一份在你自己的 Google Drive）{IS_FIREFOX ? '' : '；另外，悬停翻译的术语表另放一份在浏览器的同步存储里，开着浏览器同步时会带到你别的电脑上（清空时也一并删掉这一份；别的电脑上的 TubeMuse 还留着术语表的话，会再同步回来）'}。导出文件包含全部本地数据（含观看记录、每日总结、周报、X 热点与花费记录、新博主推荐、豆瓣订阅与读到的评论、自动字幕与字幕花费、录过的片段清单、小红书收藏与标签、B 站收藏的视频与标签和查过的发布时间、eMails 收藏的文章与评分、小宇宙的字幕、收藏、收听记录与快照清单、中文配音的视频与文件对应关系、悬停翻译的术语表里你改过的条目），但不含 API Key、X Token 与授权令牌，也不含中文配音的音频文件本身（那是你自己选的本地文件，只存在这个浏览器里；除此之外从不保存任何音频或视频）。清空时一并删除这些配音音频。换浏览器时，小红书、小宇宙、Suno 的收藏可以在侧边栏各自那一页最下面单独导出、在新浏览器里导入（和那边已有的收藏合并去重）；这里导出的文件也能在那三页导入。想让两个浏览器自动一致，用「26. 跨浏览器同步」。</p>
         <div class="row">
           <button
             class="btn"
@@ -750,7 +762,7 @@ function App() {
         {clearStep === 1 && (
           <div class="danger-zone">
             <p>
-              这会删除本机上 TubeMuse 的全部数据（API Key、画像、兴趣簇、评分、改进记录、缓存、配额计数），并删除 YouTube 访问令牌（令牌仍有效时先向 Google 吊销）。<strong>无法恢复。</strong>建议先导出。
+              这会删除本机上 TubeMuse 的全部数据（API Key、画像、兴趣簇、评分、改进记录、缓存、配额计数），并删除 YouTube 访问令牌（令牌仍有效时先向 Google 吊销）。{cloud?.enabled ? '跨浏览器同步会一起关掉：别的浏览器和 Google Drive 里的记录不会被删（以后在这里重新开启同步，它们会回来），但因为授权被吊销，别的浏览器要重新授权一次才能接着同步。' : ''}<strong>无法恢复。</strong>建议先导出。
             </p>
             <label class="field">
               <span>请输入"清空"二字确认</span>
@@ -789,11 +801,11 @@ function App() {
         <p class="muted small">
           在小宇宙网页版（www.xiaoyuzhoufm.com）的单集页上：中英字幕（叠在页面底部播放器上方）、字幕下载、单集 / 节目收藏、收听记录、音频片段 + 字幕的分享快照，都在侧边栏"小宇宙"页。
           字幕要读这一集的公开音频文件（只读 media.xyzcdn.net 上你打开的那一集，分段读，不保存音频），转写与校对 / 翻译的花费记在"字幕 $"里，与"12. 自动字幕"共用每日预算和转写模型、字幕翻译模型。
-          收藏和收听记录只存在本机，不会在小宇宙上订阅、收藏或评论。
+          收藏和收听记录只存在本机（开着跨浏览器同步时，另存一份在你自己的 Google Drive），不会在小宇宙上订阅、收藏或评论。
         </p>
         <p class="muted small">
           "小宇宙"页最下面的<b>关注的节目</b>列出名单里每个节目最新的 {XYZ_FOLLOW.episodesShown} 集（标题 + 发布日期），不用先打开小宇宙：内容读自小宇宙的公开节目页（{new URL(ENDPOINTS.xyzWeb).host}/podcast/…），
-          每个节目一次请求，只发节目 ID，不带 Cookie、不用你的小宇宙账号；{XYZ_FOLLOW.cacheMinutes} 分钟内读过的不再读。名单在那一页点"管理"增删，只存在本机，和你在小宇宙 App 里的订阅互不相干。
+          每个节目一次请求，只发节目 ID，不带 Cookie、不用你的小宇宙账号；{XYZ_FOLLOW.cacheMinutes} 分钟内读过的不再读。名单在那一页点"管理"增删，存在本机（跨浏览器同步也带上它），和你在小宇宙 App 里的订阅互不相干。
         </p>
         <label class="inline">
           <input type="checkbox" data-testid="xyz-enabled" checked={settings.xyz.enabled} onChange={(e) => updateSection('xyz', { enabled: e.currentTarget.checked })} />
@@ -834,7 +846,7 @@ function App() {
         </label>
         <label class="inline">
           <input type="checkbox" data-testid="xyz-tracking" checked={settings.xyz.tracking} onChange={(e) => updateSection('xyz', { tracking: e.currentTarget.checked })} />
-          记下在小宇宙上听了什么（收听记录，只在本机）
+          记下在小宇宙上听了什么（收听记录，存在本机；开着跨浏览器同步时也同步）
         </label>
         <label class="inline">
           <input type="checkbox" data-testid="xyz-follow-auto" checked={settings.xyz.followAutoRefresh} onChange={(e) => updateSection('xyz', { followAutoRefresh: e.currentTarget.checked })} />
@@ -903,7 +915,7 @@ function App() {
       <Section title="21. B 站" id="bili">
         <p class="muted small">
           在 B 站网页版（www.bilibili.com）的视频页上：右侧"接下来播放"列表里每条视频的播放量后面显示发布时间，合集 / 分 P 列表里每个视频 / 每一 P 也显示（在侧边栏「B站」页勾选"显示发布时间"）；每条视频封面左上角的"收藏"按钮、侧边栏「B站」页的"收藏这个视频"把视频收进 TubeMuse 并打标签，在「B站」页查看和管理。
-          B 站页面上没有发布时间，"显示发布时间"勾着时（默认勾着）TubeMuse 向 B 站的公开接口（{new URL(ENDPOINTS.biliApi).host}）查：只发这些视频的 BV 号，不带 Cookie，查过的记在本机不再查；取消勾选就不查。页面上的脚本本身不发任何请求，不会在 B 站上收藏、点赞、投币或关注；收藏只存在本机。
+          B 站页面上没有发布时间，"显示发布时间"勾着时（默认勾着）TubeMuse 向 B 站的公开接口（{new URL(ENDPOINTS.biliApi).host}）查：只发这些视频的 BV 号，不带 Cookie，查过的记在本机不再查；取消勾选就不查。页面上的脚本本身不发任何请求，不会在 B 站上收藏、点赞、投币或关注；收藏只存在本机（开着跨浏览器同步时，另存一份在你自己的 Google Drive）。
         </p>
         <label class="inline">
           <input type="checkbox" data-testid="bili-enabled" checked={settings.bili.enabled} onChange={(e) => updateSection('bili', { enabled: e.currentTarget.checked })} />
@@ -922,7 +934,7 @@ function App() {
       <Section title="22. Suno" id="suno">
         <p class="muted small">
           在 Suno 网页版（suno.com）上：侧边栏「Suno」页显示页面底部播放条上的这首歌，"收藏这首"把它收进 TubeMuse、打标签；收藏按歌曲 ID 记，同名的不同版本分开收。日后在「Suno」页找到它，点"在 Suno 播放"在新标签页打开这首歌的 Suno 页面。
-          页面上的脚本只读播放条（歌曲 ID、标题、作者、封面地址）和播放器的时长、在不在放：不发任何网络请求、不往页面加东西、不点击 Suno 的任何按钮，不会在 Suno 上点赞、收藏或下载。收藏只存在本机，不存音频。
+          页面上的脚本只读播放条（歌曲 ID、标题、作者、封面地址）和播放器的时长、在不在放：不发任何网络请求、不往页面加东西、不点击 Suno 的任何按钮，不会在 Suno 上点赞、收藏或下载。收藏只存在本机（开着跨浏览器同步时，另存一份在你自己的 Google Drive），不存音频。
         </p>
         <p class="muted small">
           mp3：Suno 从 2026 年 8 月底起不再公开 mp3，网页上放的是加密过的音频，下载只能用 Suno 自己的"⋯ → Download"（计入你的下载次数）。TubeMuse 不代为下载，也不绕过这些限制。
@@ -936,7 +948,7 @@ function App() {
       <Section title="23. QQ 音乐" id="qqmusic">
         <p class="muted small">
           在 QQ 音乐网页版（y.qq.com）打开一首歌的单曲页时：侧边栏「QQ」页显示这首歌（歌名、歌手、专辑），"收藏这首"把它收进 TubeMuse、打标签；收藏按网址里的歌曲 ID 记。日后在「QQ」页点一下，就在新标签页打开它的单曲页。
-          页面上的脚本只读网址和单曲页顶上的歌名、歌手、专辑名：不发任何网络请求、不往页面加东西、不点击 QQ 音乐的任何按钮，不会在 QQ 音乐上收藏、点赞或下载。收藏只存在本机，不存音频，也不显示封面（不向 QQ 音乐的图片服务器取图）。
+          页面上的脚本只读网址和单曲页顶上的歌名、歌手、专辑名：不发任何网络请求、不往页面加东西、不点击 QQ 音乐的任何按钮，不会在 QQ 音乐上收藏、点赞或下载。收藏只存在本机（开着跨浏览器同步时，另存一份在你自己的 Google Drive），不存音频，也不显示封面（不向 QQ 音乐的图片服务器取图）。
         </p>
         <label class="inline">
           <input type="checkbox" data-testid="qqmusic-enabled" checked={settings.qqMusic.enabled} onChange={(e) => updateSection('qqMusic', { enabled: e.currentTarget.checked })} />
@@ -1021,6 +1033,10 @@ function App() {
         <XContextDiag />
       </Section>
 
+      <Section title="26. 跨浏览器同步" id="cloud">
+        <CloudSync />
+      </Section>
+
       <Section title="网络出口" id="egress">
         <p class="muted small">本扩展只会连接以下地址（由内容安全策略强制限制）：</p>
         <ul class="small">
@@ -1032,6 +1048,9 @@ function App() {
           </li>
           <li>
             <code>{ENDPOINTS.googleOAuthRevoke}</code>（断开时吊销授权）
+          </li>
+          <li data-testid="egress-drive">
+            <code>{ENDPOINTS.drive}</code> / <code>{ENDPOINTS.driveUpload}</code>（Google Drive：只在你开了「26. 跨浏览器同步」时，读写你自己 Drive 里 TubeMuse 的应用数据文件夹，并核对连的是哪个 Google 账号；没开时一个请求都不发）
           </li>
           <li>
             <code>{ENDPOINTS.anthropic}</code> / <code>{ENDPOINTS.openai}</code>（你选定的 LLM）
@@ -1113,7 +1132,7 @@ function App() {
           开着"悬停预览原帖"时，你的鼠标在「回复」徽章上停一会儿、而原帖没在这一页上显示过，它会向 x.com 同源取一次这条回复的帖子页（只有这一种请求，不带任何内容；原帖的第一张图由页面从 {X_MEDIA_ORIGINS[0]} 加载）。
           开着"悬停翻译帖子"时，你的鼠标在一张外文帖子上停满时间，它读那一条的正文和引用的原文，经扩展内部消息交给后台，{IS_FIREFOX ? '「用大模型译」打开了才由后台发给你选的大模型去译（Firefox 没有本机翻译；默认关，没打开时一个字都不发），没有新的网络出口。' : '由后台用浏览器自带的本机翻译译好：文字不离开这台电脑，没有新的网络出口（语言包由 Chrome 自己下载，只在你点设置页的按钮时）。'}
           译文下面提醒了疑似俚语、你点某个词的"解释"时，它把那个词、译文、这条帖子和页面上读得到的上下文（和"解读"同一份）交给后台，由后台发给你选的大模型；你点"查 UD"时，由浏览器在新标签页打开 {new URL(X_SLANG.lookupUrl).host} 的词条，扩展自己不连那个网站，网址里只有那个词。
-          你在译文下面点"加术语"时，它把你填的原文词和译法交给后台存进术语表：{IS_FIREFOX ? '只存在本机，不同步，不发请求。' : '存在本机和浏览器的同步存储里，扩展自己不发请求；开着浏览器同步的话，由浏览器把术语表带到你别的电脑上。'}点"现有术语"只是打开本扩展的设置页，不带帖子内容。
+          你在译文下面点"加术语"时，它把你填的原文词和译法交给后台存进术语表：{IS_FIREFOX ? '存在本机，不发请求（开着跨浏览器同步时，后台随后把它同步到你自己的 Google Drive）。' : '存在本机和浏览器的同步存储里，扩展自己不发请求（开着跨浏览器同步时除外：后台随后把它同步到你自己的 Google Drive）；开着浏览器同步的话，由浏览器把术语表带到你别的电脑上。'}点"现有术语"只是打开本扩展的设置页，不带帖子内容。
           你点解读区里的「存为 PNG」时，它把那条帖子和屏幕上显示的解读在本机画成一张图，由浏览器存进下载文件夹：不上传，不经过后台，不截 X 的页面。
           除此之外它自己不发任何网络请求，不点击 X 的任何按钮，不滚动页面，不读写 Cookie 与本地存储；扩展的后台和侧边栏不向 x.com 发任何请求（X 的数据仍只走官方 API）。
         </p>

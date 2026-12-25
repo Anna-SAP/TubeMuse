@@ -4,6 +4,8 @@
 export interface KV {
   get<T>(key: string): Promise<T | undefined>;
   set(key: string, value: unknown): Promise<void>;
+  /** 几个键一次写完（浏览器一次调用一起落盘）：中途被打断时不会只写了一半 */
+  setAll(items: Record<string, unknown>): Promise<void>;
   remove(key: string): Promise<void>;
   getAll(): Promise<Record<string, unknown>>;
   clear(): Promise<void>;
@@ -28,6 +30,9 @@ export function chromeKV(area: chrome.storage.StorageArea = chrome.storage.local
     },
     async set(key, value) {
       await area.set({ [key]: value });
+    },
+    async setAll(items) {
+      await area.set(items);
     },
     async remove(key) {
       await area.remove(key);
@@ -65,6 +70,9 @@ export function memoryKV(initial: Record<string, unknown> = {}): KV & { data: Ma
     },
     async set(key, value) {
       data.set(key, structuredClone(value));
+    },
+    async setAll(items) {
+      for (const [key, value] of Object.entries(items)) data.set(key, structuredClone(value));
     },
     async remove(key) {
       data.delete(key);

@@ -14,6 +14,14 @@ export const IS_FIREFOX = BROWSER === 'firefox';
 /** 界面上称呼这个浏览器 */
 export const BROWSER_NAME = IS_FIREFOX ? 'Firefox' : 'Chrome';
 
+/** 这个浏览器自己叫什么（Comet、Edge……）：跨浏览器同步里给另一边看的名字，你可以改。认不出来时就用上面那个 */
+export function browserLabel(nav: { userAgentData?: { brands?: { brand: string }[] } } = navigator as never): string {
+  if (IS_FIREFOX) return BROWSER_NAME;
+  const brands = (nav.userAgentData?.brands ?? []).map((b) => b.brand).filter((b) => b !== 'Chromium' && !/not.*brand/i.test(b));
+  // Comet 等套壳浏览器常把"Google Chrome"和自己的名字一起报
+  return (brands.find((b) => b !== 'Google Chrome') ?? brands[0]?.replace('Google ', '') ?? BROWSER_NAME).slice(0, 40);
+}
+
 /** 改快捷键的地方 */
 export const SHORTCUTS_PAGE = IS_FIREFOX ? 'about:addons → 齿轮 → 管理扩展快捷键' : 'chrome://extensions/shortcuts';
 

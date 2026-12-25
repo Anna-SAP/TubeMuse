@@ -1,7 +1,8 @@
 // 一键导出 / 清空。导出不含 API Key（避免密钥随文件扩散），其余本地数据全量导出。
 
 import type { AppContext } from './context';
-import { EXPORT_EXCLUDED_KEYS } from './repo';
+import { withCloudPaused } from './cloud-sync-service';
+import { isExported } from './repo';
 import { clearWithGlossary } from './x-glossary-service';
 
 export interface ExportFile {
@@ -16,7 +17,7 @@ export async function exportAll(ctx: AppContext): Promise<ExportFile> {
   const all = await ctx.kv.getAll();
   const data: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(all)) {
-    if (EXPORT_EXCLUDED_KEYS.has(k) || k.startsWith('e2e')) continue;
+    if (!isExported(k) || k.startsWith('e2e')) continue;
     data[k] = v;
   }
   return {
@@ -31,6 +32,7 @@ export async function exportAll(ctx: AppContext): Promise<ExportFile> {
 /** 清空全部本地数据（含 YouTube 访问令牌；令牌仍有效时先向 Google 吊销），IndexedDB 里的中文配音音频，和同步存储里的术语表。 */
 export async function clearAll(ctx: AppContext): Promise<void> {
   await ctx.auth.disconnect().catch(() => undefined);
-  await clearWithGlossary(ctx, () => ctx.kv.clear());
+  // 跨浏览器同步也跟着关掉：云端那份和别的浏览器都不动
+  await withCloudPaused(ctx, () => clearWithGlossary(ctx, () => ctx.kv.clear()));
   await ctx.dubAudio?.clear();
 }

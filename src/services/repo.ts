@@ -19,6 +19,8 @@ import { emptyQqMusicState, sanitizeQqMusicState, type QqMusicState } from '../c
 import { emptyMuseChatsState, sanitizeMuseChatsState, type MuseChatsState } from '../core/muse-chats';
 import { emptyEmailState, sanitizeEmailState, type EmailScores, type EmailState, type EmailVerdicts } from '../core/email';
 import { emptyXyzSaved, sanitizeXyzSaved, type XyzListen, type XyzSaved, type XyzSnapshotRecord, type XyzTranscript } from '../core/xyz';
+import { emptyDoc, parseDoc, type CloudDoc } from '../core/cloud-merge';
+import type { CloudClash, CloudCollectionId } from '../core/cloud-records';
 import { defaultXyzFollows, sanitizeXyzFollows, type XyzFollowState } from '../core/xyz-follow';
 import type { Mp3Scan } from '../core/podcast-audio';
 import { sanitizeDubIndex, sanitizeDuckPct, type DubIndex } from '../core/dub';
@@ -45,6 +47,7 @@ import type {
   SearchSession,
   UnderstandingCorrection,
 } from '../core/types';
+import type { DriveAccount, DriveFix } from './drive';
 import type { KV, Locker } from './storage';
 
 export type Settings = typeof DEFAULT_SETTINGS;
@@ -299,6 +302,10 @@ export const stores = {
   xGlossary: new Store<XGlossaryState>('xGlossary', emptyXGlossary, sanitizeXGlossary),
   /** 术语表最近一次同步的结果；还没同步过是空的 */
   xGlossarySync: new Store<XGlossarySync | null>('xGlossarySync', () => null),
+  /** 跨浏览器同步的状态（DECISIONS §146）：开没开、连的哪个 Google 账号、上次成功和失败（不进导出） */
+  cloudSync: new Store<CloudSyncState>('cloudSync', () => ({ enabled: false }), (v) => (v && typeof v === 'object' ? { enabled: false, ...(v as object) } : { enabled: false })),
+  /** 跨浏览器同步：两边同时改过、要你挑的，和放不下的条数，按类存（不进导出） */
+  cloudNotes: new Store<Partial<Record<CloudCollectionId, CloudNotes>>>('cloudNotes', () => ({})),
   /** YouTube 授权：访问令牌、刷新令牌与续期状态（不进导出） */
   youtubeAuth: new Store<YouTubeAuthState | null>('youtubeAuth', () => null),
   /** 最近一次连接 / 重新授权：何时开始、是否结束、失败原因（不进导出） */
@@ -324,6 +331,78 @@ export function dubAsrStore(videoId: string): Store<DubAsrDoc | null> {
 export function xyzTranscriptStore(eid: string): Store<XyzTranscript | null> {
   return new Store<XyzTranscript | null>(`xyzTranscript:${eid}`, () => null);
 }
+
+/** 一类记录的同步文档（DECISIONS §146）：合并用的记号都在里面，加上"云端哪些文件看到第几版了" */
+export interface CloudDocState {
+  doc: CloudDoc;
+  /** 本机原有的内容记进去过了；false 时第一次记按各条自己的时间算先后 */
+  started: boolean;
+  /** 看过的云端文件 → 版本：没变的不再下载 */
+  seen: Record<string, string>;
+  /** 自己在云端的那个文件 */
+  own?: { id: string; ver: string };
+  /** 上次传成功的内容的摘要：一样就不传 */
+  sent?: string;
+  /** 每次上传写进文件的随机记号：上次成功的、正要传的。云端自己的文件上不是这两个，说明有人和我用了同一个编号 */
+  nonce?: string;
+  pending?: string;
+  upAt?: number;
+}
+const emptyCloudDocState = (): CloudDocState => ({ doc: emptyDoc(), started: false, seen: {} });
+const CLOUD_DOC = 'cloudDoc:';
+export function cloudDocStore(id: CloudCollectionId): Store<CloudDocState> {
+  return new Store<CloudDocState>(`${CLOUD_DOC}${id}`, emptyCloudDocState, (v) => {
+    const s = v as CloudDocState | undefined;
+    const doc = parseDoc(s?.doc);
+    return s && doc ? { ...emptyCloudDocState(), ...s, doc } : emptyCloudDocState();
+  });
+}
+export interface CloudNotes {
+  clashes: CloudClash[];
+  /** 超过这一类的上限、云端有而这里没显示的条数 */
+  hidden: number;
+}
+
+/** 换 Google 账号时选了"各存各的"：前一个账号的记录原样放在这里，换回来再拿出来。留在本机，进导出 */
+export interface CloudStash {
+  account: DriveAccount;
+  at: number;
+  dev?: string;
+  /** 存储键 → 原样的内容 */
+  data: Record<string, unknown>;
+}
+export function cloudStashStore(accountId: string): Store<CloudStash | null> {
+  return new Store<CloudStash | null>(`cloudStash:${accountId}`, () => null);
+}
+
+export interface CloudSyncState {
+  enabled: boolean;
+  /** 这个浏览器的编号（随机生成，和你、和电脑都无关） */
+  dev?: string;
+  /** 这个浏览器叫什么（"Comet""Firefox"）：另一边显示用，你可以改 */
+  label?: string;
+  /** 本机这些记录是和哪个账号同步的。断开以后也记着：重新开启时换了账号才认得出来 */
+  account?: DriveAccount;
+  /** 现在授权的是另一个账号：停下等你选，什么都没传、没下载 */
+  other?: DriveAccount;
+  /** 正在同步（开始的时间） */
+  runningAt?: number;
+  lastOkAt?: number;
+  /** 最近一次没成功：成功后清掉 */
+  error?: { at: number; message: string; hint?: string; fix?: DriveFix };
+  /** 这次同步里跳过的（别的都同步了） */
+  problems?: string[];
+  fails?: number;
+  /** 自动重试等到什么时候 */
+  nextAt?: number;
+  /** 见过的浏览器：编号 → 名字、它最近一次上传的时间 */
+  devices?: Record<string, { label: string; at: number }>;
+  /** 浏览器自带的同步存储里那份术语表是哪个账号的（换过账号才有）：不是现在这个账号时，不再和它对 */
+  glossaryOwner?: string;
+}
+
+/** 术语表还走不走浏览器自带的同步存储（DECISIONS §135、§146） */
+export const glossarySharesSyncArea = (s: CloudSyncState): boolean => !s.glossaryOwner || s.glossaryOwner === s.account?.id;
 
 export interface YouTubeAuthState {
   accessToken?: string;
@@ -382,7 +461,9 @@ export interface IntentCacheEntry {
 }
 
 /** 导出时排除的键：API Key 与授权相关信息不进入导出文件。 */
-export const EXPORT_EXCLUDED_KEYS = new Set<string>([stores.secrets.key, stores.youtubeAuth.key, stores.authAttempt.key]);
+export const EXPORT_EXCLUDED_KEYS = new Set<string>([stores.secrets.key, stores.youtubeAuth.key, stores.authAttempt.key, stores.cloudSync.key, stores.cloudNotes.key]);
+/** 同步文档（cloudDoc:…）不导出：里面是记录本身的另一份，加上合并用的记号 */
+export const isExported = (key: string): boolean => !EXPORT_EXCLUDED_KEYS.has(key) && !key.startsWith(CLOUD_DOC);
 
 export function newId(prefix: string): string {
   const rand = crypto.getRandomValues(new Uint32Array(2));

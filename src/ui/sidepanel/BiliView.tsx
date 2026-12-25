@@ -110,7 +110,7 @@ function Current({ v, onTag }: { v: BiliVideoInput; onTag: (t: string) => void }
           </>
         ) : (
           <>
-            <button class="btn small primary" data-testid="bili-current-save" title="收进 TubeMuse（只存在本机，不会在 B 站上收藏）" onClick={() => void save()}>
+            <button class="btn small primary" data-testid="bili-current-save" title="收进 TubeMuse（不会在 B 站上收藏）" onClick={() => void save()}>
               ☆ 收藏这个视频
             </button>
             <TagEditor onAdd={(tags) => save(tags)} />
@@ -175,7 +175,7 @@ export function BiliView() {
   return (
     <div class="bili" data-testid="bili-view">
       <p class="muted small">
-        在 B 站（www.bilibili.com）看视频时用：右侧"接下来播放"列表里显示每条视频的发布时间；把感兴趣的视频收进 TubeMuse、打标签，下次在这里查看。收藏只存在本机，不会在 B 站上收藏、点赞或关注。
+        在 B 站（www.bilibili.com）看视频时用：右侧"接下来播放"列表里显示每条视频的发布时间；把感兴趣的视频收进 TubeMuse、打标签，下次在这里查看。收藏只存在本机（开着跨浏览器同步时，另存一份在你自己的 Google Drive），不会在 B 站上收藏、点赞或关注。
       </p>
       {!settings.bili.enabled && <Notice kind="warn">B 站功能已在设置里关闭（设置页"21. B 站"）。打开后这里的选项才在 B 站页面上生效。</Notice>}
 

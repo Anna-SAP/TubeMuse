@@ -827,7 +827,7 @@ function SavedPanel() {
   const list = filterXyzSaved(state, { kind, ...(tag ? { tag } : {}), q });
   return (
     <div data-testid="xyz-saved">
-      <p class="muted small">在上面点"收藏这一集 / 收藏节目"收进这里，打上标签。只存在本机，不会在小宇宙上订阅或收藏。</p>
+      <p class="muted small">在上面点"收藏这一集 / 收藏节目"收进这里，打上标签。只存在本机（开着跨浏览器同步时，另存一份在你自己的 Google Drive），不会在小宇宙上订阅或收藏。</p>
       <div class="xhs-filters">
         <div class="seg" role="group" aria-label="类型">
           {(
@@ -894,7 +894,7 @@ function ListensPanel() {
     <div data-testid="xyz-listens">
       {!settings.xyz.tracking && <Notice kind="warn">收听记录已在设置里关闭（设置页「18. 小宇宙」）：新的收听不再记下。</Notice>}
       <p class="muted small">
-        在小宇宙网页版上听过的单集：只计真正在播放的时间（暂停不计），拖动进度条跳过的部分不算"听过"。只存在本机。共 {Object.keys(log).length} 集、{formatAudioDuration(total)}。
+        在小宇宙网页版上听过的单集：只计真正在播放的时间（暂停不计），拖动进度条跳过的部分不算"听过"。只存在本机（开着跨浏览器同步时，另存一份在你自己的 Google Drive）。共 {Object.keys(log).length} 集、{formatAudioDuration(total)}。
       </p>
       {groups.length === 0 && <p class="muted small">还没有收听记录。</p>}
       {groups.map((g) => (
