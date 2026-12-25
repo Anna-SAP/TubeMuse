@@ -140,19 +140,20 @@ async function undoneElsewhere(ctx: AppContext, c: CloudCollection, prev: CloudP
   return { [stores.clusters.key]: { ...state, clusters: back.clusters } };
 }
 
-/** 你改了东西：先记进文档（不联网）。返回有没有要传的 */
-export async function noteLocalChanges(ctx: AppContext): Promise<boolean> {
+/** 你改了东西：先记进文档（不联网）。keys = 变了的存储键，不给就全看一遍。返回现在有没有要传的（收听记录攒够时间才算） */
+export async function noteLocalChanges(ctx: AppContext, keys?: ReadonlySet<string>): Promise<boolean> {
   const st = await stores.cloudSync.read(ctx.kv);
   if (!st.enabled || !st.account || !st.dev || st.other) return false;
   const s: Session = { account: st.account.id, dev: st.dev };
   let any = false;
   for (const c of CLOUD_COLLECTIONS) {
+    if (keys && !c.keys.some((k) => keys.has(stores[k].key))) continue;
     any =
       (await withCloudKeys(ctx, c.keys, async () => {
         if (!(await stillOn(ctx, s))) return false;
         const l = await load(ctx, c, s.dev);
         if (l.dirty || l.restored) await save(ctx, c, l, true);
-        return l.dirty;
+        return l.dirty && ctx.now() - (l.st.upAt ?? 0) >= (c.minIntervalMs ?? 0);
       })) || any;
   }
   return any;

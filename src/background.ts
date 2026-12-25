@@ -109,14 +109,19 @@ function syncCloud(opts: { auto?: boolean } = { auto: true }): void {
 }
 /** 要同步的记录变了：停手几秒后记下改动，有要传的再联网。同步自己写回来的也会走到这里，记下来发现没有新东西就停了 */
 let cloudTimer: ReturnType<typeof setTimeout> | undefined;
+const cloudChanged = new Set<string>();
 const CLOUD_STORE_KEYS = new Set<string>(CLOUD_KEYS.map((k) => stores[k].key));
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
-  if (Object.keys(changes).some((k) => CLOUD_STORE_KEYS.has(k))) {
+  const touched = Object.keys(changes).filter((k) => CLOUD_STORE_KEYS.has(k));
+  if (touched.length) {
+    for (const k of touched) cloudChanged.add(k);
     if (cloudTimer) clearTimeout(cloudTimer);
     cloudTimer = setTimeout(() => {
       cloudTimer = undefined;
-      void keepAlive(() => noteLocalChanges(ctx)).then(
+      const keys = new Set(cloudChanged);
+      cloudChanged.clear();
+      void keepAlive(() => noteLocalChanges(ctx, keys)).then(
         (any) => any && syncCloud(),
         (e: unknown) => console.warn('[TubeMuse] 没能记下要同步的改动', e instanceof Error ? e.message : e),
       );

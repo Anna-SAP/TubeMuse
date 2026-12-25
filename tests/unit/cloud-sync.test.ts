@@ -173,6 +173,17 @@ describe('之后的增删改', () => {
     await comet.remove(V[0]);
     expect(await noteLocalChanges(comet.ctx)).toBe(true);
     expect(await noteLocalChanges(comet.ctx)).toBe(false);
+    // 只看变了的那几类；收听记录一直在变，刚传过就先不急着联网
+    await comet.save(V[2]);
+    expect(await noteLocalChanges(comet.ctx, new Set(['suno']))).toBe(false);
+    expect(await noteLocalChanges(comet.ctx, new Set(['bili']))).toBe(true);
+    drive.offline = false;
+    const listen = (playSec: number) => stores.xyzListens.write(comet.kv, { e: { eid: 'e', title: 't', podcastTitle: 'p', duration: 9, intervals: [], playSec, days: {}, sessions: {}, firstAt: 1, lastAt: now, lastPos: 0 } });
+    await listen(10);
+    expect(await noteLocalChanges(comet.ctx, new Set(['xyzListens']))).toBe(true);
+    await comet.sync();
+    await listen(20);
+    expect(await noteLocalChanges(comet.ctx, new Set(['xyzListens']))).toBe(false);
     const off = new Browser('Edge');
     await off.save(V[0]);
     expect(await noteLocalChanges(off.ctx)).toBe(false);
