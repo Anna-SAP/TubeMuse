@@ -255,7 +255,10 @@ export function redLines(t, ran) {
   // 片段那一组不调大模型：只在会调的组里要求"确实发过请求"
   const expectLlm = ['core', 'subtitles', 'emails', 'xyz', 'story', 'x-context'].some((p) => ran.has(p));
   check((!expectLlm || llm.length > 0) && llm.every((r) => String(r.headers.authorization ?? r.headers['x-api-key'] ?? '').includes(FAKE_KEY)), 'LLM 请求携带 Key（仅在请求头）');
-  check(yt.every((r) => r.headers.authorization === 'Bearer e2e-fake-token'), 'YouTube 请求携带 OAuth 令牌（仅在请求头）');
+  // 跨浏览器同步那一节会换一个 Google 账号连一会儿：那时候碰巧发出的 YouTube 请求带的是那个账号的令牌
+  const tokens = ['Bearer e2e-fake-token', ...(ran.has('cloud-sync') ? ['Bearer e2e-other-token'] : [])];
+  const badYt = yt.filter((r) => !tokens.includes(String(r.headers.authorization)));
+  check(badYt.length === 0, `YouTube 请求携带 OAuth 令牌（仅在请求头）${badYt.length ? `：${badYt.map((r) => `${r.path} ${r.headers.authorization ? '带着别的' : '没带'}`).join('、')}` : ''}`);
   check(yt.every((r) => !JSON.stringify(r).includes(FAKE_KEY)), 'LLM Key 从未发往 YouTube');
   check(llm.every((r) => !JSON.stringify(r).includes('e2e-fake-token')), 'YouTube 令牌从未发往 LLM');
   check(requests.every((r) => !JSON.stringify(r.query).includes(FAKE_KEY)), 'Key 不出现在任何 URL 中');
