@@ -306,14 +306,16 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: Au
     keepAlive(() => lookupXAuthor(ctx, (m as { author?: unknown }).author, (m as { fresh?: unknown }).fresh === true)).then(sendResponse, () => sendResponse({ ok: false, message: '查作者背景时出了意外错误', hint: '再点一次试试' }));
     return true;
   }
-  // X 帖子悬停翻译（DECISIONS §134）：用 Chrome 自带的本机翻译，文字不离开这台电脑。每个标签页只译最新要的那一条，前一条没译完就停下
+  // X 帖子悬停翻译（DECISIONS §134）：用 Chrome 自带的本机翻译，文字不离开这台电脑。Firefox 没有本机翻译，你打开「用大模型译」后
+  // 才由后台发给你选的大模型（§142），等回答时要保活。每个标签页只译最新要的那一条，前一条没译完就停下
   if (m?.type === X_TRANSLATE_MSG.translate) {
     const tabId = sender.tab?.id;
     if (!fromXPage(sender) || tabId === undefined) return false;
     const mine = (xTranslateTurns.get(tabId) ?? 0) + 1;
     xTranslateTurns.set(tabId, mine);
     const goOn = () => xTranslateTurns.get(tabId) === mine;
-    translateXPost(ctx, m as { segments?: unknown; to?: unknown }, goOn).then(sendResponse, () => sendResponse({ parts: [] }));
+    const work = () => translateXPost(ctx, m as { segments?: unknown; to?: unknown }, goOn);
+    (ctx.noLocalTranslator ? keepAlive(work) : work()).then(sendResponse, () => sendResponse({ parts: [] }));
     return true;
   }
   // 浮层里点了"加术语"、填好存下（DECISIONS §135）：只存进术语表（本机，随浏览器同步）。只认注入 X 网页版的脚本发来的

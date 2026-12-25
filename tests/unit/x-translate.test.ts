@@ -299,10 +299,9 @@ describe('设置和说法', () => {
   });
 
   it('用不了的时候照实说是哪一种', () => {
-    expect(xTranslateProblem('no_api', 'en', 'zh', true)).toContain('Firefox');
-    expect(xTranslateProblem('no_api', 'en', 'zh', false)).toContain('Chrome 138');
-    expect(xTranslateProblem('need_download', 'ja', 'zh', false)).toContain('日语 → 简体中文');
-    expect(xTranslateProblem('unsupported', 'tl', 'zh', false)).toContain('不支持');
-    expect(xTranslateProblem('unsupported', 'en', 'zh', false)).toContain('现在用不了');
+    expect(xTranslateProblem('no_api', 'en', 'zh')).toContain('Chrome 138');
+    expect(xTranslateProblem('need_download', 'ja', 'zh')).toContain('日语 → 简体中文');
+    expect(xTranslateProblem('unsupported', 'tl', 'zh')).toContain('不支持');
+    expect(xTranslateProblem('unsupported', 'en', 'zh')).toContain('现在用不了');
   });
 });

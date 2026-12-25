@@ -17,11 +17,13 @@ export interface AppContext {
   timeZone: string;
   /** Chrome 自带的本地翻译；浏览器不支持时为空 */
   translator?: LocalTranslator;
+  /** 这个浏览器根本没有本机翻译接口（Firefox 版）：悬停翻译可以由你改用大模型（DECISIONS §142）。旧 Chrome 不算，那里更新浏览器就有 */
+  noLocalTranslator?: true;
   /** 中文配音的音频文件（扩展自己的 IndexedDB，DECISIONS §74）；没有 IndexedDB 的环境为空 */
   dubAudio?: DubAudioStore;
   /**
-   * 浏览器的同步存储：只放悬停翻译的术语表（DECISIONS §135）。Firefox 版不用——那里没有本机翻译，术语表用不上；
-   * 也免得把数据交给 Mozilla 的同步却没在数据收集声明里写
+   * 浏览器的同步存储：只放悬停翻译的术语表（DECISIONS §135）。Firefox 版不用，术语表只存本机：
+   * 免得把数据交给 Mozilla 的同步却没在数据收集声明里写
    */
   sync?: SyncArea;
 }
@@ -40,6 +42,7 @@ export function createBrowserContext(): AppContext {
     endpoints: ENDPOINTS,
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
     ...(translator ? { translator } : {}),
+    ...(IS_FIREFOX ? { noLocalTranslator: true as const } : {}),
     ...(!IS_FIREFOX && chrome.storage.sync ? { sync: chromeSyncArea() } : {}),
     ...(typeof indexedDB !== 'undefined' ? { dubAudio: indexedDbDubStore() } : {}),
   };

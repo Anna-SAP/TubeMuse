@@ -5,6 +5,7 @@ import { DEFAULT_SETTINGS, LLM_BUDGET_OUTLOOK, LLM_LIMITS, LLM_TASKS, STORY, typ
 import { abandonLlmHold, estimateInputTokens, llmCostUsd, llmHoldFits, llmSnapshot, openLlmHold, releaseLlmHold, settleLlmHold, webSearchUsd, worstCaseLlmUsd, type LlmSnapshot } from '../core/spend';
 import type { ResearchRaw } from '../core/story';
 import { dayKey, nextMidnight } from '../core/time';
+import { IS_FIREFOX } from '../platform';
 import type { AppContext } from './context';
 import { AppError } from './errors';
 import { createLlmClient, type JsonRequest, type LlmClient, type LlmProvider, type LlmUsage, type ResearchRequest } from './llm';
@@ -63,6 +64,12 @@ export function taskHoldUsd(settings: Settings, task: LlmTask): number {
   return worstCaseLlmUsd(taskModel(settings, task).model, LLM_TASKS[task].typical.inputTokens, LLM_TASKS[task].maxOutputTokens);
 }
 
+/** 设置页列出来、算进估算的任务："测试连接"不列；悬停翻译只有 Firefox 版打开「用大模型译」之后才花钱（DECISIONS §142） */
+export function listedTasks(settings: Settings): LlmTask[] {
+  const { enabled, hoverTranslate, translateLlm } = settings.xContext;
+  return (Object.keys(LLM_TASKS) as LlmTask[]).filter((t) => t !== 'ping' && (t !== 'xTranslate' || (IS_FIREFOX && enabled && hoverTranslate && translateLlm)));
+}
+
 export interface LlmBudgetOutlook {
   /** 按典型用量一天花多少 */
   dailyTypicalUsd: number;
@@ -79,7 +86,7 @@ export interface LlmBudgetOutlook {
  * 超过上限时，一天里靠后的几次调用会被拦下（界面会明说，不会偷偷换模型）。只是估算，不改任何设置。
  */
 export function llmBudgetOutlook(settings: Settings): LlmBudgetOutlook {
-  const tasks = (Object.keys(LLM_TASKS) as LlmTask[]).filter((t) => t !== 'ping');
+  const tasks = listedTasks(settings);
   const dailyTypicalUsd = tasks.reduce((sum, t) => sum + taskTypicalUsd(settings, t) * LLM_TASKS[t].typical.perDay, 0);
   const daily = tasks.filter((t) => LLM_TASKS[t].typical.perDay >= 1);
   const biggest = daily

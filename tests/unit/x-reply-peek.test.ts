@@ -106,7 +106,7 @@ describe('预览里的几样', () => {
 
   it('开关默认开；已经存过设置的人也默认开，关过的保持关着；停 400 毫秒才算', () => {
     expect(DEFAULT_SETTINGS.xContext.replyPreview).toBe(true);
-    expect(mergeSettings({ xContext: { enabled: true, authorBackground: false } } as never).xContext).toEqual({ enabled: true, authorBackground: false, replyPreview: true, hideAds: true, hoverTranslate: true, translateTo: 'zh', translateDelayMs: 600, highlightTerms: true, slangHint: true });
+    expect(mergeSettings({ xContext: { enabled: true, authorBackground: false } } as never).xContext).toEqual({ enabled: true, authorBackground: false, replyPreview: true, hideAds: true, hoverTranslate: true, translateTo: 'zh', translateDelayMs: 600, highlightTerms: true, slangHint: true, translateLlm: false });
     expect(mergeSettings({ xContext: { replyPreview: false } } as never).xContext.replyPreview).toBe(false);
     expect(X_CONTEXT.peek.hoverMs).toBe(400);
     expect(X_CONTEXT.peek.maxChars).toBe(280);

@@ -12,7 +12,7 @@ import { shortsMediaSeconds, shortsPage } from './shorts-pages.mjs';
 import { xMediaSeconds, xPage } from './x-pages.mjs';
 import { xAdsPage } from './x-ads-page.mjs';
 import { xPostPage } from './x-post-pages.mjs';
-import { X_SV, X_TG, X_TS, xAuthorGate, xSlangAnswer, xSlangGate, xTranslatePage, xTranslateStatusPage } from './x-translate-page.mjs';
+import { X_SV, X_TG, X_TS, xAuthorGate, xSlangAnswer, xSlangGate, xTranslateAnswer, xTranslatePage, xTranslateStatusPage } from './x-translate-page.mjs';
 import { xAuthorResearch, xContextAnswer, xPeekStatusPage, xTimelinePage } from './x-timeline-pages.mjs';
 import { xhsMediaSeconds, xhsPage } from './xhs-pages.mjs';
 import { gmailPage } from './email-pages.mjs';
@@ -510,6 +510,7 @@ function llmAnswer(/** @type {string} */ system, /** @type {string} */ user) {
   if (system.includes('故事整理员')) return storyBriefAnswer();
   if (system.includes('X 帖子解读员')) return xContextAnswer(user);
   if (system.includes('X 俚语解释员')) return xSlangAnswer(user);
+  if (system.includes('X 帖子翻译员')) return xTranslateAnswer(user);
   if (system.includes('只回复')) return { ok: true };
   if (system.includes('你是字幕校对。输入是一段中文配音音频')) {
     // 配音字幕校对：每句末尾加一个"（校）"标记，便于断言校对过没有、哪句对哪句
