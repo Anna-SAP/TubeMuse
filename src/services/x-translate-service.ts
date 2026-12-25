@@ -63,7 +63,7 @@ async function translateWithLlm(ctx: AppContext, segments: readonly XSegment[], 
     const llm = await getLlm(ctx, 'xTranslate');
     const { system, user } = buildXTranslatePrompt({
       language: xLangName(target, true),
-      parts: asks.map((a, i) => ({ id: segments[i]!.role, from: xLangName(segments[i]!.source), text: a.text, keep: a.keeps, terms: a.terms })),
+      parts: asks.map((a, i) => ({ id: segments[i]!.role, from: xLangName(segments[i]!.source), text: a.text, keep: a.keeps, terms: a.terms.map((t, n) => ({ tag: `${a.tag}${n + 1}`, target: t.target })) })),
     });
     const { value, usage } = await llm.generateJsonWithUsage({ system, user, schema: X_TRANSLATE_SCHEMA, schemaName: 'x_translate', ...X_TRANSLATE.llm });
     const got = (value as { parts?: unknown } | null)?.parts;

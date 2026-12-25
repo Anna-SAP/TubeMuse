@@ -1047,7 +1047,9 @@ try {
   await b.hover(`#${X_TG.llm.el} .text`);
   const xTgTip = await xTrTipOf(X_TG.llm.el, '[data-tip-foot]');
   check(xTgTip.body.length === 1 && xTgTip.body[0].startsWith('<i>大模型</i>译的正文') && xTgTip.html === 0, `译文当文字写入：${xTgTip.body[0]}`);
-  check(xTgTip.marks.includes('大语言模型') && xTgTip.foot.includes('按术语表：LLM'), `术语换上了、有底色：${xTgTip.marks.join('、')}`);
+  // 假大模型没有写出任何一个译法：一个词留着标签，一个词丢了标签只剩原词（§143）
+  check(xTgTip.marks.join('、') === '大语言模型、智能体' && xTgTip.foot.includes('按术语表：LLM') && !xTgTip.foot.includes('没换成'), `术语由程序换上、有底色：${xTgTip.marks.join('、')}`);
+  check(!/<\/?t\d|LLM|agents/.test(xTgTip.body[0]), '译文里没有标签，也没有剩下没换的原词');
   check(xTgTip.foot.includes('大模型 claude-haiku-5-5 译的，$0.0') && !xTgTip.foot.includes('本机'), `写明是谁译的、花了多少：${xTgTip.foot}`);
   check(xTgTip.buttons.join('/') === '加术语/现有术语', `按钮：${xTgTip.buttons.join(' / ')}`);
   check(xTrAsks().length === 1 && !xTrAsks()[0].body.includes(X_TG.llm.user) && !xTrAsks()[0].body.includes(X_TG.llm.id), '只发了一次；不带作者、帖子 ID');

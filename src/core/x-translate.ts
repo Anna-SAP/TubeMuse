@@ -2,7 +2,7 @@
 // - 正文是什么语言、要不要译（planXTranslation）：先看 X 给正文标的 lang，没标或明显标错的按文字猜；和目标是同一种语言的不译。
 // - 哪些字原样留着：链接、@提及、话题标签。整句连着它们一起译（译得通顺），译完逐个核对还在不在；少了一个就改成按它们切开、分段译（translateLine）。
 // - 术语表（DECISIONS §135）：命中的词换成你定的译法，当"要留着的"一起译（translateTermLine）；核对不过就退回上面的普通译法。
-// - 用大模型译时（只有 Firefox 版，DECISIONS §142）：整块一次交出去（askLlm），译回来在这里核对链接、@、# 和术语（readLlm），不再另发请求补译。
+// - 用大模型译时（只有 Firefox 版，DECISIONS §142）：整块一次交出去（askLlm），术语包上标签；译回来由程序把标签换成你定的译法、核对链接、@、#（readLlm，DECISIONS §143），不再另发请求补译。
 // - 浮层放哪儿（placeXTranslation）：卡片右边 → 左边 → 下面 → 上面；都放不下时找一处不盖正文、不压着鼠标的地方。
 // 帖子内容和页面脚本交来的消息都是不可信输入：全部当文字，长度和段数有上限。
 
@@ -410,8 +410,8 @@ async function translateTermLine(line: readonly Piece[], translate: (t: string) 
 }
 
 const WORDISH = /[\p{Script=Latin}\p{N}]/u;
-/** 换上的译法在这一行译文里的位置（长的先占）。链接、@、# 里面的不算；英文译法要是个整词，除非整行只有连着写的 */
-function findTargets(line: string, targets: Iterable<string>, keeps: readonly string[]): XMark[] {
+/** 换上的译法在这一行译文里的位置（长的先占）。链接、@、# 里面的不算；英文译法要是个整词，除非整行只有连着写的（strict：连着写的一律不算） */
+function findTargets(line: string, targets: Iterable<string>, keeps: readonly string[], strict = false): XMark[] {
   const taken: XMark[] = [];
   const free = (from: number, to: number): boolean => taken.every(([a, b]) => to <= a || from >= b);
   const every = (s: string): XMark[] => {
@@ -422,10 +422,10 @@ function findTargets(line: string, targets: Iterable<string>, keeps: readonly st
   for (const k of keeps) taken.push(...every(k));
   const out: XMark[] = [];
   const joined = (from: number, to: number): boolean => (WORDISH.test(line[from]!) && WORDISH.test(line[from - 1] ?? '')) || (WORDISH.test(line[to - 1]!) && WORDISH.test(line[to] ?? ''));
-  for (const t of [...targets].sort((a, b) => b.length - a.length)) {
+  for (const t of [...new Set(targets)].sort((a, b) => b.length - a.length)) {
     const all = every(t).filter(([from, to]) => free(from, to));
     const whole = all.filter(([from, to]) => !joined(from, to));
-    const found = whole.length ? whole : all;
+    const found = whole.length || strict ? whole : all;
     out.push(...found);
     taken.push(...found);
   }
@@ -493,55 +493,201 @@ export async function translateBlock(
   return { text: whole.text, ...withTerms([...used], [...missed]), ...(whole.marks.length ? { marks: whole.marks } : {}) };
 }
 
-// ── 用大模型译（只有 Firefox 版，DECISIONS §142）──
+// ── 用大模型译（只有 Firefox 版，DECISIONS §142、§143）──
+
+/** 正文里出现了的一条术语（原文词 + 译法各算一条），排第几就是标签上的几号 */
+export interface XLlmTerm {
+  source: string;
+  target: string;
+  /** 帖子里实际的写法（agent、Agents），长的在前 */
+  words: string[];
+  /** 出现了几处 */
+  count: number;
+}
 
 /** 交给大模型的一块。head / tail 是开头、末尾本来就原样留着的那些，不发出去，译完接回来 */
 export interface XLlmAsk {
   head: string;
+  /** 发出去的正文：每处术语用一对标签包着（<t1>JEPA</t1>），译回来由程序把标签换成译法 */
   text: string;
   tail: string;
   keeps: string[];
-  /** 这一块里出现了的术语（术语表的原文词 → 译法），一个词一条 */
-  terms: { source: string; target: string }[];
+  /** 标签名：正文里没有的那种写法 */
+  tag: string;
+  terms: XLlmTerm[];
+  /** 每种译法在几行里该有 */
+  lines: Map<string, number>;
 }
+
+const LT = '(?:[<＜]|&lt;)';
+const GT = '(?:[>＞]|&gt;)';
 
 export function askLlm(runs: readonly XRun[], find: XTermFinder | undefined): XLlmAsk {
   const solid = (r: XRun): boolean => !r.keep && hasLetters(r.text);
   const join = (part: readonly XRun[]): string => part.map((r) => r.text).join('');
+  const terms: XLlmTerm[] = [];
+  const lines = new Map<string, number>();
+  let tag = 't';
   const first = runs.findIndex(solid);
-  if (first < 0) return { head: join(runs), text: '', tail: '', keeps: [], terms: [] };
+  if (first < 0) return { head: join(runs), text: '', tail: '', keeps: [], tag, terms, lines };
   const last = runs.findLastIndex(solid);
   const middle = runs.slice(first, last + 1);
-  const [, lead = '', text = '', trail = ''] = /^(\s*)([\s\S]*?)(\s*)$/.exec(join(middle)) ?? [];
-  const terms = new Map<string, { source: string; target: string }>();
-  for (const r of middle) {
-    if (r.keep || !find) continue;
-    for (const t of find(r.text)) terms.set(`${t.source}\n${t.target}`, { source: t.source, target: t.target });
-  }
-  return { head: join(runs.slice(0, first)) + lead, text, tail: trail + join(runs.slice(last + 1)), keeps: middle.filter((r) => r.keep).map((r) => r.text), terms: [...terms.values()] };
+  while (new RegExp(`${LT}\\s*/?\\s*${tag}\\d`, 'iu').test(join(middle))) tag += 't';
+  const tagged = (r: Piece): string => {
+    if (!r.term) return r.text;
+    const { source, target } = r.term;
+    let term = terms.find((t) => t.source === source && t.target === target);
+    if (!term) terms.push((term = { source, target, words: [], count: 0 }));
+    term.count++;
+    if (!term.words.includes(r.text)) term.words = [...term.words, r.text].sort((a, b) => b.length - a.length);
+    const name = `${tag}${terms.indexOf(term) + 1}`;
+    return `<${name}>${r.text}</${name}>`;
+  };
+  const body = linesOf(middle).map((line) => {
+    const pieces: Piece[] = find ? splitTerms(line, find) : line;
+    for (const target of new Set(pieces.flatMap((r) => r.term?.target ?? []))) lines.set(target, (lines.get(target) ?? 0) + 1);
+    return pieces.map(tagged).join('');
+  });
+  const [, lead = '', text = '', trail = ''] = /^(\s*)([\s\S]*?)(\s*)$/.exec(body.join('\n')) ?? [];
+  return { head: join(runs.slice(0, first)) + lead, text, tail: trail + join(runs.slice(last + 1)), keeps: middle.filter((r) => r.keep).map((r) => r.text), tag, terms, lines };
 }
 
+/** 译文的一截：文字，或一处换上的术语 */
+type LlmPiece = string | XLlmTerm;
+
+const loose = (s: string): string => s.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+/** 译法的几种走样写法（大小写、空格、全角半角标点）都认，换回你定的那一份 */
+function looseTarget(target: string): RegExp {
+  const one = (ch: string): string => {
+    const code = ch.codePointAt(0)!;
+    const twin = code > 0x20 && code < 0x7f ? code + 0xfee0 : code > 0xff00 && code < 0xff5f ? code - 0xfee0 : undefined;
+    const esc = (c: string): string => c.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
+    return twin === undefined ? esc(ch) : `(?:${esc(ch)}|${esc(String.fromCodePoint(twin))})`;
+  };
+  return new RegExp([...target.replace(/\s+/g, '')].map(one).join('\\s*'), 'giu');
+}
+/** 一段译文里写着的译法（走样的也算）：写法 → 哪几条术语 */
+function writtenTargets(text: string, terms: readonly XLlmTerm[]): Map<string, XLlmTerm[]> {
+  const out = new Map<string, XLlmTerm[]>();
+  for (const t of terms) for (const w of new Set(text.match(looseTarget(t.target)) ?? [])) out.set(w, [...(out.get(w) ?? []), t]);
+  return out;
+}
+
+/** 一对标签里的字 → 换上译法。里面多半就是原词；连着多抄进来的字留在外面；像整句的不换（换了会丢内容） */
+function inTag(inner: string, term: XLlmTerm): LlmPiece[] {
+  const x = inner.trim();
+  const low = x.toLowerCase();
+  const at = (words: Iterable<string>): XMark | undefined => (low.length === x.length ? findTargets(low, [...words].map((w) => w.toLowerCase()), [], true)[0] : undefined);
+  const hit = at(writtenTargets(x, [term]).keys()) ?? at([...term.words, term.source]);
+  if (hit) {
+    const after = x.slice(hit[1]);
+    return [x.slice(0, hit[0]), term, loose(after).length > 1 && loose(term.target).includes(loose(after)) ? '' : after];
+  }
+  const short = x.length <= Math.max(12, term.target.length * 2, term.words[0]!.length * 2) && !/[\n，。！？；!?;]/.test(x);
+  return short ? [term] : [inner];
+}
+
+/** 按标签切开。没配上对的、编号不对的标签去掉，里面的字留着：译文里绝不露出标签 */
+function readTags(answer: string, { tag, terms }: XLlmAsk): LlmPiece[] {
+  const tags = [...answer.matchAll(new RegExp(`${LT}\\s*(/?)\\s*${tag}(\\d{1,4})\\s*(/?)\\s*${GT}`, 'giu'))];
+  const out: LlmPiece[] = [];
+  let at = 0;
+  for (let i = 0; i < tags.length; i++) {
+    const m = tags[i]!;
+    out.push(answer.slice(at, m.index));
+    at = m.index + m[0].length;
+    const term = terms[Number(m[2]) - 1];
+    if (!term || m[1]) continue;
+    const next = tags[i + 1];
+    if (next?.[1] && next[2] === m[2] && !m[3]) {
+      out.push(...inTag(answer.slice(at, next.index), term));
+      at = next.index + next[0].length;
+      i++;
+    } else if (m[3] || !/^[\p{L}\p{N}]/u.test(answer.slice(at))) out.push(term); // 只写了一个空标签
+  }
+  return [...out, answer.slice(at)];
+}
+
+/** 把一截文字里的几处换成术语 */
+function cutOut(text: string, at: readonly XMark[], termAt: (word: string) => XLlmTerm | undefined): LlmPiece[] {
+  const out: LlmPiece[] = [];
+  let from = 0;
+  for (const [a, b] of at) {
+    const term = termAt(text.slice(a, b));
+    if (!term) continue;
+    out.push(text.slice(from, a), term);
+    from = b;
+  }
+  return [...out, text.slice(from)];
+}
+
+/** 换上的译法后面紧跟着一个括号、里面的字译法里已经有了：是大模型顺手加的注，去掉 */
+const echo = (after: string, target: string): string => {
+  const m = /^\s*[(（]([^()（）]*)[)）]/.exec(after);
+  return m && loose(m[1]!).length > 1 && loose(target).includes(loose(m[1]!)) ? after.slice(m[0].length) : after;
+};
+
 /**
- * 核对大模型译回来的一块，写法和本机译的一样。漏掉的链接、@、# 补在后面（一处不丢，位置可能不对）——为一处标签再花一次钱、再等一轮不值得；
- * 译法没用上的术语算没换成，照旧在浮层里写明。空的译文返回 undefined
+ * 大模型译回来的一块 → 译文。术语由程序换上，不靠大模型把译法一字不差地写出来（§143），依次看：
+ * ① 标签在：整个换成译法，不管里面写了什么；② 标签丢了、译法写在译文里：认下来；③ 标签丢了、原词还留在译文里：换成译法，最多补上丢了的那几处。
+ * 三样都没有（标签丢了，又用了自己的译法）才算没换成，照旧在浮层里写明。换上的位置就是底色的位置，不用再到译文里找。
+ * 漏掉的链接、@、# 补在后面（一处不丢，位置可能不对）——为一处标签再花一次钱、再等一轮不值得。空的译文返回 undefined
  */
 export function readLlm(ask: XLlmAsk, answer: string): { text: string; used?: string[]; missed?: string[]; marks?: XMark[] } | undefined {
-  let body = wellFormed(clip(answer, X_TRANSLATE.maxLlmChars)).replace(/\r\n?/g, '\n').trim();
-  if (ask.text && !body) return undefined;
-  const lost = lostKeeps(body, ask.keeps);
-  if (lost.length) body = `${body} ${lost.join(' ')}`;
+  const raw = wellFormed(clip(answer, X_TRANSLATE.maxLlmChars)).replace(/\r\n?/g, '\n').trim();
+  let pieces = readTags(raw, ask);
+  if (ask.text && !pieces.some((p) => typeof p !== 'string' || p.trim())) return undefined;
+  const { terms, keeps } = ask;
+  const count = (of: (t: XLlmTerm) => boolean): number => pieces.filter((p) => typeof p !== 'string' && of(p)).length;
+  const inTexts = (work: (text: string) => LlmPiece[]): LlmPiece[] => pieces.flatMap((p) => (typeof p === 'string' ? work(p) : [p]));
+  pieces = inTexts((text) => {
+    const written = writtenTargets(text, terms);
+    return cutOut(text, findTargets(text, written.keys(), keeps), (w) => written.get(w)?.[0]);
+  });
+  // 只认拉丁字母、数字开头结尾的词：一两个汉字（日语帖的词）在中文译文里太容易误套
+  const left = new Map(terms.map((t) => [t, t.count - count((p) => p.target === t.target)]));
+  const latin = (w: string): boolean => WORDISH.test(w[0]!) && WORDISH.test(w.at(-1)!);
+  const wordsOf = (t: XLlmTerm): string[] => [...t.words, t.source].filter(latin);
+  pieces = inTexts((text) =>
+    cutOut(text, findTargets(text, terms.filter((t) => left.get(t)! > 0).flatMap(wordsOf), keeps, true), (w) => {
+      const term = terms.find((t) => left.get(t)! > 0 && wordsOf(t).includes(w));
+      if (term) left.set(term, left.get(term)! - 1);
+      return term;
+    }),
+  );
+  const lost = lostKeeps(pieces.map((p) => (typeof p === 'string' ? p : '\u0000')).join(''), keeps);
+  if (lost.length) pieces.push(` ${lost.join(' ')}`);
+
+  let body = '';
+  const marks: XMark[] = [];
+  const solid = pieces.filter((p) => p !== '');
+  solid.forEach((p, i) => {
+    if (typeof p !== 'string') {
+      // 防着构造出来的正文让译文无限变长
+      const target = marks.length < X_TRANSLATE.maxMarks ? p.target : p.source;
+      if (target === p.target) marks.push([body.length, body.length + target.length]);
+      body += target;
+      return;
+    }
+    // 中文译法和旁边的中文之间不留空格，和本机译的一样
+    const [before, after] = [solid[i - 1], solid[i + 1]];
+    let text = p;
+    if (before && typeof before !== 'string') {
+      text = echo(text, before.target);
+      if (/\p{Script=Han}$/u.test(before.target)) text = text.replace(new RegExp(`^[ \\u00a0]+(?=${HAN})`, 'u'), '');
+    }
+    if (after && typeof after !== 'string' && /^\p{Script=Han}/u.test(after.target)) text = text.replace(new RegExp(`(?<=${HAN})[ \\u00a0]+$`, 'u'), '');
+    body += text;
+  });
   const used = new Set<string>();
   const missed = new Set<string>();
-  const targets = new Set<string>();
-  const here = (t: string): boolean => findTargets(body, [t], ask.keeps).length > 0;
-  for (const t of ask.terms) {
-    if (here(t.target)) {
-      used.add(t.source);
-      targets.add(t.target);
-    } else missed.add(t.source);
+  for (const t of terms) {
+    const n = count((p) => p.target === t.target);
+    if (n) used.add(t.source);
+    // 和本机译的一样，按行算：这个词在几行里出现，译文里至少要有几处
+    if (n < (ask.lines.get(t.target) ?? 1)) missed.add(t.source);
   }
-  const marks = findTargets(body, targets, ask.keeps).map(([from, to]): XMark => [from + ask.head.length, to + ask.head.length]);
-  const whole = tidy(ask.head + body + ask.tail, marks);
+  const whole = tidy(ask.head + body + ask.tail, marks.map(([from, to]) => [from + ask.head.length, to + ask.head.length]));
   return { text: whole.text, ...withTerms([...used], [...missed]), ...(whole.marks.length ? { marks: whole.marks } : {}) };
 }
 

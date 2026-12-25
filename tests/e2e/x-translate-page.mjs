@@ -51,10 +51,13 @@ export function xSlangAnswer(/** @type {string} */ user) {
   const { word } = JSON.parse(user.slice(user.indexOf('\n') + 1));
   return word === 'delulu' ? { meaning: '自嘲式地说人沉浸在幻想里', suggestion: '他们又一次陷入了自己编织出来的不切实际的美好幻想之中' } : { meaning: `<b>「${word}」</b>在这里是夸它非常出色`, suggestion: '神作' };
 }
-/** 假大模型译一条帖子（DECISIONS §142，Firefox）：给的译法、要留着的几处都写进去，夹一段像 HTML 的字 */
+/**
+ * 假大模型译一条帖子（DECISIONS §142、§143，Firefox）：夹一段像 HTML 的字，后面照抄原文。双数号的术语标签丢掉、只留原词——
+ * 真实的便宜模型就这么干过；译法一律不写，换不换得上全看程序
+ */
 export function xTranslateAnswer(/** @type {string} */ user) {
-  const { parts } = /** @type {{ parts: { id: string; keep?: string[]; terms?: { target: string }[] }[] }} */ (JSON.parse(user.slice(user.indexOf('\n') + 1)));
-  return { parts: parts.map((p) => ({ id: p.id, text: `<i>大模型</i>译的${p.id === 'quote' ? '引用' : '正文'}${(p.terms ?? []).map((t) => `，${t.target}`).join('')}${(p.keep ?? []).map((k) => ` ${k}`).join('')}` })) };
+  const { parts } = /** @type {{ parts: { id: string; text: string }[] }} */ (JSON.parse(user.slice(user.indexOf('\n') + 1)));
+  return { parts: parts.map((p) => ({ id: p.id, text: `<i>大模型</i>译的${p.id === 'quote' ? '引用' : '正文'}：${p.text.replace(/<\/?t\d*[02468]>/g, '')}` })) };
 }
 export const X_TR_REUSED = { id: '2130000000000000799', user: 'tr_reused', text: 'A different post now.' };
 
