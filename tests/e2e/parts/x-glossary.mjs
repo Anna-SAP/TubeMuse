@@ -1,6 +1,6 @@
 // @ts-check
 // 悬停翻译的术语表（DECISIONS §135）：预置术语直接生效、浮层里「加术语」（打字不触发页面的快捷键、填的时候不自己收、存好马上重译）、
-// 设置页里改 / 删 / 恢复 / 导入导出、别的电脑同步来的、核对不过时退回普通译文。翻译接口是假的（和 x-translate.mjs 一样）。
+// 「现有术语」直达设置页的术语表（DECISIONS §141）、设置页里改 / 删 / 恢复 / 导入导出、别的电脑同步来的、核对不过时退回普通译文。翻译接口是假的（和 x-translate.mjs 一样）。
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { check, MOCK, shots } from '../harness.mjs';
@@ -158,7 +158,77 @@ export async function xGlossary(t) {
   await page.keyboard.press('Escape');
   await form.waitFor({ state: 'detached', timeout: 3000 });
   check((await body.textContent())?.includes('代理程序') === true, 'Esc：收起表单，译文还在');
+
+  console.log('\n[术语表（DECISIONS §141）：「现有术语」和「加术语」并排，点了直达设置页的术语表]');
+  const list = tip(X_TG.llm).getByRole('button', { name: '现有术语' });
+  /** 两个按钮在不在同一行、像不像（底色不比：鼠标停着的那个深一点） */
+  const pair = async () => {
+    const [a, b] = [await add.boundingBox(), await list.boundingBox()];
+    const looks = await tip(X_TG.llm).locator('.terms button').evaluateAll((els) => els.map((e) => ((s) => [s.font, s.color, s.padding, s.borderRadius].join())(getComputedStyle(e))));
+    return { row: !!a && !!b && a.y === b.y && a.height === b.height && b.x > a.x + a.width && b.x - a.x - a.width < 16, same: looks.length === 2 && looks[0] === looks[1], gap: a && b ? b.x - a.x - a.width : NaN };
+  };
+  const slim = await pair();
+  check(slim.row && slim.same, `窄屏上：同一行、同一款式：${JSON.stringify(slim)}`);
   await page.setViewportSize({ width: 1200, height: 900 });
+  await away();
+  await page.waitForTimeout(400);
+  await text(X_TG.broken).hover();
+  await tip(X_TG.broken).getByRole('button', { name: '加术语' }).waitFor({ timeout: 5000 });
+  check((await tip(X_TG.broken).locator('.terms button').allTextContents()).join('|') === '加术语|现有术语', '没用上术语的帖子：两个按钮照样都在');
+  await away();
+  await page.waitForTimeout(400);
+  await text(X_TG.llm).hover();
+  await list.waitFor({ timeout: 5000 });
+  const wide = await pair();
+  check(wide.row && wide.same, `宽屏上：同一行、同一款式：${JSON.stringify(wide)}`);
+  await page.screenshot({ path: join(shots, 'x-glossary-06-both.png') });
+  const l = await list.boundingBox();
+  await page.mouse.move((l?.x ?? 0) + 5, (l?.y ?? 0) + 5, { steps: 6 });
+  const [table] = await Promise.all([context.waitForEvent('page'), list.click()]);
+  table.on('pageerror', (e) => consoleErrors.push(`x-glossary options pageerror: ${e.message}`));
+  /** 停在哪儿：标题在标题栏下面，添加行和整个列表都在屏幕里，光标在原文词格子里 */
+  const landed = async (/** @type {string} */ where) => {
+    await table.getByTestId('xglossary-row').first().waitFor({ timeout: 8000 });
+    await table.locator('.top .quota').waitFor({ timeout: 8000 });
+    await table.waitForTimeout(500);
+    const at = await table.evaluate(() => {
+      const box = (/** @type {string} */ s) => document.querySelector(s)?.getBoundingClientRect() ?? new DOMRect(0, NaN, 0, NaN);
+      return {
+        bar: Math.round(box('.options > .top').bottom),
+        title: Math.round(box('[data-testid="xglossary"] h4').top),
+        source: Math.round(box('[data-testid="xglossary-source"]').top),
+        target: Math.round(box('[data-testid="xglossary-target"]').bottom),
+        list: [Math.round(box('[data-testid="xglossary-list"]').top), Math.round(box('[data-testid="xglossary-list"]').bottom)],
+        view: innerHeight,
+        focus: /** @type {HTMLElement | null} */ (document.activeElement)?.dataset.testid,
+      };
+    });
+    check(
+      at.title >= at.bar && at.title <= at.bar + 40 && at.source > at.title && at.target < (at.list[0] ?? NaN) && (at.list[1] ?? NaN) <= at.view && at.focus === 'xglossary-source',
+      `${where}：标题、添加行、列表都在屏幕里，光标在"原文词"：${JSON.stringify(at)}`,
+    );
+  };
+  check(new URL(table.url()).hash === '#x-glossary-open', `打开的是设置页的术语表：${new URL(table.url()).hash}`);
+  await landed('点「现有术语」打开的设置页');
+  await table.setViewportSize({ width: 1280, height: 720 });
+  await table.reload();
+  await landed('宽一点、矮一点的窗口');
+  await table.screenshot({ path: join(shots, 'x-glossary-07-landed.png') });
+  const start = await table.evaluate(() => scrollY);
+  await table.mouse.move(640, 20);
+  await table.mouse.wheel(0, -600);
+  await table.waitForTimeout(500);
+  const free = await table.evaluate(() => {
+    document.body.style.paddingBottom = '40px';
+    return scrollY;
+  });
+  await table.waitForTimeout(500);
+  check(free < start && (await table.evaluate(() => scrollY)) === free, `自己滚走之后不会被拉回来：${start} → ${free}`);
+  await table.keyboard.type('RLHF');
+  check((await table.getByTestId('xglossary-source').inputValue()) === 'RLHF', '不用点，直接打字就进"原文词"');
+  await table.close();
+  await page.bringToFront();
+  check((await page.locator('.tip').count()) === 0, '点过之后浮层收起');
 
   console.log('\n[术语表：设置页里改、删、恢复 → X 页面不用刷新，译过的也重译]');
   const llmTarget = row('LLM').locator('input').nth(1);

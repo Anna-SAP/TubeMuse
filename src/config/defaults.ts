@@ -1390,6 +1390,9 @@ export const X_GLOSSARY = {
   maxFileBytes: 1_000_000,
   maxImport: 5_000,
   formatVersion: 1,
+  /** 从浮层的「现有术语」过来：标题离吸顶的标题栏留多少像素；刚打开的多少毫秒里，页面别处的高度还在变就重新对齐 */
+  landGapPx: 8,
+  landMs: 4_000,
 } as const;
 
 /** 俚语种子名单的一条（DECISIONS §138） */

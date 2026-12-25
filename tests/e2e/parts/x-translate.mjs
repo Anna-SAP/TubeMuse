@@ -140,6 +140,12 @@ export async function xTranslate(t) {
   const row = setup.getByTestId('xtranslate-pack-ja');
   await row.and(setup.locator('[data-state="downloadable"]')).waitFor({ timeout: 8000 });
   check((await setup.locator('[data-testid^="xtranslate-pack-"]').first().getAttribute('data-testid')) === 'xtranslate-pack-ja', '设置页打开在这一块，缺的那种语言排在最前面');
+  const spot = await setup.evaluate(() => {
+    const bar = Math.round(document.querySelector('.options > .top')?.getBoundingClientRect().bottom ?? NaN);
+    const top = (/** @type {string} */ s) => document.querySelector(s)?.getBoundingClientRect().top ?? NaN;
+    return { bar, block: Math.round(top('[data-testid="xtranslate"] h3')), glossary: Math.round(top('[data-testid="xglossary"] h4')), view: innerHeight, focus: document.activeElement?.tagName };
+  });
+  check(spot.block < spot.view / 2 && spot.block > -40 && spot.glossary > spot.block && spot.focus === 'BODY', `落点还是悬停翻译这一区的顶部，不是术语表，也不抢光标：${JSON.stringify(spot)}`);
   await setup.getByTestId('xtranslate-download-ja').click();
   await row.locator('progress').waitFor({ timeout: 5000 });
   check(((await row.textContent()) ?? '').includes('42%'), `显示下载进度：${await row.textContent()}`);
