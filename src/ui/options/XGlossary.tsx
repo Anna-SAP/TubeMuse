@@ -14,6 +14,9 @@ import { appCtx, useStore } from '../shared/app';
 import { Notice } from '../shared/components';
 import { downloadText } from '../shared/download';
 
+/** 每条的添加日期（DECISIONS §144）：不知道就写"未记录"，不拿最近一次改动的日子充数；预置的不是你加的，不写 */
+const addedText = (t: XTerm, timeZone: string): string | undefined => (t.added !== undefined ? dayKey(t.added, timeZone) : t.origin === 'own' ? '未记录' : undefined);
+
 const ORIGIN = { seed: '预置', edited: '预置，你改过', own: '你加的' } as const;
 
 /** 从浮层的「现有术语」过来的 */
@@ -62,6 +65,7 @@ export function XGlossary({ to }: { to: string }) {
   const terms = effectiveTerms(state, to);
   const touched = touchedSeeds(state);
   const lang = xLangName(to, true);
+  const { timeZone } = appCtx();
 
   /** 改一次；不行的话说为什么。返回成没成 */
   const change = async (fn: Parameters<typeof updateGlossary>[1], done?: string): Promise<boolean> => {
@@ -101,7 +105,7 @@ export function XGlossary({ to }: { to: string }) {
     const ok = await change((s, now) => {
       const r = importGlossary(s, text, to, now);
       if (!('problem' in r)) {
-        says = [`新加 ${r.added} 条`, `改了 ${r.changed} 条`, `本来就一样 ${r.same} 条`, r.invalid && `${r.invalid} 条不能用、跳过了`, r.full && `表满了，${r.full} 条没收`].filter(Boolean).join('，');
+        says = [`新加 ${r.added} 条`, `改了 ${r.changed} 条`, `本来就一样 ${r.same} 条`, r.dated && `其中 ${r.dated} 条补上了添加日期`, r.invalid && `${r.invalid} 条不能用、跳过了`, r.full && `表满了，${r.full} 条没收`].filter(Boolean).join('，');
       }
       return r;
     });
@@ -110,7 +114,12 @@ export function XGlossary({ to }: { to: string }) {
 
   return (
     <div data-testid="xglossary">
-      <h4 ref={titleRef}>术语表</h4>
+      <h4 ref={titleRef}>
+        术语表{' '}
+        <span class="muted small" data-testid="xglossary-count">
+          共 {terms.length} 条
+        </span>
+      </h4>
       <p class="muted small" data-testid="xglossary-note">
         帖子里出现左边的词，译文就用右边的译法；译法填得和原文一样，就是保留原文不译。整词匹配，不分大小写，英文复数也认（填 agent，agents 也算，management 不算）；几个词叠在一起时长的优先。填 US 这样的词会连 us 一起套上，要留意。链接、@提及、话题标签里的字不碰。译完核对不过时，那一行用普通译文，浮层里会写明哪个词没换成。只用在悬停翻译上，「解读」和「作者背景」不受影响。
         {to !== X_GLOSSARY.seedTo && `预置术语是简体中文的译法，译成${lang}时不用；`}
@@ -138,18 +147,36 @@ export function XGlossary({ to }: { to: string }) {
         </Notice>
       )}
       <div class="xglossary-list" data-testid="xglossary-list">
-        {terms.map((t) => (
+        {!!terms.length && (
+          <div class="row xglossary-head muted small" data-testid="xglossary-head">
+            <span class="xglossary-no">#</span>
+            <span class="xglossary-word">原文词</span>
+            <span class="xglossary-word">译法</span>
+            <span class="xglossary-from">来源、添加日期</span>
+            <span class="xglossary-end" />
+          </div>
+        )}
+        {terms.map((t, i) => (
           <div class="row" key={termKey(t.source, to)} data-testid="xglossary-row" data-origin={t.origin} data-source={t.source}>
+            <span class="xglossary-no muted small" data-testid="xglossary-no">
+              {i + 1}
+            </span>
             <input class="input" aria-label="原文词" maxLength={X_GLOSSARY.maxTermChars} value={t.source} onChange={(e) => void edit(t, e.currentTarget, 'source')} />
             <input class="input" aria-label={`${t.source} 的译法`} maxLength={X_GLOSSARY.maxTermChars} value={t.target} onChange={(e) => void edit(t, e.currentTarget, 'target')} />
-            <span class="muted small">{ORIGIN[t.origin]}</span>
-            <button class="btn small" aria-label={`删除 ${t.source}`} data-testid="xglossary-remove" onClick={() => void change((s, now) => ({ state: removeTerm(s, t.source, to, now) }), `已删「${t.source}」`)}>
+            <span class="xglossary-from muted small">
+              {ORIGIN[t.origin]}
+              <span data-testid="xglossary-added">{addedText(t, timeZone)}</span>
+            </span>
+            <button class="btn small xglossary-end" aria-label={`删除 ${t.source}`} data-testid="xglossary-remove" onClick={() => void change((s, now) => ({ state: removeTerm(s, t.source, to, now) }), `已删「${t.source}」`)}>
               删除
             </button>
           </div>
         ))}
         {!terms.length && <p class="muted small">还没有术语。</p>}
       </div>
+      <p class="muted small" data-testid="xglossary-dates">
+        添加日期是你把这个词加进来的那一天：之后改译法、改原文词都不变，删了重新加算新的一天，导出、导入、同步都带着。写着"未记录"的，是加它的时候 TubeMuse 还不记日期；预置的不是你加的，没有添加日期。
+      </p>
       <div class="row wrap">
         <button class="btn small" data-testid="xglossary-export" onClick={doExport}>
           导出 JSON
