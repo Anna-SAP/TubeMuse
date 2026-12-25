@@ -167,7 +167,7 @@ export function XhsView() {
   return (
     <div class="xhs" data-testid="xhs-view">
       <p class="muted small">
-        在小红书网页版（xiaohongshu.com / rednote.com）上，笔记卡片作者那一行显示发布时间；点封面左下角的"收藏"、博主主页名字旁或笔记详情"关注"旁的按钮，把笔记 / 博主收进这里并打标签。只存在本机，不会在小红书上收藏或关注。
+        在小红书网页版（xiaohongshu.com / rednote.com）上，笔记卡片作者那一行显示发布时间；点封面左下角的"收藏"、博主主页名字旁或笔记详情"关注"旁的按钮，把笔记 / 博主收进这里并打标签。只存在本机（开着跨浏览器同步时，另存一份在你自己的 Google Drive），不会在小红书上收藏或关注。
         {settings.xhs.recordLatest && `收藏的博主下面列出 TA 最新 ${XHS.latestShown} 条笔记：在小红书上打开 TA 的主页时，从那一页已有的数据里记下（不另外向小红书发请求）。`}
       </p>
       {tab && <TabStatus s={tab} />}

@@ -6,6 +6,12 @@ export const ENDPOINTS = {
   /** Google 令牌端点：用授权码换令牌、用刷新令牌续期（Client Secret 与刷新令牌只发往这里，放在请求体里） */
   googleOAuthToken: 'https://oauth2.googleapis.com/token',
   googleOAuthRevoke: 'https://oauth2.googleapis.com/revoke',
+  /**
+   * Google Drive API（2026-12-26 新增，用户要求，见 DECISIONS §146）：只在你开启跨浏览器同步后，读写 TubeMuse 自己的应用数据文件夹
+   * （appDataFolder），外加问一次"现在连的是哪个 Google 账号"（/about）。和 YouTube 的官方接口是同一个域名，出口清单没有多出新地址。
+   */
+  drive: 'https://www.googleapis.com/drive/v3',
+  driveUpload: 'https://www.googleapis.com/upload/drive/v3',
   anthropic: 'https://api.anthropic.com',
   /** X 官方 API v2（Phase 3：热点） */
   x: 'https://api.x.com/2',

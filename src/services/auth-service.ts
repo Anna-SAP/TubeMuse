@@ -4,6 +4,7 @@
 // 每次尝试的开始、结束与失败原因记在本地（stores.authAttempt），界面重新打开后照样看得到。
 
 import { GOOGLE_OAUTH } from '../config/defaults';
+import type { TokenOptions } from './auth';
 import type { AppContext } from './context';
 import { AppError, toAppError, type ErrorKind } from './errors';
 import { stores, type AuthAttempt } from './repo';
@@ -14,11 +15,11 @@ export const AUTH_CONNECT_MESSAGE = 'tubemuse:auth:connect';
 export type AuthConnectReply = { ok: true } | { ok: false; error: { kind: ErrorKind; message: string; hint?: string } };
 
 /** 在后台执行一次交互授权，并把结果记进 authAttempt */
-export async function connectYouTube(ctx: AppContext): Promise<void> {
+export async function connectYouTube(ctx: AppContext, opts: TokenOptions = {}): Promise<void> {
   const startedAt = ctx.now();
   await stores.authAttempt.write(ctx.kv, { startedAt });
   try {
-    await ctx.auth.getToken(true);
+    await ctx.auth.getToken(true, opts);
     await stores.authAttempt.write(ctx.kv, { startedAt, finishedAt: ctx.now() });
   } catch (e) {
     const err = toAppError(e);

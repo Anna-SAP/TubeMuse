@@ -113,7 +113,7 @@ function Current({ s, onTag }: { s: SunoNowPlaying; onTag: (t: string) => void }
           </>
         ) : (
           <>
-            <button class="btn small primary" data-testid="suno-save" title="收进 TubeMuse（只存在本机，不会在 Suno 上点赞或收藏）" onClick={() => void save()}>
+            <button class="btn small primary" data-testid="suno-save" title="收进 TubeMuse（不会在 Suno 上点赞或收藏）" onClick={() => void save()}>
               ☆ 收藏这首
             </button>
             <TagEditor onAdd={(tags) => save(tags)} />
@@ -274,7 +274,7 @@ export function SunoView() {
   return (
     <div class="bili suno" data-testid="suno-view">
       <p class="muted small">
-        在 Suno（suno.com）听歌时用：一键把页面底部播放条上的这首收进 TubeMuse、打标签，日后在这里找到，点"在 Suno 播放"打开这首歌的页面接着听。收藏按歌曲 ID 记，同名的不同版本分开收，列表里用时长、封面和 ID 区分。收藏只存在本机，不会在 Suno 上点赞、收藏或下载。在一首歌自己的页面上，还能点"下载歌词"把歌词存成"歌名 lyrics.txt"；歌词在页面上折叠着时，会替你点一下歌词末尾的"… More"展开（只点这一个）。
+        在 Suno（suno.com）听歌时用：一键把页面底部播放条上的这首收进 TubeMuse、打标签，日后在这里找到，点"在 Suno 播放"打开这首歌的页面接着听。收藏按歌曲 ID 记，同名的不同版本分开收，列表里用时长、封面和 ID 区分。收藏只存在本机（开着跨浏览器同步时，另存一份在你自己的 Google Drive），不会在 Suno 上点赞、收藏或下载。在一首歌自己的页面上，还能点"下载歌词"把歌词存成"歌名 lyrics.txt"；歌词在页面上折叠着时，会替你点一下歌词末尾的"… More"展开（只点这一个）。
       </p>
       {!settings.suno.enabled && <Notice kind="warn">Suno 功能已在设置里关闭（设置页"22. Suno"）。打开后才认得出 Suno 页面上正在放的歌。</Notice>}
       <p class="muted small" data-testid="suno-mp3-note">

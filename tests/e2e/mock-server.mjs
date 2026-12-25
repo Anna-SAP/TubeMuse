@@ -1,6 +1,7 @@
 // @ts-check
 // e2e 用的本机 mock 服务：模拟 Google 授权页、YouTube Data API v3、Anthropic、OpenAI（含语音转写）、X、豆瓣评论 RSS，以及 YouTube 播放页、小红书网页版（/xhs/）、X 网页版（/xpage/）、酷播（/kubb/）、B 站（/bili/）、优酷（/youku/）、腾讯视频（/qq/）、爱奇艺（/iqiyi/）、Suno（/suno/）、QQ 音乐（/qqmusic/）与 Gmail（/gmail/）。
 // 只监听 127.0.0.1，记录每个请求供断言（例如 Key 只发往 LLM、令牌只发往 YouTube）。
+import { driveMock, driveMode, GOOGLE_ACCOUNTS, YT_SCOPE } from './drive-mock.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -662,10 +663,10 @@ const authorizePace = { mode: 'instant', delayMs: 0 };
  * 授权页发的授权码 → 记下 code_challenge 与回跳地址；换令牌时校验 Client Secret、回跳地址与 PKCE verifier。
  * /e2e/token-mode?mode=revoked 让现有刷新令牌全部失效（模拟测试状态 7 天到期、或你在 Google 账号里移除了授权）。
  */
-/** @type {Map<string, { challenge: string; redirect: string }>} */
+/** @type {Map<string, { challenge: string; redirect: string; scope: string; account: string }>} */
 const oauthCodes = new Map();
-/** @type {Set<string>} */
-const liveRefresh = new Set();
+/** 刷新令牌 → 授了哪些范围、哪个账号 @type {Map<string, { scope: string; account: string }>} */
+const liveRefresh = new Map();
 let oauthCounter = 0;
 
 // 1×1 PNG（缩略图占位）
@@ -695,7 +696,7 @@ export function startMockServer() {
       const cors = {
         'access-control-allow-origin': '*',
         'access-control-allow-headers': '*',
-        'access-control-allow-methods': 'GET,POST,OPTIONS',
+        'access-control-allow-methods': 'GET,POST,PATCH,OPTIONS',
       };
       const send = (/** @type {number} */ status, /** @type {unknown} */ data) => {
         res.writeHead(status, { 'content-type': 'application/json', ...cors });
@@ -706,6 +707,12 @@ export function startMockServer() {
         return res.end();
       }
       const p = url.pathname;
+      // Google Drive 的应用数据文件夹（跨浏览器同步，DECISIONS §146）
+      const drive = driveMock(req.method ?? 'GET', url, req.headers, body);
+      if (drive) {
+        res.writeHead(drive.status, { 'content-type': 'application/json', ...cors });
+        return res.end(drive.text ?? JSON.stringify(drive.json));
+      }
       // 仿小红书、X 网页版、酷播、YouTube Shorts 等的视频：一段有声音的 WAV（同源，与真实页面的 blob: 流一样读得到）
       const mediaSeconds = xhsMediaSeconds(p) ?? xMediaSeconds(p) ?? kubbMediaSeconds(p) ?? igMediaSeconds(p) ?? douyinMediaSeconds(p) ?? biliMediaSeconds(p) ?? youkuMediaSeconds(p) ?? qqMediaSeconds(p) ?? iqiyiMediaSeconds(p) ?? shortsMediaSeconds(p) ?? sunoMediaSeconds(p);
       if (mediaSeconds !== undefined) {
@@ -1129,7 +1136,7 @@ export function startMockServer() {
           return send(400, { error: 'invalid_request' });
         }
         const code = `e2e-code-${++oauthCounter}`;
-        oauthCodes.set(code, { challenge, redirect });
+        oauthCodes.set(code, { challenge, redirect, scope: q.get('scope') ?? YT_SCOPE, account: driveMode.account });
         const target = `${redirect}?${new URLSearchParams({ state: q.get('state') ?? '', code, scope: q.get('scope') ?? '' }).toString()}`;
         if (authorizePace.mode === 'slow') {
           res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -1142,19 +1149,19 @@ export function startMockServer() {
       if (p === '/oauth/token' && req.method === 'POST') {
         const f = new URLSearchParams(body);
         if (f.get('client_secret') !== E2E_CLIENT_SECRET) return send(401, { error: 'invalid_client', error_description: 'Unauthorized' });
-        const scope = 'https://www.googleapis.com/auth/youtube.readonly';
         if (f.get('grant_type') === 'authorization_code') {
           const c = oauthCodes.get(f.get('code') ?? '');
           oauthCodes.delete(f.get('code') ?? '');
           const verified = !!c && c.redirect === f.get('redirect_uri') && createHash('sha256').update(f.get('code_verifier') ?? '').digest('base64url') === c.challenge;
           if (!verified) return send(400, { error: 'invalid_grant', error_description: 'Malformed auth code.' });
           const refresh = `e2e-refresh-${++oauthCounter}`;
-          liveRefresh.add(refresh);
-          return send(200, { access_token: 'e2e-fake-token', expires_in: 3599, refresh_token: refresh, scope, token_type: 'Bearer' });
+          liveRefresh.set(refresh, { scope: c.scope, account: c.account });
+          return send(200, { access_token: GOOGLE_ACCOUNTS[c.account]?.token, expires_in: 3599, refresh_token: refresh, scope: c.scope, token_type: 'Bearer' });
         }
         if (f.get('grant_type') === 'refresh_token') {
-          if (!liveRefresh.has(f.get('refresh_token') ?? '')) return send(400, { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' });
-          return send(200, { access_token: 'e2e-fake-token', expires_in: 3599, scope, token_type: 'Bearer' });
+          const live = liveRefresh.get(f.get('refresh_token') ?? '');
+          if (!live) return send(400, { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' });
+          return send(200, { access_token: GOOGLE_ACCOUNTS[live.account]?.token, expires_in: 3599, scope: live.scope, token_type: 'Bearer' });
         }
         return send(400, { error: 'unsupported_grant_type' });
       }

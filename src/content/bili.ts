@@ -397,7 +397,7 @@ function paintButton(b: SaveButton): void {
   b.icon.querySelector('path')?.setAttribute('fill', on ? 'currentColor' : 'none');
   if (on) b.host.setAttribute('data-saved', '');
   else b.host.removeAttribute('data-saved');
-  const title = on ? `已收进 TubeMuse${item.tags.length ? `，标签：${item.tags.join('、')}` : ''}。点开改标签或移出` : '收进 TubeMuse 并打标签（只存在本机，不会在 B 站上收藏）';
+  const title = on ? `已收进 TubeMuse${item.tags.length ? `，标签：${item.tags.join('、')}` : ''}。点开改标签或移出` : '收进 TubeMuse 并打标签（不会在 B 站上收藏）';
   if (b.button.title !== title) b.button.title = title;
   b.host.dataset.bvid = b.video.bvid;
 }
@@ -765,7 +765,7 @@ function renderPop(): void {
     }
     parts.push(box);
   }
-  parts.push(el('p', 'note', '只存在本机，不会在 B 站上收藏。在 TubeMuse 侧边栏的「B站」页查看、筛选、管理标签。'));
+  parts.push(el('p', 'note', '收在 TubeMuse 里，不会在 B 站上收藏。在 TubeMuse 侧边栏的「B站」页查看、筛选、管理标签。'));
   if (pop.error) {
     const err = el('p', 'err', pop.error);
     err.setAttribute('role', 'alert');

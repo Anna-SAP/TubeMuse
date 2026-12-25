@@ -1,7 +1,7 @@
 // YouTube 授权：launchWebAuthFlow + Google 授权码 + PKCE + 刷新令牌。浏览器 API 与 Google 令牌端点全部用假实现注入，不出网。
 
 import { describe, expect, it } from 'vitest';
-import { GOOGLE_OAUTH, GOOGLE_OAUTH_SCOPE } from '../../src/config/defaults';
+import { DRIVE_APPDATA_SCOPE, GOOGLE_OAUTH, GOOGLE_OAUTH_SCOPE } from '../../src/config/defaults';
 import { buildAuthUrl, classifyTokenError, parseCodeRedirect, parseTokenResponse, pkceChallenge, pkceVerifier, tokenErrorCode, tokenUsable } from '../../src/core/oauth';
 import { redact } from '../../src/core/redact';
 import { LEGACY_REASON, authError, authProblem, clearSecretFailure, renewReason, webAuthFlowAuth } from '../../src/services/auth';
@@ -9,7 +9,7 @@ import { attemptView, connectYouTube, fromAuthReply, toAuthReply } from '../../s
 import { ENDPOINTS } from '../../src/config/endpoints';
 import type { AppContext } from '../../src/services/context';
 import { AppError } from '../../src/services/errors';
-import { EXPORT_EXCLUDED_KEYS, stores, type YouTubeAuthState } from '../../src/services/repo';
+import { EXPORT_EXCLUDED_KEYS, isExported, stores, type YouTubeAuthState } from '../../src/services/repo';
 import { memoryKV, memoryLocker, type KV, type Locker } from '../../src/services/storage';
 import { fakeSecret } from './fake-secrets';
 
@@ -39,7 +39,7 @@ interface Shared {
  * 一个"扩展上下文"里的授权模块。传入 shared 可以让多个实例共用同一份存储（模拟侧边栏 + 后台，或扩展重新加载后的新实例）。
  * 假的 Google：授权页把 state 原样带回并发授权码；令牌端点校验 Client Secret 与 PKCE，发访问令牌与刷新令牌。
  */
-function setup(opts: { clientId?: string | null; storedClientId?: () => Promise<string | undefined>; secret?: string | null; launch?: Launch; shared?: Shared } = {}) {
+function setup(opts: { clientId?: string | null; storedClientId?: () => Promise<string | undefined>; secret?: string | null; launch?: Launch; shared?: Shared; wantsDrive?: () => Promise<boolean> } = {}) {
   const shared: Shared = opts.shared ?? { kv: memoryKV(), locker: memoryLocker(), clock: { now: T0 }, google: { n: 0, codes: new Map(), liveRefresh: new Set() } };
   const { codes, liveRefresh } = shared.google;
   let secret: string | undefined = opts.secret === null ? undefined : (opts.secret ?? SECRET);
@@ -65,6 +65,7 @@ function setup(opts: { clientId?: string | null; storedClientId?: () => Promise<
     clientId: opts.clientId === null ? undefined : (opts.clientId ?? CLIENT),
     ...(opts.storedClientId ? { storedClientId: opts.storedClientId } : {}),
     clientSecret: async () => secret,
+    ...(opts.wantsDrive ? { wantsDrive: opts.wantsDrive } : {}),
     authorizeUrl: AUTHORIZE,
     tokenUrl: TOKEN,
     revokeUrl: REVOKE,
@@ -624,5 +625,59 @@ describe('后台执行的连接 / 重新授权', () => {
     expect(await stores.authAttempt.read(s.kv)).not.toBeNull();
     await s.auth.disconnect();
     expect(await stores.authAttempt.read(s.kv)).toBeNull();
+  });
+});
+
+describe('跨浏览器同步多要的一项授权（DECISIONS §146）', () => {
+  const BOTH = `${GOOGLE_OAUTH_SCOPE} ${DRIVE_APPDATA_SCOPE}`;
+  const grant = (scope?: string): TokenFault => (form) =>
+    form.grant_type === 'authorization_code'
+      ? { status: 200, body: { access_token: fakeSecret('ya29.', 'both-abcdefghijklmnop'), refresh_token: fakeSecret('1//0', 'both-abcdefghijklmnop'), expires_in: 3599, ...(scope ? { scope } : {}) } }
+      : { status: 200, body: { access_token: fakeSecret('ya29.', 'next-abcdefghijklmnop'), expires_in: 3599 } };
+
+  it('平常只要 youtube.readonly；开启同步时才加 drive.appdata，仍不带 include_granted_scopes', async () => {
+    const s = setup();
+    await s.auth.getToken(true);
+    expect(s.launches[0]!.searchParams.get('scope')).toBe(GOOGLE_OAUTH_SCOPE);
+    const e = await fail(s.auth.getToken(false, { drive: true }));
+    expect(e).toMatchObject({ kind: 'auth', message: expect.stringContaining('没有 Drive') });
+    // 没有这一项时不悄悄弹窗
+    expect(s.launches).toHaveLength(1);
+    s.setFault(grant(BOTH));
+    await s.auth.getToken(true, { drive: true });
+    expect(s.launches[1]!.searchParams.get('scope')).toBe(BOTH);
+    expect(s.launches[1]!.searchParams.has('include_granted_scopes')).toBe(false);
+    expect(await s.auth.getToken(false, { drive: true })).toBe(await s.auth.getToken(false));
+  });
+
+  it('同步开着时重新授权 YouTube：两项一起要，同步不会因此断掉', async () => {
+    const s = setup({ wantsDrive: async () => true });
+    s.setFault(grant(BOTH));
+    await s.auth.getToken(true);
+    expect(s.launches[0]!.searchParams.get('scope')).toBe(BOTH);
+  });
+
+  it('授权页上没勾 Drive：YouTube 照样连上，同步那边说没有这一项', async () => {
+    const s = setup();
+    s.setFault(grant(GOOGLE_OAUTH_SCOPE));
+    await s.auth.getToken(true, { drive: true });
+    expect(await s.auth.status()).toBe('connected');
+    expect((await fail(s.auth.getToken(false, { drive: true })))?.message).toContain('没有 Drive');
+  });
+
+  it('续期的回答没写范围：照原来授过的算，不会把 Drive 那一项弄丢', async () => {
+    const s = setup();
+    s.setFault(grant(BOTH));
+    await s.auth.getToken(true, { drive: true });
+    s.advance(2 * HOUR);
+    await s.auth.getToken(false, { drive: true });
+    expect((await read(s.kv))?.scope).toBe(BOTH);
+    expect(parseTokenResponse({ access_token: 'x' }, GOOGLE_OAUTH_SCOPE, T0)).toMatchObject({ ok: true, token: { scope: GOOGLE_OAUTH_SCOPE } });
+  });
+
+  it('同步的状态、文档不进导出', () => {
+    expect(isExported(stores.cloudSync.key)).toBe(false);
+    expect(isExported('cloudDoc:bili')).toBe(false);
+    expect(isExported(stores.bili.key)).toBe(true);
   });
 });

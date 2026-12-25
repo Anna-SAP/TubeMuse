@@ -7,7 +7,7 @@ import { X_GLOSSARY } from '../config/defaults';
 import { mergeGlossary, planSync, readSyncItems, setTerm, type XGlossaryState, type XGlossarySync } from '../core/x-glossary';
 import { sanitizeXTranslateTo } from '../core/x-translate';
 import type { AppContext } from './context';
-import { stores } from './repo';
+import { glossarySharesSyncArea, stores } from './repo';
 
 /** 改术语表：fn 给出新的一份（或一句为什么不行）。存好返回新的一份 */
 export async function updateGlossary(ctx: AppContext, fn: (s: XGlossaryState, now: number) => { state: XGlossaryState } | { problem: string }): Promise<{ state: XGlossaryState } | { problem: string }> {
@@ -38,6 +38,8 @@ export async function syncGlossary(ctx: AppContext): Promise<void> {
   await ctx.locker.withLock(stores.xGlossary.key, async () => {
     let result: XGlossarySync;
     try {
+      // 换过同步用的 Google 账号：那边那份是前一个账号的，两份不能混
+      if (!glossarySharesSyncArea(await stores.cloudSync.read(ctx.kv))) throw new Error('跨浏览器同步换了 Google 账号，浏览器自带的同步存储里还是前一个账号的术语表，不再和它对。术语表现在走 Google Drive');
       const raw = await sync.getAll();
       const local = await stores.xGlossary.read(ctx.kv);
       const items = mergeGlossary(local.items, readSyncItems(raw));

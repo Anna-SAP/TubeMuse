@@ -7,6 +7,8 @@ export const ENDPOINTS: Endpoints = {
   youtubeApi: `${MOCK}/youtube/v3`,
   googleOAuthToken: `${MOCK}/oauth/token`,
   googleOAuthRevoke: `${MOCK}/oauth/revoke`,
+  drive: `${MOCK}/drive/v3`,
+  driveUpload: `${MOCK}/upload/drive/v3`,
   anthropic: `${MOCK}/anthropic`,
   x: `${MOCK}/x/2`,
   openai: `${MOCK}/openai/v1`,

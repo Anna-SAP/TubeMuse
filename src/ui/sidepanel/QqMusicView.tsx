@@ -88,7 +88,7 @@ function Current({ s, onTag }: { s: QqSongInput; onTag: (t: string) => void }) {
           </>
         ) : (
           <>
-            <button class="btn small primary" data-testid="qqmusic-save" title="收进 TubeMuse（只存在本机，不会在 QQ 音乐上收藏）" onClick={() => void save()}>
+            <button class="btn small primary" data-testid="qqmusic-save" title="收进 TubeMuse（不会在 QQ 音乐上收藏）" onClick={() => void save()}>
               ☆ 收藏这首
             </button>
             <TagEditor onAdd={(tags) => save(tags)} />
@@ -178,7 +178,7 @@ export function QqMusicView() {
   return (
     <div class="bili qqmusic" data-testid="qqmusic-view">
       <p class="muted small">
-        在 QQ 音乐网页版（y.qq.com）打开一首歌的单曲页时用：一键把这首收进 TubeMuse、打标签，日后在这里点一下就在新标签页打开它的单曲页。收藏按网址里的歌曲 ID 记，列表里显示歌名、歌手和专辑。收藏只存在本机，不会在 QQ 音乐上收藏、点赞或下载。
+        在 QQ 音乐网页版（y.qq.com）打开一首歌的单曲页时用：一键把这首收进 TubeMuse、打标签，日后在这里点一下就在新标签页打开它的单曲页。收藏按网址里的歌曲 ID 记，列表里显示歌名、歌手和专辑。收藏只存在本机（开着跨浏览器同步时，另存一份在你自己的 Google Drive），不会在 QQ 音乐上收藏、点赞或下载。
       </p>
       {!settings.qqMusic.enabled && <Notice kind="warn">QQ 音乐功能已在设置里关闭（设置页"23. QQ 音乐"）。打开后才认得出 QQ 音乐单曲页上的歌。</Notice>}
 

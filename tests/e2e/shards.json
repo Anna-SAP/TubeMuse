@@ -2,5 +2,5 @@
   "core": ["core", "emails", "muse", "muse-chats", "today", "settings"],
   "subtitles": ["subtitles", "story", "x-context", "x-ads", "x-post", "x-translate", "x-glossary", "x-slang", "x-author", "x-save", "bili", "suno", "favorites", "qqmusic"],
   "clips": ["voice-swap", "clips"],
-  "xyz": ["xyz", "dub", "dub-full"]
+  "xyz": ["xyz", "dub", "dub-full", "cloud-sync"]
 }

@@ -1,12 +1,13 @@
-// YouTube 授权：chrome.identity.launchWebAuthFlow + Google"Web 应用"类型客户端的授权码 + PKCE（只申请 youtube.readonly）。
+// YouTube 授权：chrome.identity.launchWebAuthFlow + Google"Web 应用"类型客户端的授权码 + PKCE（只申请 youtube.readonly；
+// 你开启跨浏览器同步时再加 drive.appdata，只够读写 TubeMuse 自己的应用数据文件夹，DECISIONS §146）。
 // 不依赖浏览器级 Google 登录，Comet 等非 Chrome 的 Chromium 浏览器同样可用：授权窗口里登录哪个 Google 账号就用哪个。
 // 连接时拿到刷新令牌（access_type=offline），存在本机；访问令牌约 1 小时有效，过期后在后台用刷新令牌向 Google 令牌端点换新的——
 // 不弹窗、不开隐藏窗口、不依赖浏览器里网页版 Google 的登录状态，扩展重新加载、浏览器重启后照样续得上（DECISIONS §53）。
 // 交互授权（连接 / 重新授权）由后台发起，见 auth-service.ts。
 
-import { GOOGLE_OAUTH, GOOGLE_OAUTH_SCOPE } from '../config/defaults';
+import { DRIVE_APPDATA_SCOPE, GOOGLE_OAUTH, GOOGLE_OAUTH_SCOPE } from '../config/defaults';
 import { ENDPOINTS, GOOGLE_OAUTH_AUTHORIZE_URL } from '../config/endpoints';
-import { buildAuthUrl, classifyTokenError, parseCodeRedirect, parseTokenResponse, pkceChallenge, pkceVerifier, tokenErrorCode, tokenUsable } from '../core/oauth';
+import { buildAuthUrl, classifyTokenError, hasScope, parseCodeRedirect, parseTokenResponse, pkceChallenge, pkceVerifier, tokenErrorCode, tokenUsable } from '../core/oauth';
 import { AppError } from './errors';
 import { stores, type YouTubeAuthState } from './repo';
 import type { KV, Locker } from './storage';
@@ -14,9 +15,14 @@ import type { KV, Locker } from './storage';
 /** expired：连接过，但现在续不上（刷新令牌失效、Client Secret 不对、旧版授权没有刷新令牌），需要你处理一次 */
 export type AuthStatus = 'connected' | 'expired' | 'disconnected' | 'not_configured';
 
+export interface TokenOptions {
+  /** 要能读写 Drive 应用数据文件夹的（跨浏览器同步）。弹窗时一并申请；不弹窗时现有授权里没有它就报错，不会悄悄弹窗 */
+  drive?: boolean;
+}
+
 export interface AuthProvider {
   /** interactive=true 时弹出 Google 登录 / 授权窗口 */
-  getToken(interactive: boolean): Promise<string>;
+  getToken(interactive: boolean, opts?: TokenOptions): Promise<string>;
   /** 令牌被 API 拒绝（401）后调用，让下次重新获取 */
   invalidate(token: string): Promise<void>;
   status(): Promise<AuthStatus>;
@@ -44,6 +50,9 @@ export function oauthRedirectUrl(): string {
 }
 
 const NOT_CONNECTED = () => new AppError('auth', '尚未连接 YouTube 账号', '在设置页点"连接 YouTube"');
+/** 授权里没有 Drive 这一项：没开过同步，或在授权页没勾 */
+const noDrive = () =>
+  Object.assign(new AppError('auth', '现在的 Google 授权里没有 Drive 应用数据这一项', '点"重新授权"，在 Google 的授权页把"查看和管理自己在 Google 云端硬盘中的配置数据"这一项勾上'), { fix: 'connect' as const });
 const notConfigured = () =>
   new AppError(
     'oauth_config',
@@ -155,6 +164,8 @@ export interface WebAuthDeps {
   launch: (url: string) => Promise<string | undefined>;
   http: typeof fetch;
   now: () => number;
+  /** 跨浏览器同步开着：重新授权时连 Drive 那一项一起申请，不然重连一次 YouTube 同步就断了 */
+  wantsDrive?: () => Promise<boolean>;
   randomState: () => string;
   /** PKCE 的 code_verifier */
   randomVerifier: () => string;
@@ -184,7 +195,7 @@ export function webAuthFlowAuth(d: WebAuthDeps): AuthProvider {
   }
 
   /** 交互授权：弹窗 → 授权码 → 换访问令牌与刷新令牌 → 存下 */
-  async function connect(): Promise<string> {
+  async function connect(drive: boolean): Promise<string> {
     const clientId = (await clientIdNow())!;
     const secret = (await d.clientSecret())?.trim();
     if (!secret) {
@@ -197,7 +208,8 @@ export function webAuthFlowAuth(d: WebAuthDeps): AuthProvider {
     const state = d.randomState();
     const verifier = d.randomVerifier();
     const redirectUri = d.redirectUrl();
-    const url = buildAuthUrl({ authorizeUrl: d.authorizeUrl, clientId, redirectUri, scope: GOOGLE_OAUTH_SCOPE, state, codeChallenge: await pkceChallenge(verifier) });
+    const scope = drive || (await d.wantsDrive?.()) ? `${GOOGLE_OAUTH_SCOPE} ${DRIVE_APPDATA_SCOPE}` : GOOGLE_OAUTH_SCOPE;
+    const url = buildAuthUrl({ authorizeUrl: d.authorizeUrl, clientId, redirectUri, scope, state, codeChallenge: await pkceChallenge(verifier) });
     let redirect: string | undefined;
     try {
       redirect = await d.launch(url);
@@ -213,7 +225,7 @@ export function webAuthFlowAuth(d: WebAuthDeps): AuthProvider {
     );
     if (!res.ok) throw exchangeError(tokenErrorCode(res.status, res.body));
     const now = d.now();
-    const t = parseTokenResponse(res.body, GOOGLE_OAUTH_SCOPE, now);
+    const t = parseTokenResponse(res.body, GOOGLE_OAUTH_SCOPE, now, scope);
     if (!t.ok) throw redirectError(t.error);
     if (!t.token.refreshToken) {
       // prompt=consent + access_type=offline 时 Google 照例会给；万一没给，不能假装"会自动续期"
@@ -269,7 +281,7 @@ export function webAuthFlowAuth(d: WebAuthDeps): AuthProvider {
       );
       if (res.ok) {
         const now = d.now();
-        const t = parseTokenResponse(res.body, GOOGLE_OAUTH_SCOPE, now);
+        const t = parseTokenResponse(res.body, GOOGLE_OAUTH_SCOPE, now, cur.scope || GOOGLE_OAUTH_SCOPE);
         if (!t.ok) {
           const reason = t.error === 'scope_missing' ? 'Google 续期给的令牌不含"查看你的 YouTube 账号"' : 'Google 续期没有返回访问令牌';
           await markFailed(rt, reason);
@@ -307,16 +319,17 @@ export function webAuthFlowAuth(d: WebAuthDeps): AuthProvider {
 
   return {
     configured,
-    async getToken(interactive) {
+    async getToken(interactive, opts = {}) {
       if (!(await clientIdNow())) throw notConfigured();
       if (interactive) {
-        connecting ??= connect().finally(() => {
+        connecting ??= connect(!!opts.drive).finally(() => {
           connecting = undefined;
         });
         return connecting;
       }
       const st = await store.read(d.kv);
       if (!st) throw NOT_CONNECTED();
+      if (opts.drive && !hasScope(st.scope, DRIVE_APPDATA_SCOPE)) throw noDrive();
       if (tokenUsable(st, d.now())) return st.accessToken!;
       if (!st.refreshToken) throw expiredError(authProblem(st));
       if (st.renewFailedAt && d.now() - st.renewFailedAt < GOOGLE_OAUTH.renewRetryAfterMs) throw expiredError(st.renewReason, st.renewFix);
@@ -379,6 +392,7 @@ export function chromeAuth(kv: KV, locker: Locker): AuthProvider {
     locker,
     clientId: oauthClientId(),
     storedClientId: async () => (await stores.secrets.read(kv)).googleClientId,
+    wantsDrive: async () => (await stores.cloudSync.read(kv)).enabled,
     clientSecret: async () => (await stores.secrets.read(kv)).googleClientSecret,
     authorizeUrl: GOOGLE_OAUTH_AUTHORIZE_URL,
     tokenUrl: ENDPOINTS.googleOAuthToken,

@@ -1,12 +1,14 @@
 // MV3 service worker（Firefox 版是事件页，见 DECISIONS §69）：点图标开侧边栏；接收观看上报；自动字幕（转写、翻译、记账）；定时任务（每日总结、周报、补元数据、导师提醒）。
 // service worker 会休眠、浏览器可能在到点时没开：闹钟设为跨会话保留，并且每次醒来都检查闹钟是否还在、按"应该已完成但还没有"补算。
 
-import { GOOGLE_OAUTH, STORY, SUMMARY, X_GLOSSARY } from './config/defaults';
+import { CLOUD_SYNC, GOOGLE_OAUTH, STORY, SUMMARY, X_GLOSSARY } from './config/defaults';
 import { TRACKED_SITES } from './config/endpoints';
 import { nextDailyRun } from './core/schedule';
 import { AUTH_CONNECT_MESSAGE, connectYouTube, toAuthReply, type AuthConnectReply } from './services/auth-service';
 import { createBrowserContext } from './services/context';
-import { stores } from './services/repo';
+import { stores, type CloudSyncState } from './services/repo';
+import { CLOUD_KEYS } from './core/cloud-records';
+import { CLOUD_MESSAGE, handleCloudOp, noteLocalChanges, runCloudSync, type CloudReply } from './services/cloud-sync-service';
 import { runScheduledJobs } from './services/summary-service';
 import { checkReminder } from './services/reminder-service';
 import { ingestSession } from './services/watch-service';
@@ -35,7 +37,7 @@ import { explainXSlang } from './services/x-slang-service';
 import { X_AUTHOR_MSG } from './core/x-author';
 import { lookupXAuthor } from './services/x-author-service';
 import { ingestMuseSnapshot } from './services/muse-chats-service';
-import { IS_FIREFOX } from './platform';
+import { browserLabel, IS_FIREFOX } from './platform';
 import { resetClosedSidebarTitles, TODAY_TITLE_ALARM } from './services/today-title';
 import { DUB_MSG, DUB_PORT, type DubPortReply, type DubTabState } from './core/dub';
 import { VOICE_SWAP_PORT, type VoicePortReply } from './core/voice-swap';
@@ -45,6 +47,7 @@ import { streamDubAudio } from './services/dub-service';
 const ctx = createBrowserContext();
 const TICK = 'tubemuse-tick';
 const DAILY = 'tubemuse-daily';
+const CLOUD = 'tubemuse-cloud';
 
 // 点工具栏图标打开侧边栏：Chrome 是 side_panel；Firefox 是 sidebar_action，点图标时开 / 关它（必须在点击的那一刻调用，DECISIONS §69）
 if (IS_FIREFOX) {
@@ -81,7 +84,54 @@ async function ensureAlarms(force = false): Promise<void> {
     // 一次性闹钟，到点后重新计算下一次（这样能正确跨过夏令时切换）
     await chrome.alarms.create(DAILY, { when: nextDailyRun(Date.now(), settings.summary.time, ctx.timeZone), ...PERSIST });
   }
+  // 跨浏览器同步没开着就没有这个闹钟
+  const { enabled } = await stores.cloudSync.read(ctx.kv);
+  if (!enabled) await chrome.alarms.clear(CLOUD);
+  else if (force || !(await chrome.alarms.get(CLOUD))) await chrome.alarms.create(CLOUD, { delayInMinutes: 1, periodInMinutes: CLOUD_SYNC.pullMinutes, ...PERSIST });
 }
+
+/** 跨浏览器同步（DECISIONS §146）。正在同步时又来的，等它完了再来一次；自动的失败后隔一阵才再试（在 runCloudSync 里） */
+let cloudRunning: Promise<unknown> | undefined;
+let cloudAgain = false;
+function syncCloud(opts: { auto?: boolean } = { auto: true }): void {
+  if (cloudRunning) {
+    cloudAgain = true;
+    return;
+  }
+  cloudRunning = keepAlive(() => runCloudSync(ctx, opts))
+    .catch((e) => console.warn('[TubeMuse] 跨浏览器同步出了意外错误', e instanceof Error ? e.message : e))
+    .finally(() => {
+      cloudRunning = undefined;
+      if (!cloudAgain) return;
+      cloudAgain = false;
+      syncCloud();
+    });
+}
+/** 要同步的记录变了：停手几秒后记下改动，有要传的再联网。同步自己写回来的也会走到这里，记下来发现没有新东西就停了 */
+let cloudTimer: ReturnType<typeof setTimeout> | undefined;
+const cloudChanged = new Set<string>();
+const CLOUD_STORE_KEYS = new Set<string>(CLOUD_KEYS.map((k) => stores[k].key));
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local') return;
+  const touched = Object.keys(changes).filter((k) => CLOUD_STORE_KEYS.has(k));
+  if (touched.length) {
+    for (const k of touched) cloudChanged.add(k);
+    if (cloudTimer) clearTimeout(cloudTimer);
+    cloudTimer = setTimeout(() => {
+      cloudTimer = undefined;
+      const keys = new Set(cloudChanged);
+      cloudChanged.clear();
+      void keepAlive(() => noteLocalChanges(ctx, keys)).then(
+        (any) => any && syncCloud(),
+        (e: unknown) => console.warn('[TubeMuse] 没能记下要同步的改动', e instanceof Error ? e.message : e),
+      );
+    }, CLOUD_SYNC.pushDelayMs);
+  }
+  const cloud = changes[stores.cloudSync.key] as { oldValue?: CloudSyncState; newValue?: CloudSyncState } | undefined;
+  if (cloud && !!cloud.oldValue?.enabled !== !!cloud.newValue?.enabled) void ensureAlarms();
+});
+// 重新联网：不等下一个闹钟（后台醒着时才收得到，收不到也有闹钟兜着）
+self.addEventListener('online', () => syncCloud({}));
 
 let running: Promise<unknown> | undefined;
 function runJobs(): Promise<unknown> {
@@ -121,16 +171,19 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     tidySidebarTitles();
     matchGlossary();
     void runJobs();
-  } else if (alarm.name === TODAY_TITLE_ALARM) tidySidebarTitles();
+  } else if (alarm.name === CLOUD) syncCloud();
+  else if (alarm.name === TODAY_TITLE_ALARM) tidySidebarTitles();
 });
 
 chrome.runtime.onStartup.addListener(() => {
   matchGlossary();
+  syncCloud({});
   void ensureAlarms().then(runJobs);
 });
 chrome.runtime.onInstalled.addListener((details) => {
   if (details.reason === 'install') void chrome.runtime.openOptionsPage();
   matchGlossary();
+  syncCloud({});
   void ensureAlarms(true).then(runJobs);
 });
 
@@ -226,16 +279,26 @@ type XyzWindowResponse = ({ ok: true } & XyzWindowReply) | { ok: false; message:
 /** X 悬停翻译：各标签页要到第几条了（只译最新的那一条） */
 const xTranslateTurns = new Map<number, number>();
 
-chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: AuthConnectReply | XhsReply | BiliReply | BiliPubdateReply | BiliPartsReply | { lang?: string; note?: string } | XyzWindowResponse | XInterpretReply | XTranslateReply | XGlossaryReply | XSlangReply) => void) => {
+chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: AuthConnectReply | CloudReply | XhsReply | BiliReply | BiliPubdateReply | BiliPartsReply | { lang?: string; note?: string } | XyzWindowResponse | XInterpretReply | XTranslateReply | XGlossaryReply | XSlangReply) => void) => {
   const m = msg as { type?: string; session?: unknown } | undefined;
   if (m?.type === AUTH_CONNECT_MESSAGE) {
     if (!fromExtensionPage(sender)) return false;
     // 在窗口里登录、选账号可能要几分钟：期间保活，免得 service worker 被回收、结果没人接
     connecting ??= keepAlive(() => connectYouTube(ctx), GOOGLE_OAUTH.interactiveMaxMs).finally(() => (connecting = undefined));
     connecting.then(
-      () => sendResponse({ ok: true }),
+      () => {
+        sendResponse({ ok: true });
+        // 可能是为了接着同步才重新授权的（也可能换了账号：那样它会停下来问你）
+        syncCloud({});
+      },
       (e: unknown) => sendResponse(toAuthReply(e)),
     );
+    return true;
+  }
+  if (m?.type === CLOUD_MESSAGE) {
+    if (!fromExtensionPage(sender)) return false;
+    // 开启时可能要在授权窗口里登录、选账号
+    keepAlive(() => handleCloudOp(ctx, msg, browserLabel()), GOOGLE_OAUTH.interactiveMaxMs).then(sendResponse, () => sendResponse({ ok: false, error: { kind: 'internal', message: '后台出了意外错误' } }));
     return true;
   }
   if (m?.type === 'tubemuse:watch') {

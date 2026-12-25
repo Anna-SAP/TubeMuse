@@ -30,7 +30,7 @@ export function buildAuthUrl(p: { authorizeUrl: string; clientId: string; redire
     code_challenge: p.codeChallenge,
     code_challenge_method: 'S256',
   });
-  // 不带 include_granted_scopes：只要这一个只读范围，不顺带拿到以前授过的其他范围
+  // 不带 include_granted_scopes：这次要什么就只拿什么，不顺带拿到以前授过的其他范围
   return `${p.authorizeUrl}?${q.toString()}`;
 }
 
@@ -68,13 +68,16 @@ const positive = (v: unknown): number | undefined => {
   return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : undefined;
 };
 
-/** 解析令牌端点（换授权码、续期）的成功响应 */
-export function parseTokenResponse(body: unknown, requiredScope: string, now: number): TokenResult {
+/** 授权范围里有没有这一项 */
+export const hasScope = (granted: string | undefined, scope: string): boolean => (granted ?? '').split(/\s+/).includes(scope);
+
+/** 解析令牌端点（换授权码、续期）的成功响应。响应没写范围时（标准允许省略：和要的一样）按 assumed 算 */
+export function parseTokenResponse(body: unknown, requiredScope: string, now: number, assumed: string = requiredScope): TokenResult {
   const b = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
   const accessToken = typeof b.access_token === 'string' ? b.access_token : '';
   if (!accessToken) return { ok: false, error: 'missing_token' };
-  const scope = typeof b.scope === 'string' && b.scope ? b.scope : requiredScope;
-  if (!scope.split(/\s+/).includes(requiredScope)) return { ok: false, error: 'scope_missing' };
+  const scope = typeof b.scope === 'string' && b.scope ? b.scope : assumed;
+  if (!hasScope(scope, requiredScope)) return { ok: false, error: 'scope_missing' };
   const seconds = positive(b.expires_in) ?? GOOGLE_OAUTH.defaultExpiresInSec;
   const refreshToken = typeof b.refresh_token === 'string' && b.refresh_token ? b.refresh_token : undefined;
   const refreshSeconds = positive(b.refresh_token_expires_in);

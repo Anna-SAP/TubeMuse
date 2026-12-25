@@ -443,7 +443,7 @@ export function importGlossary(state: XGlossaryState, text: string, to: string, 
  * at 加 1：听的那一份写着一个更晚的创建时间时才加。0.1.0.128 遇到 at 一样、创建时间不同的两份时挑较晚的那个、再写回同步存储，
  * 这边若只改创建时间，两边就会你写一遍我写一遍、停不下来；at 大一点，它就照单全收。更早的版本不认识创建时间，也不受影响。
  */
-function newer(a: XTermRecord, b: XTermRecord): XTermRecord {
+export function newer(a: XTermRecord, b: XTermRecord): XTermRecord {
   const [x, y] = [JSON.stringify(untimed(a)), JSON.stringify(untimed(b))];
   const [win, lose] = (a.at !== b.at ? a.at > b.at : x >= y) ? [a, b] : [b, a];
   const same = x === y;

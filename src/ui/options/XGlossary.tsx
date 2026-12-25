@@ -57,6 +57,7 @@ function landOn(title: HTMLElement): () => void {
 export function XGlossary({ to }: { to: string }) {
   const state = useStore(stores.xGlossary);
   const sync = useStore(stores.xGlossarySync);
+  const cloud = useStore(stores.cloudSync);
   const [source, setSource] = useState('');
   const [target, setTarget] = useState('');
   const [note, setNote] = useState<{ kind: 'ok' | 'warn'; text: string }>();
@@ -198,8 +199,8 @@ export function XGlossary({ to }: { to: string }) {
       </div>
       <p class="muted small" data-testid="xglossary-sync">
         {IS_FIREFOX
-          ? '只存在本机：Firefox 版不同步，也收不到 Chrome 里的那一份。要用同一张表，在那边点「导出 JSON」，在这里点「导入 JSON…」。'
-          : '存在本机，另放一份在浏览器的同步存储里：别的电脑上用同一个账号登录 Chrome、开着扩展程序的同步，那边的 TubeMuse 就会收到。两台电脑改了同一个词，以改得晚的为准；删掉的不会自己回来。'}
+          ? `存在本机。${cloud?.enabled ? '跨浏览器同步开着：登录同一个 Google 账号的浏览器（包括 Chrome、Comet）会用同一张表。' : 'Firefox 版不用浏览器自带的同步。要和 Chrome、Comet 用同一张表，开启「26. 跨浏览器同步」；或在那边点「导出 JSON」，在这里点「导入 JSON…」。'}`
+          : '存在本机，另放一份在浏览器的同步存储里：别的电脑上用同一个账号登录 Chrome、开着扩展程序的同步，那边的 TubeMuse 就会收到。两台电脑改了同一个词，以改得晚的为准；删掉的不会自己回来。Firefox 收不到这一份，要和它也用同一张表，开启「26. 跨浏览器同步」。'}
         {sync?.ok === false && (
           <strong class="warn-text">
             {sync.left ? `同步存储放不下了：有 ${sync.left} 条只在这台电脑上，别的电脑收不到。删掉一些就会接着同步。` : `上次没写进同步存储（${sync.why ?? '原因不明'}），都还在本机，过一会儿会自动再试。`}
