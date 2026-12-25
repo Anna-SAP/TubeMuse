@@ -12,6 +12,8 @@ import type { XTermFinder } from './x-translate';
 export const X_GLOSSARY_MSG = {
   /** 页面脚本 → 后台：你在浮层里填好了一条，存下 */
   add: 'x-glossary-add',
+  /** 页面脚本 → 后台：你点了浮层里的「现有术语」。也是设置页网址里 # 后面那一段：打开就停在术语表 */
+  open: 'x-glossary-open',
 } as const;
 
 /** 你对一个词做过的事。set = 加了 / 改了；gone = 删了；seed = 恢复成预置的 */

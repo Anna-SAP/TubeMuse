@@ -1020,7 +1020,7 @@ try {
   const xTrTip = String(
     await b.waitFor(`const t = document.getElementById(arguments[0])?.querySelector('[data-tubemuse="x-context"]')?.shadowRoot?.querySelector('.tip'); return t?.querySelector('[data-tip-problem="no_api"]') ? t.textContent : false;`, { args: [X_TR.en.el], timeout: 10_000, what: '悬停翻译的浮层' }),
   );
-  check(xTrTip.includes('Firefox 没有给扩展用的本机翻译接口') && xTrTip.includes('去设置页'), `浮层照实说明：${xTrTip}`);
+  check(xTrTip.includes('Firefox 没有给扩展用的本机翻译接口') && xTrTip.includes('去设置页') && !xTrTip.includes('现有术语'), `浮层照实说明：${xTrTip}`);
   await closeTab(xTrTab);
 
   console.log('\n[自动字幕：设置页按 Firefox 写——浏览器识别只在本机、没有云端；本地翻译 Firefox 没有]');

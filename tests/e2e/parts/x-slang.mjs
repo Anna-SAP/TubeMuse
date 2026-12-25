@@ -63,11 +63,11 @@ export async function xSlang(t) {
   const says = (await block(X_TS.banger).textContent()) ?? '';
   check(says === '疑似俚语/黑话，译文不一定准「Banger」查 UD解释', `提醒：${says}`);
   const order = await tip(X_TS.banger).evaluate((el) => [...el.children].map((c) => c.className));
-  check(order.join(' ') === 'body slang foot term-add', `排在译文下面、小字上面：${order.join(' ')}`);
+  check(order.join(' ') === 'body slang foot terms', `排在译文下面、小字上面：${order.join(' ')}`);
   await page.screenshot({ path: join(shots, 'x-slang-01-hint.png') });
   await enter(X_TS.plain);
   const plain = await tip(X_TS.plain).evaluate((el) => [...el.children].map((c) => c.className));
-  check(plain.join(' ') === 'body foot term-add', `没有可疑词：只有原来那几样：${plain.join(' ')}`);
+  check(plain.join(' ') === 'body foot terms', `没有可疑词：只有原来那几样：${plain.join(' ')}`);
   check(requests.length === before, '到这里一个请求都没发');
 
   console.log('\n[疑似俚语提醒：「查 UD」在新标签页打开那个词条]');

@@ -1,9 +1,10 @@
 // 设置页"25. X 上下文解读"→「悬停翻译帖子」下面的术语表（2026-12-24 新增，见 DECISIONS §135）：加、改、删、导入导出、恢复预置。
 // 只存你的改动；存本机，后台再放一份进浏览器的同步存储。每次改动都从存储里现读再写，别的页面、别的电脑刚改的不会被盖掉。
+// 从浮层的「现有术语」过来时（网址 # 后面是 x-glossary-open，见 DECISIONS §141），打开就停在这里，光标在"原文词"格子里。
 
-import { useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { X_GLOSSARY } from '../../config/defaults';
-import { buildGlossaryFile, effectiveTerms, importGlossary, removeTerm, restoreSeeds, setTerm, termKey, touchedSeeds, type XTerm } from '../../core/x-glossary';
+import { X_GLOSSARY_MSG, buildGlossaryFile, effectiveTerms, importGlossary, removeTerm, restoreSeeds, setTerm, termKey, touchedSeeds, type XTerm } from '../../core/x-glossary';
 import { dayKey } from '../../core/time';
 import { xLangName } from '../../core/x-translate';
 import { stores } from '../../services/repo';
@@ -14,6 +15,33 @@ import { downloadText } from '../shared/download';
 
 const ORIGIN = { seed: '预置', edited: '预置，你改过', own: '你加的' } as const;
 
+/** 从浮层的「现有术语」过来的 */
+const FROM_TIP = location.hash === `#${X_GLOSSARY_MSG.open}`;
+
+/**
+ * 把标题停在吸顶的标题栏下面。标题栏的配额条、上面各节的内容是陆续读出来的，高度会再变：你还没动手的头几秒里，变一次就重新对齐一次；
+ * 你一滚、一点、一打字就不再管
+ */
+function landOn(title: HTMLElement): () => void {
+  const top = document.querySelector<HTMLElement>('.options > .top');
+  const align = () => {
+    title.style.scrollMarginTop = `${(top?.offsetHeight ?? 0) + X_GLOSSARY.landGapPx}px`;
+    title.scrollIntoView();
+  };
+  align();
+  const watch = new ResizeObserver(align);
+  for (const el of [top, document.body]) if (el) watch.observe(el);
+  const acts = ['wheel', 'pointerdown', 'touchstart', 'keydown'] as const;
+  const stop = () => {
+    clearTimeout(timer);
+    watch.disconnect();
+    for (const a of acts) window.removeEventListener(a, stop, true);
+  };
+  const timer = setTimeout(stop, X_GLOSSARY.landMs);
+  for (const a of acts) window.addEventListener(a, stop, { capture: true, passive: true });
+  return stop;
+}
+
 export function XGlossary({ to }: { to: string }) {
   const state = useStore(stores.xGlossary);
   const sync = useStore(stores.xGlossarySync);
@@ -21,6 +49,14 @@ export function XGlossary({ to }: { to: string }) {
   const [target, setTarget] = useState('');
   const [note, setNote] = useState<{ kind: 'ok' | 'warn'; text: string }>();
   const fileRef = useRef<HTMLInputElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const sourceRef = useRef<HTMLInputElement>(null);
+  const ready = !!state;
+  useEffect(() => {
+    if (!FROM_TIP || !ready || !titleRef.current) return;
+    sourceRef.current?.focus({ preventScroll: true });
+    return landOn(titleRef.current);
+  }, [ready]);
   if (!state) return null;
   const terms = effectiveTerms(state, to);
   const touched = touchedSeeds(state);
@@ -73,14 +109,14 @@ export function XGlossary({ to }: { to: string }) {
 
   return (
     <div data-testid="xglossary">
-      <h4>术语表</h4>
+      <h4 ref={titleRef}>术语表</h4>
       <p class="muted small" data-testid="xglossary-note">
         帖子里出现左边的词，译文就用右边的译法；译法填得和原文一样，就是保留原文不译。整词匹配，不分大小写，英文复数也认（填 agent，agents 也算，management 不算）；几个词叠在一起时长的优先。填 US 这样的词会连 us 一起套上，要留意。链接、@提及、话题标签里的字不碰。译完核对不过时，那一行用普通译文，浮层里会写明哪个词没换成。只用在悬停翻译上，「解读」和「作者背景」不受影响。
         {to !== X_GLOSSARY.seedTo && `预置术语是简体中文的译法，译成${lang}时不用；`}
         这里列的是译成<strong>{lang}</strong>时用的，换了"译成"就是另一张表。
       </p>
       <div class="row wrap">
-        <input class="input" aria-label="原文词" placeholder="原文词，例如 LLM" maxLength={X_GLOSSARY.maxTermChars} data-testid="xglossary-source" value={source} onInput={(e) => setSource(e.currentTarget.value)} />
+        <input class="input" aria-label="原文词" placeholder="原文词，例如 LLM" maxLength={X_GLOSSARY.maxTermChars} data-testid="xglossary-source" ref={sourceRef} value={source} onInput={(e) => setSource(e.currentTarget.value)} />
         <input
           class="input"
           aria-label="译法"

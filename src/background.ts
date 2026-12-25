@@ -322,6 +322,13 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: Au
     addTermFromTip(ctx, m as { source?: unknown; target?: unknown; to?: unknown }).then(sendResponse, () => sendResponse({ ok: false, problem: '没存成，再点一次试试' }));
     return true;
   }
+  // 浮层里点了「现有术语」（DECISIONS §141）：打开设置页，停在术语表的添加行。和下面的"去设置页"是两个落点
+  if (m?.type === X_GLOSSARY_MSG.open) {
+    if (!fromXPage(sender)) return false;
+    void chrome.tabs.create({ url: chrome.runtime.getURL(`options.html#${X_GLOSSARY_MSG.open}`) });
+    sendResponse({ ok: true });
+    return false;
+  }
   // 疑似俚语（DECISIONS §138）：你点了某个词的「解释」——调一次解读用的大模型。只认注入 X 网页版的脚本发来的
   if (m?.type === X_SLANG_MSG.explain) {
     if (!fromXPage(sender)) return false;

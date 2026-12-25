@@ -6,6 +6,7 @@
 //   卡片被 X 拿走，浮层跟着没了；X 把同一个元素换成别的帖子时收起来——迟到的译文只画给它自己那一条。
 // - 「加术语」（DECISIONS §135）：译文下面的小按钮，点了在浮层里填原文词和译法，交给后台存进术语表，存好就按新术语重译。存之前先看这个词在眼前这条帖子里
 //   套不套得上，套不上就地说明、不存（§136）；重译后没用上的也写明。译文里换上的译法加底色（§137，设置里能关）。填的时候浮层不自己收，打的字不传给 X（X 的单键快捷键不会被触发）。术语表一变——这里存的、设置页改的、别的电脑同步来的——译过的全部作废重译。
+// - 「现有术语」（DECISIONS §141）：和「加术语」并排、一起出现一起收，点了由后台打开设置页、停在术语表的添加行。
 // - 疑似俚语（DECISIONS §138）：后台译完顺手判出来的可疑词，在译文下面提醒一行，各带「查 UD」（后台开新标签页）和「解释」（点了才把这一条发给解读用的大模型）。
 //   解释按"帖子 + 目标语言 + 正文 + 词"记在内存里：连点、移开再停上来都不重复花钱，迟到的只画给它自己那一条。推荐译法看过、点了才存，走加术语的同一套核对。没有可疑词时浮层和原来一样。
 // - 解读「存为 PNG」（DECISIONS §139）要带上译文时，从这里拿已经译好的（translated）：只看内存里现成的，不为它去译；作废的条件和译文缓存一样。术语底色的位置也是同一份，「高亮术语」关着时不给。
@@ -80,7 +81,9 @@ export const HOVER_CSS = `
 .tip .body + .label, .tip .foot + .label { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(120, 134, 148, .3); }
 .tip .foot { font-size: 12px; color: #536471; }
 .tip[data-scroll] { overscroll-behavior: contain; }
-.tip .term-add { font-size: 12px; }
+.tip .terms { white-space: nowrap; }
+.tip .terms button { font-size: 12px; }
+.tip .terms button + button { margin-left: 8px; }
 .tip .term { display: grid; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(120, 134, 148, .3); font-size: 13px; }
 .tip .term label { display: grid; grid-template-columns: 64px 1fr; align-items: center; gap: 8px; }
 .tip .term input { all: unset; box-sizing: border-box; min-width: 0; width: 100%; padding: 3px 8px; border: 1px solid rgba(120, 134, 148, .6); border-radius: 8px; font: inherit; cursor: text; }
@@ -376,10 +379,18 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
         note.setAttribute('role', 'status');
         out.push(note);
       }
+      const terms = document.createElement('div');
+      terms.className = 'terms';
       const add = button('加术语', () => edit());
-      add.className = 'term-add';
       add.title = '这里有词译错了？填上正确的译法，存进术语表，马上重译';
-      out.push(add);
+      terms.append(add);
+      // Firefox 的设置页不显示术语表，点了没有地方可去
+      if (!IS_FIREFOX) {
+        const list = button('现有术语', () => void openGlossary());
+        list.title = '在新标签页打开设置页的术语表：看、改、删、添加';
+        terms.append(list);
+      }
+      out.push(terms);
     }
     tip.setAttribute('role', 'tooltip');
     tip.replaceChildren(...out);
@@ -496,6 +507,19 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
   }
 
   // ── 加术语（DECISIONS §135、§136）──
+
+  /** 你点了「现有术语」：后台打开设置页的术语表，浮层收起。扩展刚更新过、叫不到后台时照实说，不让按钮点了没反应 */
+  async function openGlossary(): Promise<void> {
+    const mine = showing;
+    try {
+      await chrome.runtime.sendMessage({ type: X_GLOSSARY_MSG.open });
+    } catch {
+      if (!mine || showing !== mine) return;
+      mine.orphaned = true;
+      return repaint();
+    }
+    if (showing === mine) close();
+  }
 
   /** 刚存下的词，重译回来没有（全部）用上：说清楚，不装作成了 */
   function unused(term: string, used: ReadonlySet<string>, missed: ReadonlySet<string>): string | undefined {
@@ -622,7 +646,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
     tools.append(go, back);
     form.append(err, tools);
     tip.setAttribute('role', 'dialog');
-    tip.querySelector('.term-add')?.remove();
+    tip.querySelector('.terms')?.remove();
     tip.append(form);
     mine.form = { save, cancel };
     // 重新显示一次：浏览器把光标放进带 autofocus 的格子
