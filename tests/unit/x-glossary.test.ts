@@ -414,6 +414,163 @@ describe('两台电脑之间', () => {
   });
 });
 
+describe('添加日期（DECISIONS §144）', () => {
+  const addedOf = (s: XGlossaryState, source: string, to = 'zh'): number | undefined => effectiveTerms(s, to).find((t) => termKey(t.source, to) === termKey(source, to))?.added;
+  const load = (items: Record<string, unknown>): XGlossaryState => sanitizeXGlossary(JSON.parse(JSON.stringify({ rev: 1, items })));
+  /** 以前的版本存的：只有最近一次改动的时间 */
+  const old = (source: string, target: string, at: number, to = 'zh') => ({ source, to, state: 'set' as const, target, at });
+  /** 还没有这一项的旧版本读一条：不认识的字段丢掉，再照旧的合并规则挑 */
+  const strip = (items: XGlossaryState['items']): XGlossaryState['items'] => Object.fromEntries(Object.entries(items).map(([k, { added: _, ...r }]) => [k, r]));
+  const oldNewer = (a: object & { at: number }, b: object & { at: number }) => (a.at !== b.at ? (a.at > b.at ? a : b) : JSON.stringify(a) >= JSON.stringify(b) ? a : b);
+  const read = (s: XGlossaryState, text: string, now = 9000) => {
+    const r = importGlossary(s, text, 'zh', now);
+    if ('problem' in r) throw new Error(r.problem);
+    return r;
+  };
+
+  it('加的时候记下；改译法、改大小写、改原文词都不变；存了再读还在', () => {
+    let s = add(emptyXGlossary(), 'foo', '甲', 1000);
+    s = add(s, 'Foo', '乙', 2000);
+    expect([addedOf(s, 'foo'), s.items[termKey('foo', 'zh')]?.at]).toEqual([1000, 2000]);
+    s = add(s, 'bar', '乙', 3000, 'zh', 'Foo');
+    expect([addedOf(s, 'bar'), addedOf(s, 'foo')]).toEqual([1000, undefined]);
+    expect(addedOf(load(s.items), 'bar')).toBe(1000);
+  });
+
+  it('删了重新加：算新的一天', () => {
+    const s = removeTerm(add(emptyXGlossary(), 'foo', '甲', 1000), 'foo', 'zh', 2000);
+    expect(JSON.stringify(s.items)).not.toContain('added');
+    expect(addedOf(add(s, 'foo', '甲', 3000), 'foo')).toBe(3000);
+  });
+
+  it('以前存的没有添加时间：就是不知道，不拿改动时间顶上；之后改译法、改原文词还是不知道', () => {
+    const s = load({ a: old('foo', '甲', 1000) });
+    expect(effectiveTerms(s, 'zh')[0]).toEqual({ source: 'foo', target: '甲', origin: 'own' });
+    expect(addedOf(add(s, 'foo', '乙', 2000), 'foo')).toBeUndefined();
+    const renamed = add(s, 'bar', '甲', 2000, 'zh', 'foo');
+    expect([targetOf(renamed, 'bar'), addedOf(renamed, 'bar')]).toEqual(['甲', undefined]);
+  });
+
+  it('改原文词撞上已经有的一条：留那一条自己的日期', () => {
+    const s = add(add(emptyXGlossary(), 'foo', '甲', 1000), 'bar', '乙', 2000);
+    expect(addedOf(add(s, 'bar', '甲', 3000, 'zh', 'foo'), 'bar')).toBe(2000);
+  });
+
+  it('预置的没有添加日期，改了译法也没有；删掉以后你自己加回来的、从预置的改成别的词的，才算你加的；恢复预置就又没有了', () => {
+    expect(effectiveTerms(emptyXGlossary(), 'zh').some((t) => 'added' in t)).toBe(false);
+    expect(addedOf(add(emptyXGlossary(), 'LLM', '大模型', 1000), 'LLM')).toBeUndefined();
+    const again = add(removeTerm(emptyXGlossary(), 'LLM', 'zh', 1000), 'LLM', '大模型', 2000);
+    expect(addedOf(again, 'LLM')).toBe(2000);
+    expect(addedOf(restoreSeeds(again, 3000), 'LLM')).toBeUndefined();
+    expect(addedOf(add(emptyXGlossary(), 'LLM v2', '大模型', 1000, 'zh', 'LLM'), 'LLM v2')).toBe(1000);
+    // 别的语言没有预置表：同一个词是你加的
+    expect(addedOf(add(emptyXGlossary(), 'LLM', '大規模言語モデル', 1000, 'ja'), 'LLM', 'ja')).toBe(1000);
+  });
+
+  it('坏的添加时间当没有，词本身照留', () => {
+    for (const added of ['2026-12-24', -1, 0, 1.5, 8.64e15 + 1, null, {}]) expect(effectiveTerms(load({ a: { ...old('foo', '甲', 5), added } }), 'zh')[0], String(added)).toEqual({ source: 'foo', target: '甲', origin: 'own' });
+  });
+
+  it('导出带着，导入另一台日期不变；那边不知道的，导入后也是不知道，不写成导入那天', () => {
+    const day = Date.parse('2026-12-24T03:00:00.000Z');
+    const s = add(load({ a: old('legacy', '旧', 1000) }), 'foo', '甲', day);
+    const { text } = buildGlossaryFile(s, day, '2026-12-24');
+    const { formatVersion, terms } = JSON.parse(text) as { formatVersion: number; terms: { source: string; added?: string }[] };
+    // 格式号不变：旧版本照样能导入
+    expect(formatVersion).toBe(1);
+    expect(terms.filter((t) => t.added !== undefined)).toEqual([{ source: 'foo', target: '甲', to: 'zh', added: '2026-12-24T03:00:00.000Z' }]);
+    const { state } = read(emptyXGlossary(), text, day + 9e8);
+    expect([addedOf(state, 'foo'), targetOf(state, 'legacy'), addedOf(state, 'legacy')]).toEqual([day, '旧', undefined]);
+  });
+
+  it('手写的清单：新加的算导入这一天；改到已有的、预置的不算新加', () => {
+    const mine = add(load({ a: old('legacy', '旧', 1000) }), 'foo', '甲', 2000);
+    const { state } = read(mine, '{"new one":"新","foo":"乙","legacy":"新译","LLM":"大模型"}');
+    expect(['new one', 'foo', 'legacy', 'LLM'].map((w) => addedOf(state, w))).toEqual([9000, 2000, undefined, undefined]);
+  });
+
+  it('导入时这边已经知道的日期不动；不知道的、文件里有就补上，不算改过', () => {
+    const file = JSON.stringify({ app: 'TubeMuse', terms: ['foo', 'legacy'].map((source) => ({ source, target: '甲', added: '1970-01-01T00:00:05Z' })) });
+    const r = read(add(load({ a: old('legacy', '甲', 1000) }), 'foo', '甲', 2000), file);
+    expect(r).toMatchObject({ added: 0, changed: 0, same: 2, dated: 1 });
+    expect([addedOf(r.state, 'foo'), addedOf(r.state, 'legacy'), r.state.items[termKey('legacy', 'zh')]?.at]).toEqual([2000, 5000, 1000]);
+    expect(read(r.state, file).dated).toBe(0);
+  });
+
+  it('文件里的添加时间不对（没写时区、只有日子、在将来、不是字）：当没有，词照收', () => {
+    for (const added of ['2026-12-24', '2026-12-24T03:00:00', '2999-01-01T00:00:00Z', '2026-13-45T00:00:00Z', 'x', 5, null]) {
+      const { state } = read(emptyXGlossary(), JSON.stringify({ app: 'TubeMuse', terms: [{ source: 'foo', target: '甲', added }] }), Date.parse('2026-12-26T00:00:00Z'));
+      expect(effectiveTerms(state, 'zh')[0], String(added)).toEqual({ source: 'foo', target: '甲', origin: 'own' });
+    }
+  });
+
+  it('合并：改得晚的整份照用；它没有添加时间才从另一份补，两边算出来一样；隔着"删了"的不补', () => {
+    const [a, b] = [add(emptyXGlossary(), 'foo', '甲', 1000), add(emptyXGlossary(), 'foo', '乙', 2000)];
+    expect(addedOf({ rev: 0, items: mergeGlossary(a.items, b.items) }, 'foo')).toBe(2000);
+    const edited = strip(add(a, 'foo', '丙', 3000).items);
+    const merged = mergeGlossary(a.items, edited);
+    expect(merged).toEqual({ [termKey('foo', 'zh')]: { ...old('foo', '丙', 3000), added: 1000 } });
+    expect(JSON.stringify(mergeGlossary(edited, a.items))).toBe(JSON.stringify(merged));
+    // 再合一遍不再变
+    expect(JSON.stringify(mergeGlossary(merged, edited))).toBe(JSON.stringify(merged));
+    const gone = removeTerm(a, 'foo', 'zh', 2000).items;
+    expect(mergeGlossary(gone, edited)).toEqual(edited);
+    expect(mergeGlossary(a.items, gone)).toEqual(gone);
+  });
+
+  it('时间一样时，和旧版本挑出同一份译法', () => {
+    for (const [x, y] of [['甲', '乙'], ['乙', '甲'], ['a', 'ab'], ['甲', '甲']] as const) {
+      const [a, b] = [add(emptyXGlossary(), 'foo', x, 5).items, strip(add(emptyXGlossary(), 'foo', y, 5).items)];
+      const key = termKey('foo', 'zh');
+      expect(strip(mergeGlossary(a, b))[key], `${x} ${y}`).toEqual(oldNewer(strip(a)[key]!, b[key]!) as never);
+    }
+  });
+
+  it('和旧版本的电脑同步：它改译法时丢掉的日期会补回同步存储，它那边不受影响；没有变化就都不写', () => {
+    const key = termKey('foo', 'zh');
+    let mine = add(emptyXGlossary(), 'foo', '甲', 1000).items;
+    let cloud: Record<string, unknown> = planSync(mine, {}).set;
+    // 旧版本收到的就是没有日期的这一条，和自己的一样就不写
+    let theirs = strip(readSyncItems(cloud));
+    expect(theirs).toEqual({ [key]: old('foo', '甲', 1000) });
+    theirs = { [key]: old('foo', '乙', 2000) };
+    cloud = Object.fromEntries(Object.keys(cloud).map((k) => [k, theirs[key]]));
+    mine = mergeGlossary(mine, readSyncItems(cloud));
+    const back = planSync(mine, cloud);
+    expect(Object.values(back.set)).toEqual([{ ...old('foo', '乙', 2000), added: 1000 }]);
+    cloud = { ...cloud, ...back.set };
+    expect(strip(readSyncItems(cloud))).toEqual(theirs);
+    expect(planSync(mergeGlossary(mine, readSyncItems(cloud)), cloud)).toEqual({ set: {}, remove: [], left: 0 });
+  });
+
+  it('同步存储快满时：日期不和词抢地方，只有日期没写上去不算没同步', () => {
+    const items: XGlossaryState['items'] = {};
+    for (let i = 0; i < X_GLOSSARY.maxTerms - 1; i++) {
+      const source = `${'长'.repeat(24)}${i}`;
+      items[termKey(source, 'zh')] = { ...old(source, '译'.repeat(24), 1_766_000_000_000 + i), added: 1_766_000_000_000 };
+    }
+    const bare = planSync(strip(items), {});
+    expect(bare.left).toBe(0);
+    /** 云上已经有全部的词（没有日期），另有一条认不出来的把地方占得只剩 free 字节 */
+    const size = (k: string, v: unknown) => k.length + new TextEncoder().encode(JSON.stringify(v)).length;
+    const full = (free: number): Record<string, unknown> => {
+      const used = Object.entries(bare.set).reduce((n, [k, v]) => n + size(k, v), 0) + size('xg:pad', { pad: '' });
+      return { ...bare.set, 'xg:pad': { pad: 'x'.repeat(X_GLOSSARY.syncMaxBytes - used - free) } };
+    };
+    // 只够补上两条的日期：别的先不补，也不说没同步
+    const day = ',"added":1766000000000'.length;
+    const plan = planSync(items, full(day * 2 + 5));
+    expect([Object.keys(plan.set).length, plan.left]).toEqual([2, 0]);
+    // 新词带着日期放不下：不带日期写上去；连词都放不下才算没同步
+    const now = 1_767_000_000_000;
+    const more = add({ rev: 0, items }, 'z1', '甲', now).items;
+    const need = size(Object.keys(planSync(add(emptyXGlossary(), 'z1', '甲', now).items, {}).set)[0]!, old('z1', '甲', now));
+    const tight = planSync(more, full(need + 5));
+    expect([Object.values(tight.set), tight.left]).toEqual([[old('z1', '甲', now)], 0]);
+    expect(planSync(more, full(need - 1))).toMatchObject({ left: 1 });
+  });
+});
+
 describe('浮层里存之前的核对（DECISIONS §136）', () => {
   const runs: XRun[] = [
     { text: "Not really. It's all part of Anthropic's EA-fueled marketing plan.\nOne prompted agent, says ", keep: false },

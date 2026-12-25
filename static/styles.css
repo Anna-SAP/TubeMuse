@@ -1059,7 +1059,7 @@ textarea.input {
   margin: 8px 0;
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 6px 8px;
+  padding: 0 8px 6px;
 }
 .xglossary-list .row {
   padding: 2px 0;
@@ -1067,8 +1067,33 @@ textarea.input {
 .xglossary-list .input {
   flex: 1 1 0;
 }
-.xglossary-list .row span {
+/* 列名：表在框里滚动时留在最上面 */
+.xglossary-list .xglossary-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 6px 0 4px;
+  background: var(--surface);
+}
+.xglossary-no {
+  flex: 0 0 24px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.xglossary-word {
+  flex: 1 1 0;
+}
+.xglossary-end {
+  flex: 0 0 46px;
+}
+/* 来源和添加日期上下两行，正好和旁边的输入框一样高 */
+.xglossary-from {
   flex: 0 0 84px;
+  line-height: 1.25;
+}
+.xglossary-from > span {
+  display: block;
+  font-variant-numeric: tabular-nums;
 }
 .danger-zone {
   border: 1px solid var(--no);

@@ -1036,6 +1036,31 @@ try {
   const xTrUi = await b.exec(`const q = (id) => document.querySelector('[data-testid=' + id + ']'); return { on: q('xtranslate-llm').checked, note: q('xtranslate-llm-note').textContent, terms: document.querySelectorAll('[data-testid=xglossary-row]').length, sync: q('xglossary-sync').textContent, tier: !!q('tier-xTranslate') };`);
   check(xTrUi.on === false && xTrUi.note.includes('claude-haiku-5-5') && xTrUi.note.includes('$0.000') && !xTrUi.tier, `默认关，写明发给谁、大约多少钱：${xTrUi.note.slice(0, 160)}…`);
   check(xTrUi.terms > 20 && xTrUi.sync.includes('Firefox 版不同步'), `术语表在 Firefox 上也有（${xTrUi.terms} 条），写明不同步`);
+
+  console.log('\n[术语表（DECISIONS §144）：添加日期、总条数、序号，和 Chrome 版一样]');
+  const xgSeen = () =>
+    b.exec(
+      `const all = (s, from = document) => [...from.querySelectorAll('[data-testid=' + s + ']')]; const cells = (line) => [...line.children].map((e) => Math.round(e.getBoundingClientRect().left)).join();
+       const rows = all('xglossary-row'); const list = all('xglossary-list')[0]; const day = (w) => { const r = rows.find((x) => x.dataset.source === w); return r ? all('xglossary-added', r)[0].textContent : null; };
+       return { title: all('xglossary-count')[0].textContent, rows: rows.length, no: rows.map((r) => all('xglossary-no', r)[0].textContent).join(), days: Object.fromEntries(['LLM', 'zeta loop', 'yota loop'].map((w) => [w, day(w)])), today: new Date().toLocaleDateString('sv-SE'),
+         aligned: rows.every((r) => cells(r) === cells(all('xglossary-head')[0])), wide: list.scrollWidth - list.clientWidth, tall: Math.max(...rows.map((r) => r.getBoundingClientRect().height)) };`,
+    );
+  const xgCounts = (/** @type {any} */ s, /** @type {number} */ want) => s.rows === want && s.title === `共 ${want} 条` && s.no === Array.from({ length: want }, (_, i) => i + 1).join();
+  const xgFirst = await xgSeen();
+  check(xgCounts(xgFirst, xTrUi.terms) && xgFirst.days.LLM === '', `总条数、序号和表对得上，预置的没有添加日期：${xgFirst.title}`);
+  await b.type('[data-testid=xglossary-source]', 'zeta loop');
+  await b.type('[data-testid=xglossary-target]', '泽塔');
+  await tap('[data-testid=xglossary-add]');
+  await b.waitFor(`document.querySelector('[data-testid=xglossary-row][data-source="zeta loop"]')`, { what: '新加的一条' });
+  // 以前的版本存的一条：只有改动时间
+  await b.run(`const { xGlossary } = await browser.storage.local.get('xGlossary'); xGlossary.items['zh|yota loop'] = { source: 'yota loop', to: 'zh', state: 'set', target: '约塔', at: Date.now() - 3 * 86400000 }; await browser.storage.local.set({ xGlossary });`);
+  await b.waitFor(`document.querySelector('[data-testid=xglossary-row][data-source="yota loop"]')`, { what: '以前存的一条' });
+  const xgBoth = await xgSeen();
+  check(xgCounts(xgBoth, xTrUi.terms + 2) && xgBoth.days['zeta loop'] === xgBoth.today && xgBoth.days['yota loop'] === '未记录', `加了两条：${xgBoth.title}；新加的 ${xgBoth.days['zeta loop']}，以前的"${xgBoth.days['yota loop']}"`);
+  check(xgBoth.aligned && xgBoth.wide === 0 && xgBoth.tall <= 40, `每一行和列名对齐，不横向溢出：行高 ${xgBoth.tall}`);
+  await b.run(`await browser.storage.local.remove('xGlossary');`);
+  await b.waitFor(`document.querySelectorAll('[data-testid=xglossary-row]').length === ${xTrUi.terms}`, { what: '测试加的两条收走' });
+
   await tap('[data-testid=xtranslate-llm]');
   await b.waitFor(`document.querySelector('[data-testid=xtranslate-llm]').checked && document.querySelector('[data-testid=tier-xTranslate]')`, { what: '打开之后，"1. 大模型"里多了这一项' });
   check((await b.exec(`return !!document.querySelector('[data-testid=xtranslate-llm-key]')`)) === false, '填过 Key：不提示没填');
