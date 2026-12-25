@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { X_GLOSSARY } from '../../config/defaults';
 import { X_GLOSSARY_MSG, buildGlossaryFile, effectiveTerms, importGlossary, removeTerm, restoreSeeds, setTerm, termKey, touchedSeeds, type XTerm } from '../../core/x-glossary';
 import { IS_FIREFOX } from '../../platform';
-import { dayKey } from '../../core/time';
+import { dayKey, formatDateTime } from '../../core/time';
 import { xLangName } from '../../core/x-translate';
 import { stores } from '../../services/repo';
 import { updateGlossary } from '../../services/x-glossary-service';
@@ -14,8 +14,16 @@ import { appCtx, useStore } from '../shared/app';
 import { Notice } from '../shared/components';
 import { downloadText } from '../shared/download';
 
-/** 每条的添加日期（DECISIONS §144）：不知道就写"未记录"，不拿最近一次改动的日子充数；预置的不是你加的，不写 */
-const addedText = (t: XTerm, timeZone: string): string | undefined => (t.added !== undefined ? dayKey(t.added, timeZone) : t.origin === 'own' ? '未记录' : undefined);
+/** 每条的创建、更新日期（DECISIONS §145），鼠标停上去看几点几分；没动过的预置不是你加的，不写 */
+function Times({ t, timeZone }: { t: XTerm; timeZone: string }) {
+  if (t.created === undefined || t.updated === undefined) return <span class="xglossary-times" data-testid="xglossary-times" />;
+  return (
+    <span class="xglossary-times muted small" data-testid="xglossary-times" title={`创建 ${formatDateTime(t.created, timeZone)}，更新 ${formatDateTime(t.updated, timeZone)}`}>
+      <span data-testid="xglossary-created">创建 {dayKey(t.created, timeZone)}</span>
+      <span data-testid="xglossary-updated">更新 {dayKey(t.updated, timeZone)}</span>
+    </span>
+  );
+}
 
 const ORIGIN = { seed: '预置', edited: '预置，你改过', own: '你加的' } as const;
 
@@ -105,7 +113,7 @@ export function XGlossary({ to }: { to: string }) {
     const ok = await change((s, now) => {
       const r = importGlossary(s, text, to, now);
       if (!('problem' in r)) {
-        says = [`新加 ${r.added} 条`, `改了 ${r.changed} 条`, `本来就一样 ${r.same} 条`, r.dated && `其中 ${r.dated} 条补上了添加日期`, r.invalid && `${r.invalid} 条不能用、跳过了`, r.full && `表满了，${r.full} 条没收`].filter(Boolean).join('，');
+        says = [`新加 ${r.added} 条`, `改了 ${r.changed} 条`, `本来就一样 ${r.same} 条`, r.dated && `其中 ${r.dated} 条改成了更早的创建时间`, r.invalid && `${r.invalid} 条不能用、跳过了`, r.full && `表满了，${r.full} 条没收`].filter(Boolean).join('，');
       }
       return r;
     });
@@ -152,7 +160,8 @@ export function XGlossary({ to }: { to: string }) {
             <span class="xglossary-no">#</span>
             <span class="xglossary-word">原文词</span>
             <span class="xglossary-word">译法</span>
-            <span class="xglossary-from">来源、添加日期</span>
+            <span class="xglossary-from">来源</span>
+            <span class="xglossary-times">创建、更新</span>
             <span class="xglossary-end" />
           </div>
         )}
@@ -163,10 +172,8 @@ export function XGlossary({ to }: { to: string }) {
             </span>
             <input class="input" aria-label="原文词" maxLength={X_GLOSSARY.maxTermChars} value={t.source} onChange={(e) => void edit(t, e.currentTarget, 'source')} />
             <input class="input" aria-label={`${t.source} 的译法`} maxLength={X_GLOSSARY.maxTermChars} value={t.target} onChange={(e) => void edit(t, e.currentTarget, 'target')} />
-            <span class="xglossary-from muted small">
-              {ORIGIN[t.origin]}
-              <span data-testid="xglossary-added">{addedText(t, timeZone)}</span>
-            </span>
+            <span class="xglossary-from muted small">{ORIGIN[t.origin]}</span>
+            <Times t={t} timeZone={timeZone} />
             <button class="btn small xglossary-end" aria-label={`删除 ${t.source}`} data-testid="xglossary-remove" onClick={() => void change((s, now) => ({ state: removeTerm(s, t.source, to, now) }), `已删「${t.source}」`)}>
               删除
             </button>
@@ -175,7 +182,7 @@ export function XGlossary({ to }: { to: string }) {
         {!terms.length && <p class="muted small">还没有术语。</p>}
       </div>
       <p class="muted small" data-testid="xglossary-dates">
-        添加日期是你把这个词加进来的那一天：之后改译法、改原文词都不变，删了重新加算新的一天，导出、导入、同步都带着。写着"未记录"的，是加它的时候 TubeMuse 还不记日期；预置的不是你加的，没有添加日期。
+        “创建”是这个词第一次进你的术语表的时间：之后改译法、改原文词、删了再加回来都不变。“更新”是最近一次修改的时间。导出、导入、同步都带着，两边不一样时创建取较早的。早先加的没存过创建时间，用当时最近一次改动的时间补上。没动过的预置术语不是你加的，不写时间。
       </p>
       <div class="row wrap">
         <button class="btn small" data-testid="xglossary-export" onClick={doExport}>

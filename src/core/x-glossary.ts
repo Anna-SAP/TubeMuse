@@ -25,10 +25,15 @@ export interface XTermRecord {
   state: 'set' | 'gone' | 'seed';
   /** state 是 set 时的译法；和原文一样 = 保留原文不译 */
   target?: string;
-  /** 最近一次改动的时间：合并时比的就是它。不是添加时间 */
+  /** 合并时比的就是它：谁大听谁的。平常就是最近一次改动的时间；只在合并、导入时会比那个时间晚，这时另有 updated */
   at: number;
-  /** 你把它加进来的时间（DECISIONS §144），只有 set 才有。没有 = 不知道（加它的那一版还不记），或者是预置的、你只改过 */
+  /**
+   * 创建时间（DECISIONS §145）：这个词第一次进你的术语表的时间，只会变早，不会变晚。删了、恢复成预置以后也留在记号上，再加回来还是它。
+   * set 里没有这一项的（以前的版本存的）按更新时间算，见 termTimes
+   */
   added?: number;
+  /** 更新时间，和 at 不一样时才写（从文件导入的保留文件里的；合并时为了改正创建时间把 at 往后挪过的） */
+  updated?: number;
 }
 
 export interface XGlossaryState {
@@ -43,8 +48,9 @@ export interface XTerm {
   source: string;
   target: string;
   origin: 'seed' | 'edited' | 'own';
-  /** 你加进来的时间；不知道的、预置的没有 */
-  added?: number;
+  /** 第一次进你的术语表、最近一次修改。你加的、改过的都有；没动过的预置没有 */
+  created?: number;
+  updated?: number;
   not?: XSeedTerm['not'];
 }
 
@@ -87,8 +93,32 @@ export function checkTerm(source: unknown, target: unknown): { source: string; t
 
 /** 能当时间用的：日期最大就到这个数，再大一格式化就报错 */
 const isTime = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0 && v <= 8.64e15;
-/** 添加时间不知道就整个不写。总放在记录的最后：时间一样时按 JSON 的顺序挑（见 newer），放在最后才和还没有这一项的旧版本挑出同一份 */
-const dated = (added: number | undefined): { added?: number } => (added === undefined ? {} : { added });
+const asTime = (at: number): number => Math.min(Math.max(at, 1), 8.64e15);
+/** 几个时间里最早的；不知道的不算 */
+const earliest = (...times: (number | undefined)[]): number | undefined => {
+  const known = times.filter((t) => t !== undefined);
+  return known.length ? Math.min(...known) : undefined;
+};
+
+type XTermCore = Omit<XTermRecord, 'added' | 'updated'>;
+/** 一条记录去掉创建、更新时间：剩下的就是还没有这两项的旧版本看到的样子 */
+const untimed = ({ added: _a, updated: _u, ...core }: XTermRecord): XTermCore => core;
+/**
+ * 拼一条记录。两个时间总写在最后、不需要的整个不写：几处都按 JSON 比较，顺序要一样。
+ * 更新时间只有 set 才有，等于 at 就不写；创建不会晚于更新
+ */
+function timed(core: XTermCore, added: number | undefined, updated: number | undefined): XTermRecord {
+  const own = core.state === 'set' && updated !== undefined && updated < core.at ? updated : undefined;
+  return { ...core, ...(added === undefined ? {} : { added: Math.min(added, asTime(own ?? core.at)) }), ...(own === undefined ? {} : { updated: own }) };
+}
+
+/** 你的一条术语的创建、更新时间。以前的版本没存创建时间：用那时最近一次改动的时间当它的（用户同意的），之后就各走各的 */
+export function termTimes(r: XTermRecord): { created: number; updated: number } {
+  const updated = asTime(r.updated ?? r.at);
+  return { created: r.added ?? updated, updated };
+}
+/** 知道的创建时间。"删了""恢复成预置"的记号上没写就是不知道：它的 at 是删的时间，不能拿来用 */
+const createdOf = (r: XTermRecord | undefined): number | undefined => r && (r.state === 'set' ? termTimes(r).created : r.added);
 
 const seedKeys = new Map(X_GLOSSARY.seeds.map((s) => [termKey(s.source, X_GLOSSARY.seedTo), s]));
 
@@ -96,13 +126,14 @@ const seedKeys = new Map(X_GLOSSARY.seeds.map((s) => [termKey(s.source, X_GLOSSA
 function toRecord(raw: unknown): XTermRecord | undefined {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<keyof XTermRecord, unknown>>;
   if (!isLang(r.to) || typeof r.at !== 'number' || !Number.isSafeInteger(r.at) || r.at < 0) return undefined;
+  const [added, updated] = [r.added, r.updated].map((t) => (isTime(t) ? t : undefined));
   if (r.state === 'set') {
     const ok = checkTerm(r.source, r.target);
-    return 'problem' in ok ? undefined : { source: ok.source, to: r.to, state: 'set', target: ok.target, at: r.at, ...dated(isTime(r.added) ? r.added : undefined) };
+    return 'problem' in ok ? undefined : timed({ source: ok.source, to: r.to, state: 'set', target: ok.target, at: r.at }, added, updated);
   }
   const source = clean(r.source);
   if ((r.state !== 'gone' && r.state !== 'seed') || !source || source.length > X_GLOSSARY.maxTermChars) return undefined;
-  return { source, to: r.to, state: r.state, at: r.at };
+  return timed({ source, to: r.to, state: r.state, at: r.at }, added, undefined);
 }
 
 export function sanitizeXGlossary(raw: unknown): XGlossaryState {
@@ -123,7 +154,7 @@ export function sanitizeXGlossary(raw: unknown): XGlossaryState {
 export function effectiveTerms(state: XGlossaryState, to: string): XTerm[] {
   const mine: XTerm[] = [];
   for (const [key, r] of Object.entries(state.items)) {
-    if (r.to === to && r.state === 'set') mine.push({ source: r.source, target: r.target!, origin: seedKeys.has(key) ? 'edited' : 'own', ...dated(r.added) });
+    if (r.to === to && r.state === 'set') mine.push({ source: r.source, target: r.target!, origin: seedKeys.has(key) ? 'edited' : 'own', ...termTimes(r) });
   }
   mine.sort((a, b) => a.source.localeCompare(b.source, 'en', { sensitivity: 'base' }));
   if (to !== X_GLOSSARY.seedTo) return mine;
@@ -138,18 +169,12 @@ const countSet = (items: XGlossaryState['items']): number => Object.values(items
 /** 新的改动一定比这台电脑上看见过的晚（电脑的钟往回拨过也一样） */
 const later = (prev: XTermRecord | undefined, now: number): number => Math.max(now, (prev?.at ?? 0) + 1);
 
-function put(items: XGlossaryState['items'], { added, ...rec }: Omit<XTermRecord, 'at'>, now: number): void {
+/** 写一条。创建时间取已经知道的里最早的（表里或记号上的、times 里带来的），都没有就是现在；更新时间不写就是现在 */
+function put(items: XGlossaryState['items'], rec: Omit<XTermCore, 'at'>, now: number, times: { created?: number | undefined; updated?: number | undefined } = {}): void {
   const key = termKey(rec.source, rec.to);
-  items[key] = { ...rec, at: later(items[key], now), ...dated(added) };
-}
-
-/** 存一条时添加时间写什么：表里本来就有的（含预置的）是改，照旧，不知道的还是不知道；从你加的另一条改了原文词来的，跟着那一条；都不是才是现在加的 */
-function addedAt(items: XGlossaryState['items'], key: string, was: string | undefined, now: number): number | undefined {
-  const mine = items[key];
-  if (mine?.state === 'set') return mine.added;
-  if (seedKeys.has(key) && (mine?.state ?? 'seed') === 'seed') return undefined;
-  const from = was === undefined ? undefined : items[was];
-  return from?.state === 'set' ? from.added : now;
+  const created = earliest(createdOf(items[key]), times.created);
+  const added = rec.state === 'set' ? (created ?? now) : created;
+  items[key] = timed({ ...rec, at: later(items[key], now) }, added, times.updated === undefined ? undefined : Math.max(times.updated, added ?? 0));
 }
 
 /** 加一条，或改一条（was = 改之前的原文词；换了词的话旧的那条删掉） */
@@ -157,11 +182,15 @@ export function setTerm(state: XGlossaryState, input: { source: unknown; target:
   const ok = checkTerm(input.source, input.target);
   if ('problem' in ok) return ok;
   const items = { ...state.items };
-  const key = termKey(ok.source, input.to);
+  const mine = items[termKey(ok.source, input.to)];
   const was = input.was === undefined ? undefined : termKey(input.was, input.to);
-  const added = addedAt(state.items, key, was, now);
-  if (input.was !== undefined && was !== key) put(items, { source: input.was, to: input.to, state: 'gone' }, now);
-  put(items, { source: ok.source, to: input.to, state: 'set', target: ok.target, added }, now);
+  const from = was === undefined ? undefined : items[was];
+  const renamed = input.was !== undefined && was !== termKey(ok.source, input.to);
+  // 一个字没改，不算改过
+  if (!renamed && mine?.state === 'set' && mine.source === ok.source && mine.target === ok.target) return { state };
+  if (renamed) put(items, { source: input.was!, to: input.to, state: 'gone' }, now);
+  // 你的一条改了原文词：还是那一条，创建时间跟着走
+  put(items, { source: ok.source, to: input.to, state: 'set', target: ok.target }, now, { created: from?.state === 'set' ? createdOf(from) : undefined });
   if (countSet(items) > X_GLOSSARY.maxTerms && countSet(items) > countSet(state.items)) return { problem: `术语表满了：你加的和改过的最多 ${X_GLOSSARY.maxTerms} 条，先删掉几条` };
   return { state: { ...state, items: trimGone(items) } };
 }
@@ -315,13 +344,14 @@ export function checkTipTerm(rawSource: string, rawTarget: string, post: { texts
 // ── 导出 / 导入 ──
 
 export function buildGlossaryFile(state: XGlossaryState, now: number, day: string): { filename: string; text: string } {
-  const terms = X_TRANSLATE.languages.flatMap((to) => effectiveTerms(state, to).map(({ source, target, added }) => ({ source, target, to, ...(added === undefined ? {} : { added: new Date(added).toISOString() }) })));
+  const iso = (at: number): string => new Date(at).toISOString();
+  const terms = X_TRANSLATE.languages.flatMap((to) => effectiveTerms(state, to).map(({ source, target, created, updated }) => ({ source, target, to, ...(created === undefined || updated === undefined ? {} : { created: iso(created), updated: iso(updated) }) })));
   const file = {
     app: 'TubeMuse',
     kind: 'x-glossary',
     formatVersion: X_GLOSSARY.formatVersion,
     exportedAt: new Date(now).toISOString(),
-    note: 'TubeMuse 悬停翻译的术语表。source 是原文里的词，target 是译法（和 source 一样 = 保留原文），to 是译成哪种语言时用（zh = 简体中文），added 是你添加它的时间（没有 = 没记录，或是预置的）。在设置页"25. X 上下文解读"的术语表里点"导入 JSON"选这个文件：同一个词换成文件里的译法，别的不动，不删任何词。',
+    note: 'TubeMuse 悬停翻译的术语表。source 是原文里的词，target 是译法（和 source 一样 = 保留原文），to 是译成哪种语言时用（zh = 简体中文），created 是它第一次进你的术语表的时间，updated 是最近一次修改的时间（没动过的预置术语没有这两项）。在设置页"25. X 上下文解读"的术语表里点"导入 JSON"选这个文件：同一个词换成文件里的译法，别的不动，不删任何词。',
     terms,
   };
   return { filename: `tubemuse-x-glossary-${day}.json`, text: JSON.stringify(file, null, 2) };
@@ -336,20 +366,20 @@ export interface GlossaryImport {
   invalid: number;
   /** 表满了、没收的 */
   full: number;
-  /** 译法一样、这边不知道添加时间，照文件补上了的（也算在 same 里） */
+  /** 译法一样、文件里的创建时间更早，照文件改过来的（也算在 same 里） */
   dated: number;
 }
 
-/** 文件里写的添加时间：要写明时区的完整时间（导出的就是）。只写日子的不认——不知道是哪个时区的那一天；将来的也不认（两台电脑的钟差一点没关系） */
+/** 文件里写的时间：要写明时区的完整时间（导出的就是）。只写日子的不认——不知道是哪个时区的那一天；将来的也不认（两台电脑的钟差一点没关系，算现在） */
 function fileTime(v: unknown, now: number): number | undefined {
   if (typeof v !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(v)) return undefined;
   const at = Date.parse(v);
-  return isTime(at) && at <= now + 86_400_000 ? at : undefined;
+  return isTime(at) && at <= now + 86_400_000 ? Math.min(at, now) : undefined;
 }
 
 /**
  * 导入：同一个词以文件为准，别的不动。认导出的文件，也认手写的 [{source,target}] 和 {"LLM":"大语言模型"}（没写 to 的按现在的目标语言）。
- * 添加时间：这边已经知道的不动，不知道的用文件里的；文件里也没有时，导出的文件说明那边也不知道，照样不知道，手写的清单就是现在加的
+ * 创建时间取两边最早的。收下文件里的译法时，更新时间也用文件里的（没写就是现在）；at 照样是现在：导入是你刚做的事，合并时要赢过以前的删除和修改
  */
 export function importGlossary(state: XGlossaryState, text: string, to: string, now: number): GlossaryImport | { problem: string } {
   let raw: unknown;
@@ -366,12 +396,11 @@ export function importGlossary(state: XGlossaryState, text: string, to: string, 
   else if (obj && !('app' in obj) && Object.values(obj).every((v) => typeof v === 'string')) list = Object.entries(obj).map(([source, target]) => ({ source, target }));
   if (!list?.length) return { problem: '这个文件里没有术语：要的是术语表导出的 JSON，或 [{"source":"LLM","target":"大语言模型"}] 这样的列表' };
   const out: GlossaryImport = { state, added: 0, changed: 0, same: 0, invalid: Math.max(0, list.length - X_GLOSSARY.maxImport), full: 0, dated: 0 };
-  const exported = !!obj && 'app' in obj;
   const items = { ...state.items };
   let room = X_GLOSSARY.maxTerms - countSet(items);
   const current = new Map(X_TRANSLATE.languages.flatMap((l) => effectiveTerms(state, l).map((t) => [termKey(t.source, l), t.target] as const)));
   for (const v of list.slice(0, X_GLOSSARY.maxImport)) {
-    const e = (v && typeof v === 'object' ? v : {}) as { source?: unknown; target?: unknown; to?: unknown; added?: unknown };
+    const e = (v && typeof v === 'object' ? v : {}) as { source?: unknown; target?: unknown; to?: unknown; created?: unknown; added?: unknown; updated?: unknown };
     const lang = e.to === undefined ? to : e.to;
     const ok = checkTerm(e.source, e.target);
     if (!isLang(lang) || 'problem' in ok) {
@@ -381,12 +410,13 @@ export function importGlossary(state: XGlossaryState, text: string, to: string, 
     const key = termKey(ok.source, lang);
     const have = current.get(key);
     const mine = items[key]?.state === 'set' ? items[key] : undefined;
-    const added = mine?.added ?? fileTime(e.added, now);
+    // 0.1.0.128 导出的文件里叫 added
+    const created = fileTime(e.created ?? e.added, now);
     if (have === ok.target) {
       out.same++;
-      // 只补上添加时间，不算改过：修改时间不动，合并时不会因此盖掉别的电脑上改的
-      if (mine && mine.added === undefined && added !== undefined) {
-        items[key] = { ...mine, added };
+      // 只改正创建时间，不算改过：at 不动，合并时不会因此盖掉别的电脑上改的
+      if (mine && created !== undefined && created < createdOf(mine)!) {
+        items[key] = timed(untimed(mine), created, mine.updated);
         out.dated++;
       }
       continue;
@@ -397,7 +427,7 @@ export function importGlossary(state: XGlossaryState, text: string, to: string, 
       continue;
     }
     room -= takes;
-    put(items, { source: ok.source, to: lang, state: 'set', target: ok.target, added: added ?? (have === undefined && !exported ? now : undefined) }, now);
+    put(items, { source: ok.source, to: lang, state: 'set', target: ok.target }, now, { created, updated: fileTime(e.updated, now) });
     current.set(key, ok.target);
     if (have === undefined) out.added++;
     else out.changed++;
@@ -408,14 +438,24 @@ export function importGlossary(state: XGlossaryState, text: string, to: string, 
 // ── 同步 ──
 
 /**
- * 同一个词的两份挑一份：改得晚的，整份照用。只有一样会从另一份补：挑中的没有添加时间、另一份有。
- * 还没有这一项的旧版本 TubeMuse 读到时会把它丢掉，改一次译法写回来的就没有了——不补的话，两台电脑版本不一样时日期会被抹掉。
- * 删掉过的不补（中间隔着"删了"的记号）：重新加的是另一次添加。
+ * 同一个词的两份合成一份：内容听改得晚的（at 大的），创建时间取两份里最早的，更新时间跟着内容走。两台电脑谁先谁后，合出来都一样。
+ *
+ * at 加 1：听的那一份写着一个更晚的创建时间时才加。0.1.0.128 遇到 at 一样、创建时间不同的两份时挑较晚的那个、再写回同步存储，
+ * 这边若只改创建时间，两边就会你写一遍我写一遍、停不下来；at 大一点，它就照单全收。更早的版本不认识创建时间，也不受影响。
  */
 function newer(a: XTermRecord, b: XTermRecord): XTermRecord {
-  const first = a.at !== b.at ? a.at > b.at : JSON.stringify(a) >= JSON.stringify(b);
-  const [win, lose] = first ? [a, b] : [b, a];
-  return win.state === 'set' && lose.state === 'set' && win.added === undefined && lose.added !== undefined ? { ...win, added: lose.added } : win;
+  const [x, y] = [JSON.stringify(untimed(a)), JSON.stringify(untimed(b))];
+  const [win, lose] = (a.at !== b.at ? a.at > b.at : x >= y) ? [a, b] : [b, a];
+  const same = x === y;
+  const created = earliest(createdOf(win), createdOf(lose));
+  const written = win.added ?? (same ? lose.added : undefined);
+  const updated = same ? earliest(win.updated, lose.updated) : win.updated;
+  const core = untimed(win);
+  if (win.state === 'set' && win.added !== undefined && (created! < win.added || (same && lose.added !== undefined && lose.added !== win.added))) {
+    return timed({ ...core, at: win.at + 1 }, created, updated ?? asTime(win.at));
+  }
+  // 没写过、也没有更早的：照旧不写，免得把推出来的当成记下来的传出去
+  return timed(core, written === undefined && created === createdOf(win) ? undefined : created, updated);
 }
 
 /** 两边合在一起：每个词取改得晚的那一份（时间一样时两台电脑挑出来的也是同一份） */
@@ -434,11 +474,9 @@ const syncKey = (key: string): string => X_GLOSSARY.syncPrefix + hashString(key)
 /** 浏览器按"JSON 的字节数 + 键名"算。< 这类字符 Chrome 会转义成 6 个字节，往多里估 */
 const syncSize = (key: string, value: unknown): number => new TextEncoder().encode(JSON.stringify(value) ?? '').length + (JSON.stringify(value)?.match(/[<\u2028\u2029]/g)?.length ?? 0) * 5 + key.length;
 
-const undated = ({ added: _, ...rest }: XTermRecord): XTermRecord => rest;
-
 /**
  * 要往同步存储里写什么、删什么；放不下时新改的优先，left = 没放下的条数（都还在本机）。
- * 添加时间不和词抢地方：只差它没写上去的排在最后，带着它放不下就先不带，这两种都不算没放下。
+ * 创建、更新时间不和词抢地方：只差它们没写上去的排在最后，带着放不下就先不带，这两种都不算没放下。
  */
 export function planSync(items: XGlossaryState['items'], raw: Record<string, unknown>): { set: Record<string, XTermRecord>; remove: string[]; left: number } {
   const there = readSyncItems(raw);
@@ -456,13 +494,13 @@ export function planSync(items: XGlossaryState['items'], raw: Record<string, unk
   let left = 0;
   const todo = [...wanted]
     .filter(([, { key, r }]) => JSON.stringify(there[key]) !== JSON.stringify(r))
-    .map(([k, { key, r }]) => ({ k, r, dateOnly: !!there[key] && JSON.stringify(undated(there[key])) === JSON.stringify(undated(r)) }))
+    .map(([k, { key, r }]) => ({ k, r, dateOnly: !!there[key] && JSON.stringify(untimed(there[key])) === JSON.stringify(untimed(r)) }))
     .sort((a, b) => Number(a.dateOnly) - Number(b.dateOnly) || b.r.at - a.r.at);
   for (const { k, r, dateOnly } of todo) {
     const more = k in raw ? 0 : 1;
     const grow = (v: XTermRecord): number => syncSize(k, v) - (k in raw ? syncSize(k, raw[k]) : 0);
     const fits = (v: XTermRecord): boolean => bytes + grow(v) <= X_GLOSSARY.syncMaxBytes && count + more <= X_GLOSSARY.syncMaxItems;
-    const v = fits(r) ? r : !dateOnly && fits(undated(r)) ? undated(r) : undefined;
+    const v = fits(r) ? r : !dateOnly && fits(untimed(r)) ? untimed(r) : undefined;
     if (!v) {
       if (!dateOnly) left++;
       continue;

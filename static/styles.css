@@ -1086,14 +1086,20 @@ textarea.input {
 .xglossary-end {
   flex: 0 0 46px;
 }
-/* 来源和添加日期上下两行，正好和旁边的输入框一样高 */
-.xglossary-from {
-  flex: 0 0 84px;
+/* 来源、两个日期各占上下两行，正好和旁边的输入框一样高 */
+.xglossary-from,
+.xglossary-times {
+  flex: 0 0 38px;
   line-height: 1.25;
 }
-.xglossary-from > span {
-  display: block;
+.xglossary-times {
+  flex-basis: 108px;
+  min-width: 0;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+.xglossary-times > span {
+  display: block;
 }
 .danger-zone {
   border: 1px solid var(--no);
