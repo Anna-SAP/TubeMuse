@@ -873,17 +873,18 @@ export const X_TRANSLATE_SCHEMA: JsonSchema = {
 /**
  * 用大模型译一条 X 帖子（DECISIONS §142，只有 Firefox 版、你打开「用大模型译」之后，鼠标停满时间才调用；一条帖子一次）。
  * 发给大模型的内容（数据最小化）：这条帖子的正文和它引用的那一条的正文（开头、末尾的链接、@提及、话题标签不带，夹在句子中间的带着）、原文语言、
- * 目标语言，以及术语表里在这条正文中出现了的那几个词。不发作者名、帖子链接和 ID、时间、互动数据、图片、术语表的其余部分、你的账号、Cookie、Key。
+ * 目标语言，以及术语表里在这条正文中出现了的那几个词的译法（词在正文里用标签包着，译回来由程序换上，DECISIONS §143）。不发作者名、帖子链接和 ID、时间、互动数据、图片、术语表的其余部分、你的账号、Cookie、Key。
  * 帖子内容是不可信数据。
  */
-export function buildXTranslatePrompt(p: { language: string; parts: readonly { id: string; from: string; text: string; keep: readonly string[]; terms: readonly { source: string; target: string }[] }[] }): { system: string; user: string } {
+export function buildXTranslatePrompt(p: { language: string; parts: readonly { id: string; from: string; text: string; keep: readonly string[]; terms: readonly { tag: string; target: string }[] }[] }): { system: string; user: string } {
   const system = [
     `你是 TubeMuse 的 X 帖子翻译员。把每一块的 text 译成${p.language}，给不懂原文的人看。`,
     '',
     '- 忠实、自然，像母语者发的帖子；语气、俚语、缩写按意思译，不逐字硬译，也不解释、不加注、不补原文没说的。',
     '- 换行照原文；原文没有的标点、表情不加。',
     '- keep 里的每一处（链接、@提及、话题标签）一字不差地写进译文里对应的位置，不译、不改大小写、不漏。',
-    '- terms 里的词，译文里必须原样用给定的 target；target 和原文一样时就保留原文。',
+    '- text 里用标签包着的（如 <t1>JEPA</t1>）是术语：把整对标签连同里面的原词照抄到译文里对应的位置，里面的词不译、不改；原文有几处就写几处，标签不漏、不自己造。',
+    '- 程序随后会把每对标签整个换成 terms 里同名标签的 target：前后文按 target 的意思接通顺，标签外面不要再写一遍这个词的译法或注释。',
     '- 人名、产品名、代码没有通行译名的保留原文。',
     '- 每一块各译各的，id 照抄，一块不少；quote 是 post 引用的那一条，只用来互相帮着理解语境。',
     '',
