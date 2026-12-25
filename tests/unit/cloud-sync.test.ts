@@ -301,6 +301,52 @@ describe('之后的增删改', () => {
   });
 });
 
+describe('随机乱来', () => {
+  it('三个浏览器随机增删、断网、回话丢失、还原旧备份：恢复后都一样，最后一次删的没有回来', async () => {
+    for (let seed = 1; seed <= 12; seed++) {
+      drive = new FakeDrive();
+      let a = seed * 104_729;
+      const r = (n: number) => ((a = (a * 1103515245 + 12345) & 0x7fffffff), Math.floor((a / 0x7fffffff) * n) % n);
+      const all = ['A', 'B', 'C'].map((n) => new Browser(n));
+      for (const b of all) await b.enable();
+      let backup: [Browser, [string, unknown][]] | undefined;
+      for (let step = 0; step < 60; step++) {
+        const b = all[r(3)]!;
+        const v = V[r(4)]!;
+        const op = r(12);
+        if (op < 4) await b.save(v, `t${r(3)}`);
+        else if (op < 6) await b.remove(v);
+        else if (op === 6) await noteLocalChanges(b.ctx);
+        else if (op === 7) drive.offline = !drive.offline;
+        else if (op === 8) drive.loseNextWrite = true;
+        else if (op === 9 && !backup) backup = [b, structuredClone([...b.kv.data])];
+        else if (op === 10 && backup && step > 30) {
+          backup[0].kv.data.clear();
+          for (const [k, x] of backup[1]) backup[0].kv.data.set(k, x);
+          backup = undefined;
+        } else await b.sync();
+      }
+      drive.offline = false;
+      drive.loseNextWrite = false;
+      for (let i = 0; i < 3; i++) await both(...all);
+      const seen = await Promise.all(all.map((b) => stores.bili.read(b.kv)));
+      const text = (x: unknown) => JSON.stringify(x, (_k, y: unknown) => (y && typeof y === 'object' && !Array.isArray(y) ? Object.fromEntries(Object.entries(y).sort()) : y));
+      expect(seen.map(text)).toEqual(seen.map(() => text(seen[0])));
+      for (const b of all) expect((await b.state()).error).toBeUndefined();
+      const last = V[r(4)]!;
+      await all[0]!.save(last);
+      await both(...all);
+      await all[1]!.remove(last);
+      await both(...all);
+      for (const b of all) expect(await b.have()).not.toContain(last);
+      // 都一样以后就停：不会互相传个没完
+      drive.log.length = 0;
+      await both(...all);
+      expect(drive.log.filter((l) => / (POST|PATCH) /.test(l))).toEqual([]);
+    }
+  });
+});
+
 describe('换 Google 账号', () => {
   const setup = async (): Promise<Browser> => {
     const b = new Browser('Comet');
