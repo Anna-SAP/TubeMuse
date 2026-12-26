@@ -93,6 +93,33 @@ export async function xGlossary(t) {
   check(light.backgroundColor === 'rgb(255, 243, 163)' && dark.backgroundColor !== light.backgroundColor && light.same && dark.same, `深浅色各有各的底色，字色跟着正文：${light.backgroundColor} / ${dark.backgroundColor}`);
   check((await page.locator('mark').count()) === (await tip(X_TG.llm).locator('mark').count()), '底色只在浮层里，帖子原文没动');
   await page.screenshot({ path: join(shots, 'x-glossary-05-highlight.png') });
+  // TEMP-SHOTS
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1200, height: 900, deviceScaleFactor: 2, mobile: false });
+  for (const [name, bg, fg, old] of [['before', 'rgb(255, 255, 255)', '#0f1419', '1'], ['light', 'rgb(255, 255, 255)', '#0f1419', ''], ['dark', 'rgb(0, 0, 0)', '#e7e9ea', '']]) {
+    await page.evaluate(([b, f]) => { document.body.style.backgroundColor = b ?? ''; document.body.style.color = f ?? ''; }, [bg, fg]);
+    await page.waitForTimeout(500);
+    await away();
+    await page.waitForTimeout(300);
+    await text(X_TG.llm).hover();
+    await tip(X_TG.llm).locator('[data-tip-foot]').waitFor({ timeout: 5000 });
+    await tip(X_TG.llm).evaluate((el, was) => {
+      const body = /** @type {HTMLElement} */ (el.querySelector('.body'));
+      const mark = document.createElement('mark');
+      mark.textContent = '嵌入向量';
+      body.replaceChildren('我使用Google的EmbeddingGemma为生物医学，llama.cpp和medgemma 2构建了一个新的离线生物医学搜索应用程序。\n\n', mark, '模型仅使用 440M 活动参数，并在 Mac、Linux 和 Windows 上完全本地运行。 我还写了一份指南来帮助您自己构建它。');
+      /** @type {HTMLElement} */ (el.querySelector('.foot')).textContent = '英语 → 简体中文，Chrome 在本机译的 · 按术语表：embedding';
+      if (was) /** @type {HTMLElement} */ (el).style.cssText += '; border: 1px solid rgba(120, 134, 148, .4); padding: 10px 12px';
+    }, old);
+    const shot = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 82, clip: { x: 200, y: 0, width: 820, height: 330, scale: 1 } });
+    for (let i = 0; i * 3000 < shot.data.length; i++) console.log(`SHOT ${name} ${i} ${shot.data.slice(i * 3000, i * 3000 + 3000)}`);
+  }
+  await page.evaluate(() => { document.body.style.backgroundColor = ''; document.body.style.color = ''; });
+  await cdp.send('Emulation.clearDeviceMetricsOverride');
+  await cdp.detach();
+  await page.setViewportSize({ width: 1200, height: 900 });
+  await page.waitForTimeout(500);
+  await reads('大语言模型可以运行许多智能体。', '截完图');
   const boxOn = await tip(X_TG.llm).boundingBox();
   const askedOn = (await asked()).length;
   /** 设置页的开关拨到 on，等存好 */
