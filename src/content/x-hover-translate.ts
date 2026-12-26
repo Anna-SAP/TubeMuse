@@ -70,10 +70,14 @@ export interface HoverDeps {
   changed: () => void;
 }
 
+/**
+ * 浮层的样式。绿框（§147）是 .tip 自己的边，所以哪种状态都有；边 4 + 内边距 7 / 9 = 原来的边 1 + 内边距 10 / 12，
+ * 浮层大小、字的位置、什么时候开始滚动都和原来一样——改边的粗细时内边距跟着改。
+ */
 export const HOVER_CSS = `
-.tip { position: fixed; inset: auto; margin: 0; box-sizing: border-box; overflow-y: auto; padding: 10px 12px; border: 1px solid rgba(120, 134, 148, .4); border-radius: 12px; background: #fff; color: #0f1419; box-shadow: 0 4px 18px rgba(0, 0, 0, .18); font: 400 14px/1.6 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; cursor: auto; pointer-events: none; }
+.tip { position: fixed; inset: auto; margin: 0; box-sizing: border-box; overflow-y: auto; padding: 7px 9px; border: 4px solid #10893e; border-radius: 12px; background: #fff; color: #0f1419; box-shadow: 0 4px 18px rgba(0, 0, 0, .18); font: 400 14px/1.6 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; cursor: auto; pointer-events: none; }
 .tip[data-enter="all"], .tip[data-enter] button { pointer-events: auto; }
-:host([data-theme="dark"]) .tip { background: #16181c; color: #e7e9ea; }
+:host([data-theme="dark"]) .tip { border-color: #2ebd62; background: #16181c; color: #e7e9ea; }
 .tip p { margin: 0 0 6px; overflow-wrap: anywhere; }
 .tip p:last-child { margin-bottom: 0; }
 .tip .body { white-space: pre-line; }

@@ -110,3 +110,32 @@ export function xTranslatePage(cards = X_TR) {
 
 /** 「回复」预览会取一次那条回复自己的帖子页：给一页认不出会话数据的（预览照实写"原帖取不到"），别的路径不认 */
 export const xTranslateStatusPage = (/** @type {string} */ path) => (path === `/xpage/${X_TR.reply.user}/status/${X_TR.reply.id}` ? '<!doctype html><title>X</title>' : undefined);
+
+/** 浮层的绿框（DECISIONS §147）该是什么样：四条边一样粗、一样颜色 */
+export const X_TIP_FRAME = { light: '4px solid rgb(16, 137, 62)', dark: '4px solid rgb(46, 189, 98)' };
+/**
+ * 在页面里量一个浮层：四条边、圆角、有没有阴影；换回原来的 1 像素边和 10 / 12 内边距再量一遍（全高的、矮到要滚动的各一次），
+ * same = 浮层的位置和大小、每一样内容的位置和大小、能滚多远都没差。Firefox 那边整段当文字送进去跑，所以不能用外面的东西
+ */
+export function xTipFrame(/** @type {Element} */ el) {
+  const tip = /** @type {HTMLElement} */ (el);
+  const css = getComputedStyle(tip);
+  const frame = [...new Set(['top', 'right', 'bottom', 'left'].map((k) => ['width', 'style', 'color'].map((p) => css.getPropertyValue(`border-${k}-${p}`)).join(' ')))].join(' / ');
+  const { borderTopLeftRadius: radius } = css;
+  const shadow = css.boxShadow !== 'none';
+  const measure = () => {
+    const boxes = [tip, ...tip.querySelectorAll('*')].map((e) => e.getBoundingClientRect()).map((r) => [r.x, r.y, r.width, r.height].map((v) => Math.round(v * 100) / 100).join());
+    return [...boxes, tip.scrollHeight - tip.clientHeight].join(' ');
+  };
+  const was = tip.style.cssText;
+  const look = (/** @type {string} */ extra) => {
+    tip.style.cssText = `${was}; ${extra}`;
+    return measure();
+  };
+  const OLD = 'border-width: 1px; padding: 10px 12px;';
+  const same = look('') === look(OLD) && look('max-height: 48px') === look(`max-height: 48px; ${OLD}`);
+  tip.style.cssText = was;
+  return { frame, radius, shadow, same };
+}
+/** 量出来的对不对 */
+export const xTipFrameOk = (/** @type {ReturnType<typeof xTipFrame>} */ f, /** @type {'light' | 'dark'} */ theme = 'light') => f.frame === X_TIP_FRAME[theme] && f.radius === '12px' && f.shadow && f.same;

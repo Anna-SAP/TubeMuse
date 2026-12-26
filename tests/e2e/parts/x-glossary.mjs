@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { check, MOCK, shots } from '../harness.mjs';
-import { X_TG, X_TG_PATH } from '../x-translate-page.mjs';
+import { X_TG, X_TG_PATH, xTipFrame, xTipFrameOk } from '../x-translate-page.mjs';
 
 /** @param {import('../harness.mjs').Harness} t */
 export async function xGlossary(t) {
@@ -141,6 +141,8 @@ export async function xGlossary(t) {
   await page.keyboard.press('Enter');
   await form.locator('.err').filter({ hasText: '还没填译法' }).waitFor({ timeout: 3000 });
   check(true, '没填译法就按回车：说明缺什么，不收');
+  const frame = await tip(X_TG.llm).evaluate(xTipFrame);
+  check(xTipFrameOk(frame), `填着术语、有红字报错时，绿框照旧（DECISIONS §147）：${JSON.stringify(frame)}`);
   await page.keyboard.press('Tab');
   await page.keyboard.type('<b>代理程序</b>');
   check((await page.evaluate(() => /** @type {any} */ (window).__keys.length)) === 0, '在浮层里打的字，页面的快捷键一个都没收到');
