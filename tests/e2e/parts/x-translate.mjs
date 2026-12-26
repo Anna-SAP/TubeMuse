@@ -4,7 +4,7 @@
 // 测试用的 Chromium 里有 Translator 接口但下载不了语言包：在后台和设置页里换成假的（记下创建了几次、交来了什么文字）。
 import { join } from 'node:path';
 import { check, MOCK, shots } from '../harness.mjs';
-import { X_TR, X_TR_PATH, X_TR_REUSED } from '../x-translate-page.mjs';
+import { X_TR, X_TR_PATH, X_TR_REUSED, xTipFrame, xTipFrameOk } from '../x-translate-page.mjs';
 
 /** @param {import('../harness.mjs').Harness} t */
 export async function xTranslate(t) {
@@ -51,6 +51,11 @@ export async function xTranslate(t) {
   const away = () => page.mouse.move(1190, 1390);
   const layout = () => page.evaluate(() => JSON.stringify([...document.querySelectorAll('article')].map((el) => { const r = el.getBoundingClientRect(); return [r.top, r.height]; })));
   const before = { layout: await layout(), requests: requests.length };
+  /** 绿框（DECISIONS §147）：这个状态下四边都在，大小和里面的字没有因为它挪动 */
+  const framed = async (/** @type {{ el: string }} */ c, /** @type {string} */ state, /** @type {'light' | 'dark'} */ theme = 'light') => {
+    const f = await tip(c).evaluate(xTipFrame);
+    check(xTipFrameOk(f, theme), `绿框（${state}）：${JSON.stringify(f)}`);
+  };
 
   console.log('\n[X 悬停翻译：没停满就移开、快速划过 → 什么都不发生]');
   await text(X_TR.en).hover();
@@ -81,6 +86,7 @@ export async function xTranslate(t) {
   }, X_TR.en.el);
   check(box.beside && box.onScreen, `窗口宽时放在卡片右边，不盖正文：${JSON.stringify(box)}`);
   check((await layout()) === before.layout, '每张卡片的位置和高度都没变');
+  await framed(X_TR.en, '译好了');
   await page.screenshot({ path: join(shots, 'x-translate-01-tip.png') });
   const n = (await asked()).length;
   await away();
@@ -106,6 +112,7 @@ export async function xTranslate(t) {
   await part(X_TR.quote, 'post').waitFor({ timeout: 5000 });
   const q = (await tip(X_TR.quote).textContent()) ?? '';
   check(q.startsWith('正文【en→zh】This is a big deal.') && q.includes(`引用 @${X_TR.quote.quote.user}`) && q.includes('还没下载「日语 → 简体中文」') && !q.includes('引用された人'), `正文和引用分两段；引用那种语言没有语言包，单独说明：${q}`);
+  await framed(X_TR.quote, '分两段、有一段没译成');
 
   console.log('\n[X 悬停翻译：语言包没下载 → 照实说、不擅自下载 → 去设置页一键启用，有进度 → 回来就能译]');
   await context.addInitScript(() => {
@@ -130,6 +137,7 @@ export async function xTranslate(t) {
   await text(X_TR.ja).hover();
   await tip(X_TR.ja).locator('[data-tip-problem="need_download"]').waitFor({ timeout: 5000 });
   check((await sw.evaluate(() => /** @type {any} */ (globalThis).__tr.created)) === createdBefore, '悬停时没有创建翻译器（创建就会触发下载）');
+  await framed(X_TR.ja, '语言包没下载');
   const go = tip(X_TR.ja).getByRole('button', { name: '去设置页' });
   const at = await go.boundingBox();
   await page.mouse.move((at?.x ?? 0) + 5, (at?.y ?? 0) + 5, { steps: 4 });
@@ -165,6 +173,7 @@ export async function xTranslate(t) {
   await text(X_TR.slow).hover();
   await tip(X_TR.slow).waitFor({ timeout: 5000 });
   check(((await tip(X_TR.slow).textContent()) ?? '').includes('正在用本机翻译'), '还没译好时写着正在译');
+  await framed(X_TR.slow, '正在译');
   await text(X_TR.en).hover();
   await part(X_TR.en, 'post').waitFor({ timeout: 5000 });
   await sw.evaluate(() => /** @type {any} */ (globalThis).__tr.release());
@@ -193,8 +202,24 @@ export async function xTranslate(t) {
     return { below: p.top >= art.getBoundingClientRect().bottom, onScreen: p.left >= 0 && p.right <= innerWidth && p.bottom <= innerHeight };
   }, X_TR.quote.el);
   check(narrow.below && narrow.onScreen, `不盖卡片，整个在屏幕里：${JSON.stringify(narrow)}`);
+  await framed(X_TR.quote, '窄屏');
   await page.screenshot({ path: join(shots, 'x-translate-03-narrow.png') });
   await page.mouse.move(635, 1390);
+
+  console.log('\n[X 悬停翻译的绿框（DECISIONS §147）：X 换成深色 → 绿框换成亮一些的]');
+  await page.setViewportSize({ width: 1200, height: 1400 });
+  for (const [name, bg] of [['纯黑', 'rgb(0, 0, 0)'], ['暗蓝', 'rgb(21, 32, 43)']]) {
+    await page.evaluate((c) => (document.body.style.backgroundColor = c), bg);
+    await page.locator(`#${X_TR.quote.el} ${HOST}[data-theme="dark"]`).waitFor({ timeout: 5000 });
+    await away();
+    await text(X_TR.quote).hover();
+    await part(X_TR.quote, 'quote').waitFor({ timeout: 5000 });
+    await framed(X_TR.quote, `${name}主题`, 'dark');
+  }
+  await page.screenshot({ path: join(shots, 'x-translate-04-dark.png') });
+  await page.evaluate(() => (document.body.style.backgroundColor = ''));
+  await page.locator(`#${X_TR.quote.el} ${HOST}[data-theme="light"]`).waitFor({ timeout: 5000 });
+  await away();
 
   console.log('\n[X 悬停翻译：在设置里关掉 → 没有浮层，一个字都不译；徽章照旧]');
   await options.bringToFront();

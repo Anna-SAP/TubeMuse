@@ -3,7 +3,7 @@
 // 连点和移开都不重复问、迟到的不画到别的帖子上，推荐译法一键存进术语表后马上重译。不命中的帖子浮层和原来一样。翻译接口和大模型都是假的。
 import { join } from 'node:path';
 import { check, MOCK, shots } from '../harness.mjs';
-import { X_TS, X_TS_PATH, X_TR_REUSED, xSlangGate } from '../x-translate-page.mjs';
+import { X_TS, X_TS_PATH, X_TR_REUSED, xSlangGate, xTipFrame, xTipFrameOk } from '../x-translate-page.mjs';
 
 /** @param {import('../harness.mjs').Harness} t */
 export async function xSlang(t) {
@@ -117,6 +117,8 @@ export async function xSlang(t) {
   const means = block(X_TS.banger).locator('[data-tip-means]');
   await means.waitFor({ timeout: 5000 });
   check((await means.textContent()) === '<b>「Banger」</b>在这里是夸它非常出色' && (await means.locator('*').count()) === 0, `大模型的话只当文字：${await means.textContent()}`);
+  const frame = await tip(X_TS.banger).evaluate(xTipFrame);
+  check(xTipFrameOk(frame), `有俚语提醒和解释时，绿框照旧（DECISIONS §147）：${JSON.stringify(frame)}`);
   const told = (await block(X_TS.banger).textContent()) ?? '';
   check(told.includes('推荐译法：神作') && told.includes('claude-opus-5-6') && told.includes('$0.00') && told.includes('没有联网核实'), `推荐译法存之前就看得到，写明模型和花费：${told}`);
   check(llm().length === 1, `一共只问了一次：${llm().length}`);

@@ -19,7 +19,7 @@ import { SUNO_SONGS } from '../suno-pages.mjs';
 import { QQ_MUSIC_SONGS, qqMusicSongPath } from '../qqmusic-pages.mjs';
 import { X_ADS_HIDE, X_ADS_KEEP, X_ADS_PATH } from '../x-ads-page.mjs';
 import { X_POST_A, X_POST_PATHS } from '../x-post-pages.mjs';
-import { X_TG, X_TG_PATH, X_TR, X_TR_PATH } from '../x-translate-page.mjs';
+import { X_TG, X_TG_PATH, X_TR, X_TR_PATH, xTipFrame, xTipFrameOk } from '../x-translate-page.mjs';
 import { X_TL, X_TL_ALT, X_TL_ALT_PATH, X_TL_BARE, X_TL_BARE_PATH, X_TL_CONV, X_TL_CONV_PATH, X_TL_PATH } from '../x-timeline-pages.mjs';
 import { MUSE_APP_PATH, MUSE_MAIN_LAST, MUSE_THREADS, MUSE_VISIBLE, museThreadPath } from '../muse-pages.mjs';
 import { findFirefox } from './find-firefox.mjs';
@@ -1022,12 +1022,18 @@ try {
        return { text: t.textContent, body: [...t.querySelectorAll('.body')].map((x) => x.textContent), marks: [...t.querySelectorAll('.body mark')].map((x) => x.textContent), foot: t.querySelector('[data-tip-foot]')?.textContent ?? '', buttons: [...t.querySelectorAll('.terms button')].map((x) => x.textContent), html: t.querySelectorAll('i').length };`,
       { args: [el, css], timeout: 10_000, what: `${el} 的浮层里的 ${css}` },
     );
+  /** 绿框（DECISIONS §147）：和 Chrome 版一样 */
+  const xTrFramed = async (/** @type {string} */ el, /** @type {string} */ state) => {
+    const f = await b.exec(`return (${xTipFrame})(document.getElementById(arguments[0]).querySelector('[data-tubemuse="x-context"]').shadowRoot.querySelector('.tip'));`, [el]);
+    check(xTipFrameOk(f), `绿框（${state}）：${JSON.stringify(f)}`);
+  };
   const xTrTab = await openActiveTab(`${MOCK}${X_TR_PATH}`);
   await b.switchTo(xTrTab);
   await b.waitFor(`return !!document.getElementById(arguments[0])?.querySelector('[data-tubemuse="x-context"]')?.shadowRoot?.querySelector('.badge')?.textContent;`, { args: [X_TR.en.el], timeout: 15_000, what: '卡片上的徽章' });
   await b.hover(`#${X_TR.en.el} .text`);
   const xTrOff = await xTrTipOf(X_TR.en.el, '[data-tip-problem="llm_off"]');
   check(xTrOff.text.includes('用大模型译') && xTrOff.text.includes('去设置页') && !xTrOff.body.length, `浮层照实说明：${xTrOff.text}`);
+  await xTrFramed(X_TR.en.el, '「用大模型译」没打开');
   check(xTrAsks().length === 0, '「用大模型译」没打开：一个请求都没发');
   await closeTab(xTrTab);
 
@@ -1104,6 +1110,7 @@ try {
   check(!/<\/?t\d|LLM|agents/.test(xTgTip.body[0]), '译文里没有标签，也没有剩下没换的原词');
   check(xTgTip.foot.includes('大模型 claude-haiku-5-5 译的，$0.0') && !xTgTip.foot.includes('本机'), `写明是谁译的、花了多少：${xTgTip.foot}`);
   check(xTgTip.buttons.join('/') === '加术语/现有术语', `按钮：${xTgTip.buttons.join(' / ')}`);
+  await xTrFramed(X_TG.llm.el, '大模型译好了');
   check(xTrAsks().length === 1 && !xTrAsks()[0].body.includes(X_TG.llm.user) && !xTrAsks()[0].body.includes(X_TG.llm.id), '只发了一次；不带作者、帖子 ID');
   // 移到别的卡片上再回来：同一条用存着的
   await b.hover(`#${X_TG.broken.el} .text`);
