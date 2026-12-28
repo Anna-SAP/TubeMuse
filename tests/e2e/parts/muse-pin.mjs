@@ -168,7 +168,8 @@ export async function musePin(t) {
   await until((s) => s.shown && s.current.join() === T.yest.title, '这种写法也能换过去、列表还在');
   await panel.getByTestId('muse-help').evaluate((el) => (/** @type {HTMLDetailsElement} */ (el).open = true));
   await panel.getByTestId('muse-diag').click();
-  await panel.waitForFunction(() => /** @type {HTMLTextAreaElement | null} */ (document.querySelector('[data-testid="muse-diag-text"]'))?.value.includes('[固定会话列表]'), undefined, { timeout: 5000 });
+  // 侧边栏是和 muse-chats 那一部分共用的：框里还留着没选固定时生成的那一份，要等到新的
+  await panel.waitForFunction(() => /\[固定会话列表\] (?!没选固定)/.test(/** @type {HTMLTextAreaElement | null} */ (document.querySelector('[data-testid="muse-diag-text"]'))?.value ?? ''), undefined, { timeout: 5000 });
   const diag = await panel.getByTestId('muse-diag-text').inputValue();
   check(diag.includes('收起时还留在页面里') && diag.includes('Chats 按钮找到了') && ALL.every((x) => !diag.includes(x.title)), `页面结构摘要里写明固定的情况、Muse 的列表是怎么收起来的，没有任何标题（${diag.slice(diag.indexOf('[固定会话列表]')).split('\n').slice(0, 2).join(' / ')}）`);
 
