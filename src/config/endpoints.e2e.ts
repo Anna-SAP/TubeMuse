@@ -74,6 +74,9 @@ export const QQ_PAGES: readonly string[] = ['https://v.qq.com/', `${MOCK}/qq/`];
 /** e2e：本机 mock 的 /iqiyi/ 下是仿爱奇艺网页版的页面（播放页是 /iqiyi/v_<视频ID>.html） */
 export const IQIYI_PAGES: readonly string[] = ['https://www.iqiyi.com/', `${MOCK}/iqiyi/`];
 
+/** e2e：本机 mock 的 /mgtv/ 下是仿芒果TV网页版的页面（播放页是 /mgtv/b/<专辑ID>/<视频ID>.html） */
+export const MGTV_PAGES: readonly string[] = ['https://www.mgtv.com/', `${MOCK}/mgtv/`];
+
 /** e2e：本机 mock 的 /suno/ 下是仿 Suno 网页版的页面（底部播放条照 2026-12-05 实测的结构写；歌曲页是 /suno/song/<歌曲 ID>） */
 export const SUNO_PAGES: readonly string[] = ['https://suno.com/', `${MOCK}/suno/`];
 export const SUNO_SONG_BASE = `${MOCK}/suno/song/`;
@@ -112,6 +115,7 @@ function storySkipPages(): string[] {
     ...YOUKU_PAGES,
     ...QQ_PAGES,
     ...IQIYI_PAGES,
+    ...MGTV_PAGES,
     ...XYZ_PAGES,
     ...SUNO_PAGES,
     ...QQ_MUSIC_PAGES,

@@ -11,6 +11,7 @@ import { KUBB_AD_SECONDS, KUBB_EPISODE, KUBB_MOVIE, KUBB_SHOW } from '../kubb-pa
 import { YOUKU_EP1, YOUKU_EP4, YOUKU_SHOW } from '../youku-pages.mjs';
 import { QQ_AD_SECONDS, QQ_COVER, QQ_EP16, QQ_EP2, QQ_PREVIEW_SECONDS } from '../qq-pages.mjs';
 import { IQIYI_AD_SECONDS, IQIYI_EP1, IQIYI_EP2, IQIYI_PAUSE_AD_SECONDS, IQIYI_PREVIEW_SECONDS } from '../iqiyi-pages.mjs';
+import { MGTV_ALBUM, MGTV_EP1, MGTV_EP2, MGTV_MID_AD_SECONDS, MGTV_PREVIEW_SECONDS } from '../mgtv-pages.mjs';
 import { SHORT_A, SHORT_B, SHORTS_STALE_WATCH_SECONDS } from '../shorts-pages.mjs';
 import { X_FEED_POST, X_GIF_POST, X_POST, X_TEXT_POST } from '../x-pages.mjs';
 import { XHS_L1, XHS_L2, XHS_L3, XHS_LATEST, XHS_N1, XHS_N2, XHS_N3, XHS_N4, XHS_PINNED, XHS_THEIRS, XHS_UID, XHS_V1 } from '../xhs-pages.mjs';
@@ -2735,6 +2736,142 @@ export async function clips(t) {
     `爱奇艺页面上 TubeMuse 没有发出任何请求（只有页面自己取的视频）${iqPageReqs.length ? `：${[...new Set(iqPageReqs.map((r) => r.path))].join(', ')}` : ''}`,
   );
   await iq.close();
+  await panel.bringToFront();
+
+  // ───────────────────────── 芒果TV：片段录制 ─────────────────────────
+  console.log('\n[芒果TV：首页说明要打开播放页；播放页认得出；片头广告（播放器另外放、正片还没放进页面）时照实说在等广告，不能录也不能截]');
+  const mgReqStart = requests.length;
+  const [mg] = await Promise.all([context.waitForEvent('page'), panel.evaluate((url) => /** @type {any} */ (globalThis).chrome.tabs.create({ url, active: true }), `${MOCK}/mgtv/`)]);
+  mg.on('pageerror', (e) => consoleErrors.push(`mgtv pageerror: ${e.message}`));
+  await mg.waitForLoadState('domcontentloaded');
+  await mg.evaluate(() => /** @type {any} */ (window).__previewReady);
+  await panel.bringToFront();
+  await panel.getByRole('tab', { name: '片段', exact: true }).click();
+  const backToMg = () =>
+    panel.evaluate(async () => {
+      const c = /** @type {any} */ (globalThis).chrome;
+      const [t] = (await c.tabs.query({})).filter((/** @type {any} */ x) => String(x.url).includes('/mgtv/'));
+      await c.tabs.update(t.id, { active: true });
+    });
+  await backToMg();
+  await clipStatus.filter({ hasText: '不是芒果TV的播放页' }).waitFor({ timeout: 10000 });
+  check(
+    (await panel.getByTestId('clip-unsupported').count()) === 0 && (await panel.getByTestId('clip-start').count()) === 0,
+    `芒果TV首页上（顶上的预览在自动播放，${MGTV_PREVIEW_SECONDS} 秒）：说明要打开播放页，不提供录制；预览不当成能录的视频`,
+  );
+  await mg.goto(`${MOCK}/mgtv/b/${MGTV_ALBUM}/${MGTV_EP1.id}.html${MGTV_EP1.query}`);
+  await mg.evaluate(() => /** @type {any} */ (window).__ready);
+  await backToMg();
+  await clipStatus.filter({ hasText: '正在放片头广告，正片还没出来' }).waitFor({ timeout: 10000 });
+  check(
+    ((await panel.getByTestId('clip-title').textContent()) ?? '') === MGTV_EP1.title && (await panel.getByTestId('clip-start').count()) === 0 && (await panel.getByTestId('clip-capture').count()) === 0,
+    `用户举的播放页（/b/${MGTV_ALBUM}/${MGTV_EP1.id}.html）认得出，标题带集数（"${MGTV_EP1.title}"）；片头广告放着时照实说在等广告，没有拿广告的 <video> 当正片`,
+  );
+  await mg.evaluate(() => /** @type {any} */ (window).__endPreroll());
+  await clipStatus.filter({ hasText: '可以开始录制' }).waitFor({ timeout: 10000 });
+  const mgNote = (await panel.getByTestId('clip-no-burn').textContent()) ?? '';
+  check(
+    mgNote.includes('弹幕') && mgNote.includes('等广告放完才能开始录') && mgNote.includes('别的广告认不出来') && mgNote.includes('DRM') && mgNote.includes('会员内容没有核实') && (await panel.getByTestId('clip-burn').count()) === 0,
+    '片头广告放完就能录；界面写明弹幕不会录进去、哪些广告认得出、受版权保护的片子录不了、会员内容没有核实',
+  );
+
+  console.log('\n[芒果TV：录制 → 片中广告前的倒计时照常录 → 片中广告（另一个 <video>）时自动暂停 → 广告放完接着录 → 保存]');
+  /** 对放正片的那个 <video>（v）做点什么 */
+  const onMgMain = (/** @type {string} */ code) => mg.evaluate(`(() => { const v = window.__main(); ${code} })()`);
+  const mgAppBefore = await mg.evaluate(() => /** @type {HTMLElement} */ (document.getElementById('app')).outerHTML);
+  await panel.getByTestId('clip-start').click();
+  await clipStatus.filter({ hasText: '正在录制' }).waitFor({ timeout: 10000 });
+  await mg.waitForTimeout(1500);
+  await mg.evaluate(() => /** @type {any} */ (window).__midCountdown());
+  await mg.waitForTimeout(700);
+  check(((await clipStatus.textContent()) ?? '').includes('正在录制'), '片中广告前的倒计时（正片还在放）：照常录');
+  await mg.evaluate(() => /** @type {any} */ (window).__midroll());
+  await clipStatus.filter({ hasText: '广告中' }).waitFor({ timeout: 10000 });
+  const mgAtAd = await recordedSec();
+  const mgPosAtAd = await onMgMain('return v.currentTime;');
+  await panel.getByTestId('clip-capture').click();
+  await panel.getByRole('alert').filter({ hasText: '正在播广告' }).waitFor({ timeout: 5000 });
+  await mg.waitForTimeout(2500);
+  check(
+    (await recordedSec()) === mgAtAd && ((await clipStatus.textContent()) ?? '').includes('广告中') && (await panel.getByTestId('clip-capture-saved').count()) === 0 && (await onMgMain('return v.currentTime;')) === mgPosAtAd,
+    `片中广告（${MGTV_MID_AD_SECONDS} 秒，播放器另外放的）期间录制等着、不计时，也不截图；没去动正片和广告`,
+  );
+  await mg.evaluate(() => /** @type {any} */ (window).__endMidroll());
+  await clipStatus.filter({ hasText: '正在录制' }).waitFor({ timeout: 10000 });
+  await mg.waitForTimeout(1500);
+  const [mgDl] = await Promise.all([mg.waitForEvent('download', { timeout: 15000 }), panel.getByTestId('clip-stop').click()]);
+  const mgName = mgDl.suggestedFilename();
+  check(mgName.startsWith(`${MGTV_EP1.title}_00m0`) && /_00m\d\ds-00m\d\ds\.(mp4|webm)$/.test(mgName), `停止后保存，文件名用片名、集数与起止时间：${mgName}`);
+  const mgClip = await analyzeClip(mg, /** @type {string} */ (await mgDl.path()));
+  await panel.getByTestId('clip-log').filter({ hasText: mgName }).waitFor({ timeout: 5000 });
+  const mgLog = (await clipLog())[0];
+  check(
+    container(mgClip.head) === mgName.split('.').pop() && mgClip.duration > 3 && mgClip.duration < 7 && mgClip.rms > 0.02,
+    `录到了正片的声音，中间那段广告没有录进去（成片 ${mgClip.duration.toFixed(1)} 秒，响度 ${mgClip.rms.toFixed(3)}）`,
+  );
+  check(
+    mgLog?.site === 'mgtv' && mgLog.videoId === MGTV_EP1.id && mgLog.title === MGTV_EP1.title && mgLog.url === `${MOCK}/mgtv/b/${MGTV_ALBUM}/${MGTV_EP1.id}.html` && ((await panel.getByTestId('clip-log').textContent()) ?? '').includes('芒果TV · '),
+    `"最近录过的片段"标出芒果TV；链接只留播放页，来源标记（fpa、lastp）去掉：${mgLog?.url}`,
+  );
+  check((await mg.evaluate(() => /** @type {HTMLElement} */ (document.getElementById('app')).outerHTML)) === mgAppBefore, '录制没有往芒果TV页面里加任何元素');
+  await panel.getByRole('button', { name: '释放内存' }).click();
+
+  console.log('\n[芒果TV：播放 / 暂停、秒级前进 / 后退；广告时不跳、不叫正片播放]');
+  await playPauseWorks(mg, 'window.__main()', '芒果TV');
+  await onMgMain('v.pause(); v.currentTime = 12;');
+  await mg.waitForFunction(() => !(/** @type {any} */ (window).__main().seeking), null, { timeout: 5000 });
+  await panel.getByTestId('clip-jump-step').selectOption('5');
+  await panel.getByTestId('clip-jump-back').click();
+  await mg.waitForFunction(() => Math.abs(/** @type {any} */ (window).__main().currentTime - 7) < 0.1, null, { timeout: 5000 });
+  await panel.getByTestId('clip-jump-forward').click();
+  await mg.waitForFunction(() => Math.abs(/** @type {any} */ (window).__main().currentTime - 12) < 0.1, null, { timeout: 5000 });
+  check((await onMgMain('return v.paused;')) === true, '后退 5 秒、前进 5 秒：跳的是正片，停着的还停着');
+  await mg.evaluate(() => /** @type {any} */ (window).__midroll());
+  await panel.getByTestId('clip-jump-forward').click();
+  await panel.getByRole('alert').filter({ hasText: '等广告放完再前进' }).waitFor({ timeout: 5000 });
+  await playButton.filter({ hasText: '播放' }).click();
+  await panel.getByRole('alert').filter({ hasText: '播放器另外放的' }).waitFor({ timeout: 5000 });
+  check((await onMgMain('return v.paused && Math.abs(v.currentTime - 12) < 0.1;')) === true, '片中广告时：不跳、不叫正片播放（不替你绕过广告），都说明原因');
+  await panel.getByTestId('clip-jump-step').selectOption('60');
+  await mg.evaluate(() => /** @type {any} */ (window).__endMidroll());
+
+  console.log('\n[芒果TV：换一集时这一段自动结束并保存；暂停广告不挡截图；受版权保护的正片录不了、截不了，说明原因]');
+  await panel.getByTestId('clip-start').click();
+  await clipStatus.filter({ hasText: '正在录制' }).waitFor({ timeout: 10000 });
+  await mg.waitForTimeout(1500);
+  const [mgSwitchDl] = await Promise.all([mg.waitForEvent('download', { timeout: 10000 }), mg.evaluate(() => /** @type {any} */ (window).__nextEpisode())]);
+  await panel.getByTestId('clip-ready').filter({ hasText: '切到了别的视频' }).waitFor({ timeout: 5000 });
+  await panel.getByTestId('clip-log').filter({ hasText: mgSwitchDl.suggestedFilename() }).waitFor({ timeout: 5000 });
+  check(mgSwitchDl.suggestedFilename().startsWith(`${MGTV_EP1.title}_`) && (await clipLog())[0]?.videoId === MGTV_EP1.id, `换集时自动结束并保存，记在开录时那一集名下：${mgSwitchDl.suggestedFilename()}`);
+  await panel.getByTestId('clip-title').filter({ hasText: MGTV_EP2.title }).waitFor({ timeout: 10000 });
+  await panel.getByRole('button', { name: '释放内存' }).click();
+  await useFramedVideo(mg, '#mgtv-player-wrap .mango-kernel-layer video');
+  await mg.evaluate(() => /** @type {any} */ (window).__pauseWithAd());
+  await clipStatus.filter({ hasText: '可以开始录制' }).waitFor({ timeout: 5000 });
+  const mgShot = await capture();
+  const mgPng = await readPng(/** @type {string} */ (await mgShot.path()), mg);
+  check(
+    mgShot.suggestedFilename().startsWith(`${MGTV_EP2.title}_00-00-0`) && mgPng.width === 720 && mgPng.height === 1280 && mgPng.left[0] > 150 && mgPng.right[2] > 150,
+    `暂停广告弹着时照样能 Capture，截的是正片这一帧，按视频的真实尺寸：${mgShot.suggestedFilename()}（${mgPng.width}×${mgPng.height}）`,
+  );
+  await mg.evaluate(() => /** @type {any} */ (window).__closePauseAd());
+  const mgProtected = await mg.evaluate(() => /** @type {any} */ (window).__protect());
+  const mgSeqProtected = await captureSeq();
+  await panel.getByTestId('clip-capture').click();
+  await panel.getByRole('alert').filter({ hasText: '浏览器不允许截图' }).waitFor({ timeout: 5000 });
+  await panel.getByTestId('clip-start').click();
+  await panel.getByRole('alert').filter({ hasText: '浏览器不允许录制' }).waitFor({ timeout: 5000 });
+  check(
+    mgProtected === true && (await captureSeq()) === mgSeqProtected && (await panel.getByTestId('clip-live').count()) === 0 && ((await panel.locator('.clips').textContent()) ?? '').includes('不会绕过'),
+    '受版权保护的正片：不截图、不让开始录制，片段页写明原因，不绕过',
+  );
+  check((await mg.evaluate(() => /** @type {any} */ (window).__nativeClicks)) === 0, '全程没有点到芒果TV自己的任何东西');
+  const mgPageReqs = requests.slice(mgReqStart).filter((r) => String(r.headers.referer ?? '').startsWith(`${MOCK}/mgtv/`));
+  check(
+    mgPageReqs.every((r) => r.method === 'GET' && (r.path.startsWith('/mgtv/') || r.path === '/favicon.ico')),
+    `芒果TV页面上 TubeMuse 没有发出任何请求（只有页面自己取的视频）${mgPageReqs.length ? `：${[...new Set(mgPageReqs.map((r) => r.path))].join(', ')}` : ''}`,
+  );
+  await mg.close();
   await panel.bringToFront();
 
   // ───────────────────────── YouTube Shorts：片段录制 ─────────────────────────
