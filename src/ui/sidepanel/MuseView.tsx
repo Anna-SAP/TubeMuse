@@ -10,14 +10,17 @@ import { MUSE_CHATS } from '../../config/defaults';
 import { civilDayKey } from '../../core/lunar';
 import {
   MUSE_CHATS_MSG,
+  MUSE_PIN_MSG,
   MUSE_ROLE_TEXT,
   museChatList,
   museChatUrl,
   museChatsToRead,
   museDateText,
   museOneLine,
+  sanitizeMusePinState,
   sanitizeMuseTabState,
   type MuseChatRow,
+  type MusePinState,
   type MuseTabState,
 } from '../../core/muse-chats';
 import { dayKey, formatClockIn, formatDateTime, formatRelative } from '../../core/time';
@@ -205,6 +208,48 @@ function TabStatus({ tab }: { tab: MuseTabState | null | undefined }) {
   );
 }
 
+/** 选了「固定」之后，当前这个标签页里固定住了没有（没固定住时说清楚为什么、怎么办） */
+function pinText(pin: MusePinState | null | undefined, onMuse: boolean): string {
+  if (!onMuse) return '已选固定：打开 muse.ai 的标签页就会生效；它要是在扩展更新之前就开着，刷新一下。';
+  if (!pin) return '这一页还没固定住：刷新一下 muse.ai 的页面。';
+  switch (pin.status) {
+    case 'pinned':
+      return `已固定：主聊天和 ${pin.count} 个旁聊一直列在页面左侧，对话区往右让开了。`;
+    case 'cover':
+      return `已固定，但没能让对话区让开：列表盖住了它左边一部分。把窗口拉宽试试；还是盖着，就点最下面的"生成页面结构摘要"发给开发者。`;
+    case 'empty':
+      return '已固定，但还没读到过会话：在 muse.ai 上点一次 Chats，读到后会一直列在左侧。';
+    case 'native':
+      return 'Muse 自己的会话列表现在就常驻在页面上，没有另放一份。';
+    case 'off':
+      return '正在生效…';
+  }
+}
+
+/** 单选：muse.ai 左侧的会话列表要不要固定（2026-12-28，用户要求，DECISIONS §148） */
+function PinChoice({ enabled, pinned, pin, onMuse }: { enabled: boolean; pinned: boolean; pin: MusePinState | null | undefined; onMuse: boolean }) {
+  const set = (pinList: boolean) => void stores.settings.update(appCtx().kv, appCtx().locker, (s) => ({ ...s, museChats: { ...s.museChats, pinList } }));
+  return (
+    <fieldset class="muse-pin" data-testid="muse-pin" disabled={!enabled}>
+      <legend>muse.ai 左侧的会话列表</legend>
+      <label class="inline">
+        <input type="radio" name="muse-pin" data-testid="muse-pin-off" checked={!pinned} onChange={() => set(false)} />
+        不固定（点 Chats 才出现）
+      </label>
+      <label class="inline">
+        <input type="radio" name="muse-pin" data-testid="muse-pin-on" checked={pinned} onChange={() => set(true)} />
+        固定，一直显示
+      </label>
+      {enabled && pinned && (
+        <p class="muted small" data-testid="muse-pin-status" data-status={onMuse ? (pin?.status ?? 'none') : 'away'}>
+          {pinText(pin, onMuse)}
+          搜索、新建、改名还在 Muse 自己的列表里（点 Chats）；新开的旁聊，等那个列表再打开一次就会补进来。
+        </p>
+      )}
+    </fieldset>
+  );
+}
+
 interface Walk {
   running: boolean;
   done: number;
@@ -219,6 +264,8 @@ export function MuseView() {
   const state = useStore(stores.museChats);
   const { tabId, state: rawTab } = useActiveTabState<unknown>(MUSE_CHATS_MSG.getState, MUSE_CHATS_MSG.state);
   const tab = rawTab === undefined || rawTab === null ? rawTab : (sanitizeMuseTabState(rawTab) ?? null);
+  const { state: rawPin } = useActiveTabState<unknown>(MUSE_PIN_MSG.getState, MUSE_PIN_MSG.state);
+  const pin = rawPin === undefined || rawPin === null ? rawPin : (sanitizeMusePinState(rawPin) ?? null);
   const todayKey = civilDayKey(useToday());
   const [walk, setWalk] = useState<Walk>();
   const stop = useRef(false);
@@ -295,6 +342,7 @@ export function MuseView() {
         Muse（muse.ai）里的主聊天和全部旁聊，按更新时间从新到旧；今天更新过的显示为蓝色。内容是你开着 muse.ai 时 TubeMuse 从页面上读到、记在本机的：左侧栏里的列表和日期，以及你打开过的聊天的最后一条消息。不向 Muse 发任何请求，不会替你发消息、新建或删除聊天。
       </p>
       {!enabled && <Notice kind="warn">Muse 聊天列表已在设置里关闭（设置页"24. Muse 聊天列表"）。打开后才会在 muse.ai 上读列表；下面是之前记下的。</Notice>}
+      <PinChoice enabled={enabled} pinned={settings.museChats.pinList} pin={pin} onMuse={!!tab} />
       {enabled && <TabStatus tab={tab} />}
 
       <h3 class="bili-heading" data-testid="muse-count" data-count={list.sideCount}>

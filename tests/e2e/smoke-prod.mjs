@@ -64,6 +64,7 @@ try {
         { js: 'content-suno.js', matches: 'https://suno.com/*', world: 'ISOLATED' },
         { js: 'content-qqmusic.js', matches: 'https://y.qq.com/*', world: 'ISOLATED' },
         { js: 'content-muse.js', matches: 'https://muse.ai/*', world: 'ISOLATED' },
+        { js: 'content-muse-pin.js', matches: 'https://muse.ai/*', world: 'ISOLATED' },
         { js: 'content-xcontext.js', matches: 'https://x.com/*', world: 'ISOLATED' },
         { js: 'content-voice-swap.js', matches: 'https://www.youtube.com/*,https://www.xiaohongshu.com/*,https://www.rednote.com/*,https://x.com/*,https://www.kubb.tv/*,https://www.instagram.com/*,https://www.douyin.com/*,https://www.bilibili.com/*,https://v.youku.com/*,https://v.qq.com/*', world: 'ISOLATED' },
       ]),

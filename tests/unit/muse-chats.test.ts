@@ -2,7 +2,7 @@
 // 列表的顺序 / 日期格式 / "今天更新"、"亲眼看到新消息"的判断、设置与导出清空；日期后面的时刻 HH:MM（DECISIONS §117）；
 // 播放器上的时间（"0:00"）不当成最后一条（DECISIONS §119）。
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_SETTINGS, MUSE_CHATS } from '../../src/config/defaults';
+import { DEFAULT_SETTINGS, MUSE_CHATS, MUSE_PIN } from '../../src/config/defaults';
 import {
   MUSE_MAIN_ID,
   MuseTailWatch,
@@ -23,6 +23,8 @@ import {
   museMessageBody,
   museMessageLabel,
   museOneLine,
+  musePinRows,
+  musePinWidth,
   museUnlinkedId,
   museUpdated,
   parseMuseDate,
@@ -30,6 +32,7 @@ import {
   parseMuseTime,
   readMuseRow,
   sanitizeMuseChatsState,
+  sanitizeMusePinState,
   sanitizeMuseTabState,
   type MuseChatsState,
   type MuseSnapshot,
@@ -1004,8 +1007,9 @@ describe('Muse 聊天：存储、设置、导出与清空', () => {
 
   it('设置：默认开着；旧的存储里没有这一项时补上默认值', () => {
     expect(DEFAULT_SETTINGS.museChats.enabled).toBe(true);
-    expect(mergeSettings({}).museChats).toEqual({ enabled: true });
-    expect(mergeSettings({ museChats: { enabled: false } }).museChats).toEqual({ enabled: false });
+    expect(mergeSettings({}).museChats).toEqual({ enabled: true, pinList: false });
+    expect(mergeSettings({ museChats: { enabled: false } }).museChats).toEqual({ enabled: false, pinList: false });
+    expect(mergeSettings({ museChats: { enabled: true, pinList: true } }).museChats).toEqual({ enabled: true, pinList: true });
   });
 
   function context(): AppContext {
@@ -1034,5 +1038,87 @@ describe('Muse 聊天：存储、设置、导出与清空', () => {
     expect(Object.keys((await stores.museChats.read(ctx.kv)).chats).sort()).toEqual([B, MUSE_MAIN_ID].sort());
     await clearAll(ctx);
     expect(await stores.museChats.read(ctx.kv)).toEqual(emptyMuseChatsState());
+  });
+});
+
+describe('固定在 muse.ai 左侧的会话列表（DECISIONS §148）', () => {
+  const plain = (title: string) => ({ link: [title], extra: [] });
+  const titles = (s: MuseChatsState) => musePinRows(s).map((r) => r.title);
+
+  it('顺序和 Muse 自己的列表一样（不按日期重排），不含主聊天；只读到标题的也列，标着没有网址', () => {
+    const s = merge(emptyMuseChatsState(), { rows: [plain('甲'), row(B, '乙', '今天'), plain('丙')] });
+    expect(musePinRows(s)).toEqual([
+      { key: museUnlinkedId('甲'), title: '甲', nth: 0, unlinked: true },
+      { key: B, title: '乙', nth: 0, unlinked: false },
+      { key: museUnlinkedId('丙'), title: '丙', nth: 0, unlinked: true },
+    ]);
+    expect(musePinRows(emptyMuseChatsState())).toEqual([]);
+  });
+
+  it('同名的分得清是第几个', () => {
+    const s = merge(emptyMuseChatsState(), { rows: [plain('同名'), plain('甲'), plain('同名')] });
+    expect(musePinRows(s).map((r) => [r.title, r.nth])).toEqual([
+      ['同名', 0],
+      ['甲', 0],
+      ['同名', 1],
+    ]);
+  });
+
+  it('不在 Muse 列表里了的不列；没读到标题的不列；列表没展开完时，没显示出来的照列在后面', () => {
+    let s = merge(emptyMuseChatsState(), { rows: [row(A, '甲'), row(B, '乙')] });
+    s = merge(s, { rows: [row(B, '乙')] });
+    expect(titles(s)).toEqual(['乙']);
+    // 只从网址知道的（还没有标题）
+    s = merge(s, { conversation: { id: C, text: '一句', how: 'label' } });
+    expect(titles(s)).toEqual(['乙']);
+    s = merge(merge(emptyMuseChatsState(), { rows: [row(A, '甲'), row(B, '乙')] }), { rows: [row(B, '乙')], more: true });
+    expect(titles(s)).toEqual(['乙', '甲']);
+  });
+
+  it('列表里有的行没对上会话 ID 时，以前按会话 ID 记下、这一次没见着的（改了名或删了）不列出来重复一遍', () => {
+    let s = merge(emptyMuseChatsState(), { rows: [row(A, '旧名'), row(B, '乙')] });
+    s = merge(s, { rows: [plain('新名'), plain('乙')] });
+    expect(titles(s)).toEqual(['新名', '乙']);
+  });
+
+  it('列表点了就收起来：靠"按下的是哪一行"把标题和会话 ID 对上，位置、日期照旧，不多出一条', () => {
+    let s = merge(emptyMuseChatsState(), { rows: [plain('甲'), { link: ['乙', '12月14日'], extra: [] }, plain('丙')] });
+    s = merge(s, { conversation: { id: B, text: '一句', how: 'label' }, linked: { id: B, title: '乙', index: 1 } });
+    expect(musePinRows(s)).toEqual([
+      { key: museUnlinkedId('甲'), title: '甲', nth: 0, unlinked: true },
+      { key: B, title: '乙', nth: 0, unlinked: false },
+      { key: museUnlinkedId('丙'), title: '丙', nth: 0, unlinked: true },
+    ]);
+    expect(s.chats[B]).toMatchObject({ title: '乙', sideDay: '2026-12-14', last: { text: '一句' } });
+    // 再交一遍什么都不变；之后列表再打开，靠标题认回来
+    expect(merge(s, { linked: { id: B, title: '乙', index: 1 } })).toBe(s);
+    expect(musePinRows(merge(s, { rows: [plain('乙'), plain('甲'), plain('丙')] })).map((r) => r.key)).toEqual([B, museUnlinkedId('甲'), museUnlinkedId('丙')]);
+  });
+
+  it('同名的几个里，对上的是按下的那一行', () => {
+    let s = merge(emptyMuseChatsState(), { rows: [plain('同名'), plain('同名')] });
+    s = merge(s, { linked: { id: B, title: '同名', index: 1 } });
+    expect(musePinRows(s).map((r) => [r.key, r.nth])).toEqual([
+      [museUnlinkedId('同名'), 0],
+      [B, 1],
+    ]);
+  });
+
+  it('交来的 linked 也要校验：主聊天、不像会话 ID 的、没有标题的不要', () => {
+    for (const linked of [{ id: MUSE_MAIN_ID, title: '甲', index: 0 }, { id: '../x', title: '甲', index: 0 }, { id: A, title: ' ', index: 0 }, 'x']) expect(parseMuseSnapshot({ linked })).toBeUndefined();
+    expect(parseMuseSnapshot({ linked: { id: A, title: '甲', index: -3 } })?.linked).toEqual({ id: A, title: '甲', index: 0 });
+  });
+
+  it('那一列的宽度：宽窗口到顶，窄窗口按比例收，不会窄到看不见', () => {
+    expect(musePinWidth(1400)).toBe(MUSE_PIN.maxWidth);
+    expect(musePinWidth(444)).toBe(160);
+    expect(musePinWidth(200)).toBe(MUSE_PIN.minWidth);
+  });
+
+  it('固定脚本告诉侧边栏的状态也洗一遍', () => {
+    expect(sanitizeMusePinState({ status: 'pinned', count: 8, x: 1 })).toEqual({ status: 'pinned', count: 8 });
+    expect(sanitizeMusePinState({ status: 'cover', count: -1 })).toEqual({ status: 'cover', count: 0 });
+    expect(sanitizeMusePinState({ status: 'nope', count: 1 })).toBeUndefined();
+    expect(sanitizeMusePinState(null)).toBeUndefined();
   });
 });

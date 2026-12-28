@@ -23,6 +23,7 @@ import { emails } from './parts/emails.mjs';
 import { favorites } from './parts/favorites.mjs';
 import { muse } from './parts/muse.mjs';
 import { museChats } from './parts/muse-chats.mjs';
+import { musePin } from './parts/muse-pin.mjs';
 import { qqmusic } from './parts/qqmusic.mjs';
 import { settings } from './parts/settings.mjs';
 import { story } from './parts/story.mjs';
@@ -41,7 +42,7 @@ import { xTranslate } from './parts/x-translate.mjs';
 import { xyz } from './parts/xyz.mjs';
 
 /** @type {Record<string, (t: import('./harness.mjs').Harness) => Promise<void>>} */
-const PARTS = { core, subtitles, clips, emails, muse, 'muse-chats': museChats, settings, xyz, dub, 'dub-full': dubFull, 'cloud-sync': cloudSync, story, bili, suno, qqmusic, favorites, today, 'voice-swap': voiceSwap, 'x-context': xContext, 'x-ads': xAds, 'x-post': xPost, 'x-translate': xTranslate, 'x-glossary': xGlossary, 'x-slang': xSlang, 'x-author': xAuthor, 'x-save': xSave };
+const PARTS = { core, subtitles, clips, emails, muse, 'muse-chats': museChats, 'muse-pin': musePin, settings, xyz, dub, 'dub-full': dubFull, 'cloud-sync': cloudSync, story, bili, suno, qqmusic, favorites, today, 'voice-swap': voiceSwap, 'x-context': xContext, 'x-ads': xAds, 'x-post': xPost, 'x-translate': xTranslate, 'x-glossary': xGlossary, 'x-slang': xSlang, 'x-author': xAuthor, 'x-save': xSave };
 /** @type {Record<string, string[]>} */
 const SHARDS = JSON.parse(readFileSync(new URL('./shards.json', import.meta.url), 'utf8'));
 

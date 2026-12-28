@@ -7,6 +7,7 @@
 // 红线：不发任何网络请求（不调 Muse 的接口）、不往页面写任何东西（一个元素都不加）、不点击或模拟点击 Muse 的任何按钮
 // （不会替你发消息、新建 / 删除 / 归档旁聊，也不替你点"显示更多"）、不碰输入框、不碰 Cookie / 页面存储 / 登录状态、
 // 不直接写扩展存储（构建时检查）。读到的东西交给扩展后台，校验后只记在本机。
+// 「固定会话列表」（2026-12-28，DECISIONS §148）要往页面里放一列、替你点两下，那是另一个脚本（muse-pin.ts）：只在你选了「固定」时工作，这一个照旧只读。
 // 注意：登录后的页面结构没法在开发时实测（要用你的账号），下面认列表和消息的办法是照公开的界面文案和网址规则写的、一层一层退着试；
 // 认不出来时侧边栏会照实说，并能给出一份不含聊天内容的页面结构摘要供排查。
 
@@ -27,6 +28,7 @@ import {
   type MuseSnapshot,
   type MuseTabState,
 } from '../core/muse-chats';
+import { chain, CLICKABLE, COMPOSER, museShared, NAV, ownText, SIDE_HEADING, skeleton, squash, UUID } from './muse-dom';
 
 let enabled: boolean = DEFAULT_SETTINGS.museChats.enabled;
 let dead = false;
@@ -69,8 +71,6 @@ function alive(): boolean {
   }
 }
 
-const squash = (s: string | null | undefined): string => (s ?? '').replace(/\s+/g, ' ').trim();
-const NAV = 'nav, aside, [role="navigation"], [role="complementary"]';
 const inNav = (el: Element): boolean => !!el.closest(NAV);
 const hasText = (el: Element): boolean => el.tagName !== 'SCRIPT' && el.tagName !== 'STYLE' && squash(el.textContent).length > 0;
 
@@ -185,23 +185,12 @@ function hasMore(rowEls: readonly Element[], skip: Element | undefined): boolean
 // 从"旁聊"这个分组标题往下找那一组行：每行读标题和日期；会话 ID 看这一行的属性里有没有，
 // 没有就只把"选中的那一行"和网址里的会话 ID 对上（你打开哪个旁聊，哪个就对上）。
 
-/** 左侧栏里"旁聊"这个分组标题（几种界面语言） */
-const SIDE_HEADING = /^(旁聊|副聊天室|side chats?|サイドチャット)$/i;
 /** 行里不是标题的文字：分组标题、"显示更多"、"旁聊选项"、"新旁聊"这些按钮上给读屏软件看的字 */
 const NOT_TITLE = /^(旁聊|副聊天室|side chats?|サイドチャット|旁聊选项|副聊天室選項|side chat options|サイドチャットオプション|新旁聊|新副聊天室|new side chat|新しいサイドチャット)$/i;
-const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 /** 这些属性里的 UUID 不看：是图片、样式、给人看的字，不是这一行的会话 */
 const NOT_ID_ATTRS = new Set(['class', 'style', 'src', 'srcset', 'alt', 'title', 'aria-label', 'd', 'points', 'placeholder']);
-const CLICKABLE = 'a, button, [role="button"], [role="link"], [role="option"], [role="treeitem"], [role="menuitem"], [role="tab"], [role="listitem"], li, [tabindex]';
 const SELECTED =
   '[aria-current]:not([aria-current="false"]), [aria-selected="true"], [data-active="true"], [data-active=""], [data-selected="true"], [data-selected=""], [data-current="true"], [data-state="active"], [data-state="selected"], [data-state="checked"], [data-state="on"]';
-
-/** 这个元素自己直接带着的文字（不算子元素里的） */
-function ownText(el: Element): string {
-  let t = '';
-  for (const n of el.childNodes) if (n.nodeType === Node.TEXT_NODE) t += n.nodeValue ?? '';
-  return squash(t);
-}
 
 /** el 里面像"标题"的那些元素：自己直接带着文字，而且不是日期、不是"显示更多"之类 */
 function titleLeaves(el: Element, now: number, tz: string): Element[] {
@@ -258,8 +247,6 @@ function rowsIn(region: readonly Element[], leaves: readonly Element[], top: Ele
     return row;
   });
 }
-
-const COMPOSER = 'textarea, [contenteditable="true"], [contenteditable=""], [role="textbox"]';
 
 /**
  * 从一个分组标题往下找那一组行（每个旁聊一个元素，从上到下）。
@@ -389,11 +376,33 @@ function pressedIndex(rows: readonly MuseRowRaw[], id: string, now: number): num
   return known ? at(known.title, known.index) : -1;
 }
 
+/**
+ * 列表是点开才出现的浮层、点了一行就收起来时（2026-12-28 用户截图里的样子）：网址换过去时列表已经不在页面上，没法再拿行来对。
+ * 刚按下的那一行就是网址里的这个会话——把它的标题和会话 ID 单独交给后台。
+ */
+function pressedLink(id: string | undefined, now: number): MuseSnapshot['linked'] | undefined {
+  if (!id || id === MUSE_MAIN_ID) return undefined;
+  if (pressed && now - pressed.at <= MUSE_CHATS.pressBindMs && pressed.from !== id) {
+    if (pressedIds.size >= MUSE_CHATS.maxRows) pressedIds.clear();
+    pressedIds.set(id, { title: pressed.title, index: pressed.index });
+    pressed = undefined;
+  }
+  const known = pressedIds.get(id);
+  return known ? { id, title: known.title, index: known.index } : undefined;
+}
+
 /** 你在页面上按下了鼠标 / 手指：按在左侧栏某个旁聊那一行上（不是行里的"⋯"之类按钮）就记下是哪一行 */
 function onPress(ev: PointerEvent): void {
   pressed = undefined;
   const t = ev.target;
-  if (dead || !enabled || !ev.isTrusted || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey || !(t instanceof Element) || !lastItems.els.length) return;
+  if (!ev.isTrusted || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey || !(t instanceof Element)) return;
+  notePress(t);
+}
+
+/** 按下的是 t：在左侧栏某个旁聊那一行上就记下是哪一行（你亲手按的，或在固定的会话列表里点了它、固定脚本接着去点的那一行，DECISIONS §148） */
+function notePress(t: Element): void {
+  pressed = undefined;
+  if (dead || !enabled || !lastItems.els.length) return;
   try {
     const now = Date.now();
     let els = lastItems.els;
@@ -653,6 +662,8 @@ interface SideLook {
   more: boolean;
   /** 选中的那一行还要再看这么久才算数（0 = 不用等） */
   bindWait: number;
+  /** 列表已经收起来、但知道网址里的会话是刚才按下的哪一行（见 pressedLink） */
+  linked?: NonNullable<MuseSnapshot['linked']>;
 }
 
 /** 左侧栏：带会话网址的链接；没有时从"旁聊"分组标题往下找那一组行 */
@@ -693,13 +704,14 @@ function lookSide(id: string | undefined, skip: Element | undefined, now: number
       else bindWait = MUSE_CHATS.settleMs - (now - binding.since) + 50;
     } else binding = undefined;
   } else binding = undefined;
+  const linked = rowEls.length ? undefined : pressedLink(id, now);
   const float = floatingDate(rowEls, now, tz);
   const floated = float ? rows[float.index] : undefined;
   if (float && floated) {
     if (float.time && !floated.time) floated.time = float.time;
     else if (float.text && floated.extra.length < MUSE_CHATS.maxRowTexts) floated.extra.push(float.text);
   }
-  return { rows, more: hasMore(rowEls, skip), bindWait };
+  return { rows, more: hasMore(rowEls, skip), bindWait, ...(linked ? { linked } : {}) };
 }
 
 /**
@@ -738,6 +750,7 @@ function look(): MuseSnapshot | undefined {
     snap.rows = side.rows;
     if (side.more) snap.more = true;
   }
+  if (side.linked) snap.linked = side.linked;
 
   let text = '';
   // 认出了最后一条消息，但它没有读得到的文字（语音、图片、文件）：照实交上去，不拿播放器上的时间充数。按布局猜的那种不算认出来
@@ -838,9 +851,9 @@ function report(snap: MuseSnapshot | undefined): void {
     liveReported = { id: liveId, at: now };
   }
   liveId = undefined;
-  const json = JSON.stringify({ rows: out.rows, more: out.more, conversation: out.conversation });
+  const json = JSON.stringify({ rows: out.rows, more: out.more, conversation: out.conversation, linked: out.linked });
   if (json === lastSnapJson && !out.live) return;
-  if (!out.rows && !out.conversation && !out.live) return;
+  if (!out.rows && !out.conversation && !out.live && !out.linked) return;
   lastSnapJson = json;
   send({ type: MUSE_CHATS_MSG.snapshot, snapshot: out });
 }
@@ -882,42 +895,11 @@ function teardown(): void {
   document.removeEventListener('visibilitychange', onVisible);
   window.removeEventListener('popstate', onPop);
   document.removeEventListener('pointerdown', onPress, { capture: true });
+  delete museShared.look;
+  delete museShared.press;
 }
 
 // ── 页面结构摘要（排查用；只有标签名、属性名和少数无关内容的属性值，聊天的标题和文字一律换成字数）──
-
-const SAFE_ATTRS = new Set(['role', 'data-testid', 'data-state', 'data-active', 'data-selected', 'data-current', 'aria-hidden', 'aria-current', 'aria-expanded', 'aria-selected', 'aria-haspopup', 'tabindex', 'datetime', 'type', 'dir', 'class']);
-
-function describeText(t: string, now: number, tz: string): string {
-  const s = squash(t);
-  if (!s) return '';
-  if (parseMuseDate(s, now, tz) || museIsPlayerClock(s)) return `"${s}"`;
-  const label = museMessageLabel(s);
-  return label ? `«标注:${label.role}+${label.text.length}字»` : `«${s.length}字»`;
-}
-
-function skeleton(el: Element, depth: number, budget: { n: number }, indent: string, now: number, tz: string, star?: Element): string {
-  if (budget.n-- <= 0) return `${indent}…\n`;
-  const attrs = [...el.attributes].map((a) => {
-    if (SAFE_ATTRS.has(a.name)) return `${a.name}="${a.value.slice(0, 80).replace(UUID, '«UUID»')}"`;
-    if (a.name === 'href') {
-      const id = museChatIdFromUrl((el as HTMLAnchorElement).href ?? '');
-      return `href=${id === undefined ? '其他' : id === MUSE_MAIN_ID ? '主聊天' : '旁聊'}`;
-    }
-    if (a.name === 'aria-label' || a.name === 'title' || a.name === 'placeholder') return `${a.name}=${describeText(a.value, now, tz)}`;
-    return a.name;
-  });
-  let out = `${indent}${el === star ? '★ ' : ''}<${el.tagName.toLowerCase()}${attrs.length ? ` ${attrs.join(' ')}` : ''}>\n`;
-  for (const n of el.childNodes) {
-    if (n.nodeType === Node.TEXT_NODE) {
-      const t = describeText(n.nodeValue ?? '', now, tz);
-      if (t) out += `${indent}  ${t}\n`;
-    } else if (n.nodeType === Node.ELEMENT_NODE) {
-      out += depth > 0 ? skeleton(n as Element, depth - 1, budget, `${indent}  `, now, tz, star) : `${indent}  <${(n as Element).tagName.toLowerCase()} …>\n`;
-    }
-  }
-  return out;
-}
 
 /** 从 el 往上数几层到 top */
 function depthBetween(el: Element, top: Element | undefined): number {
@@ -925,12 +907,6 @@ function depthBetween(el: Element, top: Element | undefined): number {
   for (let e: Element | null = el; e && e !== top; e = e.parentElement) n++;
   return n;
 }
-
-const chain = (el: Element | null | undefined): string => {
-  const parts: string[] = [];
-  for (let e = el?.parentElement, i = 0; e && i < 8; e = e.parentElement, i++) parts.push(`${e.tagName.toLowerCase()}${e.getAttribute('role') ? `[role=${e.getAttribute('role')}]` : ''}(${e.childElementCount})`);
-  return parts.join(' < ');
-};
 
 function diagnose(): string {
   const now = Date.now();
@@ -989,6 +965,8 @@ function diagnose(): string {
   }
   const composer = [...document.querySelectorAll('textarea, [contenteditable="true"], [contenteditable=""], [role="textbox"]')].at(-1);
   if (composer) out += `\n[输入框] 外层：${chain(composer)}\n${skeleton(composer, 0, budget, '', now, tz)}`;
+  const pin = museShared.pinReport?.();
+  if (pin) out += `\n${pin}`;
   const err = lastError ?? tab.error;
   if (err) out += `\n读这一页时出过错：${err}\n`;
   return out.slice(0, 20_000);
@@ -1039,3 +1017,5 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 
 check();
+museShared.look = check;
+museShared.press = notePress;
