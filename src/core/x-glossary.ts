@@ -10,7 +10,7 @@ import { clip, hashString, wellFormed } from './text';
 import type { XTermFinder } from './x-translate';
 
 export const X_GLOSSARY_MSG = {
-  /** 页面脚本 → 后台：你在浮层里填好了一条，存下 */
+  /** 页面脚本 → 后台：你在浮层里填好了一条或几条，一起存下 */
   add: 'x-glossary-add',
   /** 页面脚本 → 后台：你点了浮层里的「现有术语」。也是设置页网址里 # 后面那一段：打开就停在术语表 */
   open: 'x-glossary-open',
@@ -195,6 +195,26 @@ export function setTerm(state: XGlossaryState, input: { source: unknown; target:
   return { state: { ...state, items: trimGone(items) } };
 }
 
+/** 一条存没存成；没存成写为什么 */
+export type XTermResult = { ok: true } | { ok: false; problem: string };
+
+/**
+ * 浮层里一次交来的几条（DECISIONS §150）：挨个收，收不下的只挡它自己。results 和交来的一一对应；一条都没收时 state 还是原来那份。
+ * list 是页面脚本给的，当不可信输入
+ */
+export function setTerms(state: XGlossaryState, list: unknown, to: string, now: number): { state: XGlossaryState; results: XTermResult[] } {
+  const rows: unknown[] = Array.isArray(list) ? list.slice(0, X_GLOSSARY.maxTipRows) : [];
+  let next = state;
+  const results = rows.map((v): XTermResult => {
+    const { source, target } = (v && typeof v === 'object' ? v : {}) as { source?: unknown; target?: unknown };
+    const r = setTerm(next, { source, target, to }, now);
+    if ('problem' in r) return { ok: false, problem: r.problem };
+    next = r.state;
+    return { ok: true };
+  });
+  return { state: next, results };
+}
+
 export function removeTerm(state: XGlossaryState, source: string, to: string, now: number): XGlossaryState {
   const items = { ...state.items };
   put(items, { source: clip(source, X_GLOSSARY.maxTermChars), to, state: 'gone' }, now);
@@ -339,6 +359,69 @@ export function checkTipTerm(rawSource: string, rawTarget: string, post: { texts
   }
   const warnings = norm(target) !== norm(source) && sentenceLike(word ?? source, target) ? ['正确译法像是一整句：这里填这个词的译法，不是整句的译文'] : [];
   return { source, problems, warnings };
+}
+
+/** 浮层表单里的一行 */
+export interface TipTerm {
+  source: string;
+  target: string;
+}
+/**
+ * 点了保存之后，这一行怎么办。skip = 不算（空着的，或和前面某一行一模一样）；ok = 可以存；blocked = 不改就不能存；warned = 提醒一句，确定要这样也能存。
+ * bad = 哪几个格子要标红
+ */
+export type TipRowCheck = { state: 'skip' } | { state: 'ok'; source: string } | { state: 'blocked' | 'warned'; source: string; says: string[]; bad: { source: boolean; target: boolean } };
+
+/** 浮层里填的几行一起看（DECISIONS §150）：每一行照 checkTipTerm 核对；同一个词填了两次、译法不一样的两行都不存——不替你挑 */
+export function checkTipTerms(rows: readonly TipTerm[], post: Parameters<typeof checkTipTerm>[2], to: string): TipRowCheck[] {
+  const terms = rows.map((r) => ({ source: clean(r.source), target: clean(r.target) }));
+  const blank = terms.map((t) => !t.source && !t.target);
+  // 全空着：第一行照实说还没填
+  if (blank.every(Boolean)) blank[0] = false;
+  const targets = new Map<string, Set<string>>();
+  return terms
+    .map((t, i): { t: TipTerm; key: string | undefined; skip: boolean } => {
+      if (blank[i]) return { t, key: undefined, skip: true };
+      const key = t.source && t.target ? termKey(t.source, to) : undefined;
+      if (key === undefined) return { t, key, skip: false };
+      const seen = targets.get(key) ?? new Set();
+      targets.set(key, seen);
+      const again = seen.has(t.target);
+      seen.add(t.target);
+      return { t, key, skip: again };
+    })
+    .map(({ t, key, skip }, i): TipRowCheck => {
+      if (skip) return { state: 'skip' };
+      const check = checkTipTerm(rows[i]!.source, rows[i]!.target, post);
+      const { source, problems, warnings } = check;
+      if (problems.length) return { state: 'blocked', source, says: [...problems, ...warnings], bad: { source: !!t.target, target: !t.target || warnings.length > 0 } };
+      const others = [...(targets.get(key ?? '') ?? [])];
+      if (others.length > 1) return { state: 'blocked', source, says: [`「${source}」填了不止一次，译法不一样（${others.map((o) => `「${o}」`).join('')}）：留下对的那条，别的删掉`], bad: { source: false, target: true } };
+      return warnings.length ? { state: 'warned', source, says: warnings, bad: { source: false, target: true } } : { state: 'ok', source };
+    });
+}
+
+/** 后台对浮层交来的几条的回答。rev = 术语表现在是第几版；problem = 整批都没存，为什么 */
+export type XTermsReply = { results: XTermResult[]; rev: number } | { problem: string };
+
+/** 页面脚本收到的回答：认不出来、条数对不上的返回 undefined（不知道存没存） */
+export function readTermsReply(raw: unknown, count: number): { problems: (string | undefined)[]; rev: number } | { problem: string } | undefined {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as { results?: unknown; rev?: unknown; problem?: unknown };
+  if (typeof r.problem === 'string') return { problem: r.problem };
+  if (!Array.isArray(r.results) || r.results.length !== count || typeof r.rev !== 'number') return undefined;
+  return { rev: r.rev, problems: r.results.map((v: { ok?: unknown; problem?: unknown } | undefined) => (v?.ok === true ? undefined : typeof v?.problem === 'string' ? v.problem : '没存成，再点一次试试')) };
+}
+
+/** 表单里那行总账：哪几条存上了，还剩几条没存。trouble = 一起交给后台、整批没存成的原因；unsure = 后台没回话，不知道存没存 */
+export function tipSaveNote(p: { stored: readonly string[]; left: number; trouble?: { count: number; why: string; unsure: boolean } | undefined }): string {
+  const { stored, left, trouble } = p;
+  return [
+    stored.length && `已存上 ${stored.length} 条：${stored.map((s) => `「${s}」`).join('')}`,
+    left && `${stored.length ? '还有 ' : ''}${left} 条没存上，原因写在${left > 1 ? '各条' : '那一条'}下面`,
+    trouble && `${stored.length || left ? '另外 ' : ''}${trouble.count} 条${trouble.unsure ? '不知道存上了没有' : '没存上'}：${trouble.why}`,
+  ]
+    .filter(Boolean)
+    .join('。');
 }
 
 // ── 导出 / 导入 ──

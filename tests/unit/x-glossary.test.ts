@@ -5,18 +5,22 @@ import {
   buildGlossaryFile,
   checkTerm,
   checkTipTerm,
+  checkTipTerms,
   effectiveTerms,
   emptyXGlossary,
   importGlossary,
   mergeGlossary,
   planSync,
   readSyncItems,
+  readTermsReply,
   removeTerm,
   restoreSeeds,
   sanitizeXGlossary,
   setTerm,
+  setTerms,
   termFinder,
   termKey,
+  tipSaveNote,
   touchedSeeds,
   type XGlossaryState,
   type XTerm,
@@ -26,7 +30,7 @@ import type { AppContext } from '../../src/services/context';
 import { clearAll } from '../../src/services/data-service';
 import { stores } from '../../src/services/repo';
 import { memoryKV, memoryLocker, type SyncArea } from '../../src/services/storage';
-import { addTermFromTip, syncGlossary, updateGlossary } from '../../src/services/x-glossary-service';
+import { addTermsFromTip, syncGlossary, updateGlossary } from '../../src/services/x-glossary-service';
 import { translateXPost } from '../../src/services/x-translate-service';
 
 const own = (source: string, target: string): XTerm => ({ source, target, origin: 'own' });
@@ -405,12 +409,78 @@ describe('两台电脑之间', () => {
     ctx.translator = { availability: async () => 'available', translate: vi.fn(async (_, s: string) => (s === 'Ship 甲乙' ? '发布甲乙' : '发布小部件')), prepare: async () => ({ ready: 0, failed: [] }) };
     const ask = () => translateXPost(ctx, { segments: [{ role: 'post', source: 'en', runs: [{ text: 'Ship widgets', keep: false }] }], to: 'zh' }, () => true);
     expect(await ask()).toEqual({ parts: [{ ok: true, text: '发布小部件' }] });
-    expect(await addTermFromTip(ctx, { source: 'widget', target: '甲乙', to: 'zh' })).toEqual({ ok: true, rev: 1 });
+    expect(await addTermsFromTip(ctx, { terms: [{ source: 'widget', target: '甲乙' }], to: 'zh' })).toEqual({ results: [{ ok: true }], rev: 1 });
     expect(await ask()).toEqual({ parts: [{ ok: true, text: '发布甲乙', used: ['widget'], marks: [[2, 4]] }] });
-    expect(await addTermFromTip(ctx, { source: '', target: { evil: 1 } })).toMatchObject({ ok: false });
+    expect(await addTermsFromTip(ctx, { terms: [{ source: '', target: { evil: 1 } }] })).toMatchObject({ results: [{ ok: false }], rev: 1 });
     await stores.settings.update(ctx.kv, ctx.locker, (s) => ({ ...s, xContext: { ...s.xContext, hoverTranslate: false } }));
-    expect(await addTermFromTip(ctx, { source: 'foo', target: '甲', to: 'zh' })).toMatchObject({ ok: false });
+    expect(await addTermsFromTip(ctx, { terms: [{ source: 'foo', target: '甲' }], to: 'zh' })).toHaveProperty('problem');
     expect((await stores.xGlossary.read(ctx.kv)).rev).toBe(1);
+  });
+
+  it('浮层里一次存几条（DECISIONS §150）：只写一次、版本只加一；收不下的只挡它自己，一条都没收就不写', async () => {
+    const { ctx } = machine(undefined);
+    const write = vi.spyOn(ctx.kv, 'set');
+    const wrote = () => write.mock.calls.filter((c) => JSON.stringify(c).includes('"items"')).length;
+    const terms = [{ source: 'foo', target: '甲' }, { source: '@sama', target: '乙' }, null, { source: 'bar', target: '丙' }];
+    const r = await addTermsFromTip(ctx, { terms, to: 'zh' });
+    expect(r).toMatchObject({ results: [{ ok: true }, { ok: false }, { ok: false }, { ok: true }], rev: 1 });
+    expect(wrote()).toBe(1);
+    const state = await stores.xGlossary.read(ctx.kv);
+    expect([targetOf(state, 'foo'), targetOf(state, 'bar'), state.rev]).toEqual(['甲', '丙', 1]);
+    for (const bad of [undefined, 'x', {}, [], [{ source: '#AI', target: '甲' }]]) expect(await addTermsFromTip(ctx, { terms: bad, to: 'zh' })).toMatchObject({ rev: 1 });
+    expect(wrote()).toBe(1);
+  });
+});
+
+describe('浮层里一次填几条（DECISIONS §150）', () => {
+  const post = { texts: ['An LLM runs evals on widgets.'], all: 'An LLM runs evals on widgets.', partial: false };
+  const check = (...rows: [string, string][]) => checkTipTerms(rows.map(([source, target]) => ({ source, target })), post, 'zh');
+
+  it('每一行单独核对；空着的不算；全空着时第一行说还没填', () => {
+    const [a, b, c, d] = check(['widget', '部件'], ['', ' '], ['gadget', '小玩意'], ['evals', '']);
+    expect(a).toEqual({ state: 'ok', source: 'widget' });
+    expect(b).toEqual({ state: 'skip' });
+    expect(c).toMatchObject({ state: 'blocked', says: [expect.stringContaining('在帖子里找不到')], bad: { source: true, target: false } });
+    expect(d).toMatchObject({ state: 'blocked', says: [expect.stringContaining('还没填译法')], bad: { source: false, target: true } });
+    expect(check(['', ''], ['', ''])).toMatchObject([{ state: 'blocked', says: ['还没填原文里的词'] }, { state: 'skip' }]);
+    expect(check(['', '译法'])).toMatchObject([{ state: 'blocked', says: ['还没填原文里的词'], bad: { source: true, target: false } }]);
+  });
+
+  it('译法像整句的只提醒，别的行不受影响', () => {
+    expect(check(['LLM', '这不过是大公司在大语言模型这股热潮里推动的营销手段而已，别当真'], ['widget', '部件'])).toMatchObject([{ state: 'warned', bad: { source: false, target: true } }, { state: 'ok' }]);
+  });
+
+  it('同一个词填了两次：译法一样算一条，不一样的两行都不存', () => {
+    expect(check(['LLM', '大模型'], [' llm ', '大模型'])).toEqual([{ state: 'ok', source: 'LLM' }, { state: 'skip' }]);
+    const two = check(['LLM', '大模型'], ['llm', '语言模型'], ['widget', '部件']);
+    expect(two.map((r) => r.state)).toEqual(['blocked', 'blocked', 'ok']);
+    expect(two[1]).toMatchObject({ says: [expect.stringContaining('「大模型」「语言模型」')] });
+  });
+
+  it('表快满了：放得下的收，放不下的说明；改已有的不占地方；一次收的条数有上限', () => {
+    let s = emptyXGlossary();
+    for (let i = 0; i < X_GLOSSARY.maxTerms - 1; i++) s = (setTerm(s, { source: `word${i}`, target: '甲', to: 'zh' }, 1) as { state: XGlossaryState }).state;
+    const r = setTerms(s, [{ source: 'one', target: '乙' }, { source: 'two', target: '乙' }, { source: 'word3', target: '丙' }], 'zh', 2);
+    expect(r.results).toEqual([{ ok: true }, { ok: false, problem: expect.stringContaining('术语表满了') }, { ok: true }]);
+    expect([targetOf(r.state, 'one'), targetOf(r.state, 'two'), targetOf(r.state, 'word3')]).toEqual(['乙', undefined, '丙']);
+    expect(setTerms(emptyXGlossary(), Array(500).fill({ source: 'foo', target: '甲' }), 'zh', 2).results).toHaveLength(X_GLOSSARY.maxTipRows);
+    const none = setTerms(s, [{ source: '' }], 'zh', 2);
+    expect(none.state).toBe(s);
+  });
+
+  it('后台的回答：条数对不上、认不出来的不当成存上了', () => {
+    expect(readTermsReply({ results: [{ ok: true }, { ok: false, problem: '满了' }, { ok: 1 }], rev: 3 }, 3)).toEqual({ rev: 3, problems: [undefined, '满了', '没存成，再点一次试试'] });
+    expect(readTermsReply({ problem: '关掉了' }, 2)).toEqual({ problem: '关掉了' });
+    for (const bad of [undefined, null, 5, {}, { results: [{ ok: true }], rev: 1 }, { results: [{ ok: true }, { ok: true }] }]) expect(readTermsReply(bad, 2)).toBeUndefined();
+  });
+
+  it('总账：存上了哪几条、还剩几条', () => {
+    expect(tipSaveNote({ stored: ['LLM', 'EA'], left: 1 })).toBe('已存上 2 条：「LLM」「EA」。还有 1 条没存上，原因写在那一条下面');
+    expect(tipSaveNote({ stored: [], left: 3 })).toBe('3 条没存上，原因写在各条下面');
+    expect(tipSaveNote({ stored: ['LLM'], left: 0 })).toBe('已存上 1 条：「LLM」');
+    expect(tipSaveNote({ stored: [], left: 0, trouble: { count: 2, why: '关掉了', unsure: false } })).toBe('2 条没存上：关掉了');
+    expect(tipSaveNote({ stored: ['LLM'], left: 1, trouble: { count: 2, why: '没等到回答', unsure: true } })).toBe('已存上 1 条：「LLM」。还有 1 条没存上，原因写在那一条下面。另外 2 条不知道存上了没有：没等到回答');
+    expect(tipSaveNote({ stored: [], left: 0 })).toBe('');
   });
 });
 
