@@ -11,11 +11,11 @@ export async function xTip(t) {
   const panel = await t.openPanel();
   const HOST = '[data-tubemuse="x-context"]';
 
-  // 假翻译：照抄原文，前后加【】。hold 开着时等放行（看"正在译"的样子）
+  // 假翻译：每个英文词换成「译文」，前后加【】（照抄原文会被当成没译，术语就套不上）。hold 开着时等放行（看"正在译"的样子）
   await sw.evaluate(() => {
     const g = /** @type {any} */ (globalThis);
     g.__tf = { gate: Promise.resolve(), release: () => undefined };
-    g.Translator = { availability: async () => 'available', create: async () => ({ translate: async (/** @type {string} */ s) => (await g.__tf.gate, `【${s}】`) }) };
+    g.Translator = { availability: async () => 'available', create: async () => ({ translate: async (/** @type {string} */ s) => (await g.__tf.gate, `【${s.replace(/[a-z]+/gi, '译文')}】`) }) };
   });
   const [page] = await Promise.all([context.waitForEvent('page'), panel.evaluate((u) => /** @type {any} */ (globalThis).chrome.tabs.create({ url: u, active: true }), `${MOCK}${X_TF_PATH}`)]);
   page.on('pageerror', (e) => consoleErrors.push(`x-tip pageerror: ${e.message}`));
@@ -54,7 +54,7 @@ export async function xTip(t) {
   const long = await spot(X_TF.long);
   check(strip >= 96 + 16 && strip < long.height, `上面那一条 ${strip} 像素，放不下 ${long.height} 像素的浮层（以前会挤在那里滚动）`);
   check(long.hidden === 0 && long.onScreen && long.offText, `全文都露着、不滚动、不盖正文：${JSON.stringify(long)}`);
-  check(((await body(X_TF.long).textContent()) ?? '').endsWith('【The link is below.】'), '最后一句也在');
+  check(((await body(X_TF.long).textContent()) ?? '').split('【').length === 6, '五段都在');
   await page.screenshot({ path: join(shots, 'x-tip-01-long.png') });
 
   console.log('\n[悬停翻译的浮层：点「加术语」→ 表单直接在眼前、光标在"原文词"，浮层没挪窝；存好重译也在原处]');
