@@ -264,6 +264,8 @@ export const DEFAULT_SETTINGS = {
    */
   museChats: {
     enabled: true,
+    /** 在 Muse 页面左侧一直显示会话列表（用户 2026-12-28 要求，DECISIONS §148）：侧边栏「Muse」页的单选按钮，默认不固定 */
+    pinList: false,
   },
   /**
    * eMails（用户 2026-11-04 要求，见 DECISIONS §44）：读 Gmail 里当前打开的文章汇总邮件，用大模型给每篇打 0–10 分，一键收藏。
@@ -777,6 +779,26 @@ export const MUSE_CHATS = {
   clockApproxSpanMs: 120_000,
   /** 页面上写的钟点（"今天 14:05"）比现在还晚这么多就不信它，只记日子 */
   clockFutureMs: 120_000,
+} as const;
+
+/** 固定在 Muse 页面左侧的会话列表（见 DECISIONS §148） */
+export const MUSE_PIN = {
+  /** 那一列占"图标栏右边剩下的宽度"的多少，最窄、最宽多少像素 */
+  share: 0.36,
+  minWidth: 150,
+  maxWidth: 300,
+  /** 页面最左边那条图标栏最宽多少像素（更宽的不当它是图标栏） */
+  railMax: 120,
+  /** 页面有变化后隔这么久看一眼；标签页在前台时另外隔 pollMs 看一眼 */
+  debounceMs: 200,
+  pollMs: 1500,
+  /** 点了固定列表里的一行：等 Muse 自己的列表打开、等那一行出现、等网址换过去，各最多这么久 */
+  openMs: 2500,
+  rowMs: 1000,
+  navMs: 2500,
+  stepMs: 50,
+  /** "没能打开"这类提示显示多久 */
+  noteMs: 10_000,
 } as const;
 
 /** QQ 音乐：单曲页上这首歌的收藏与标签（见 DECISIONS §111） */

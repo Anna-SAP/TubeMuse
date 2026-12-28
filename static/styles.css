@@ -2407,6 +2407,22 @@ a.bili-up:hover {
 }
 
 /* ── 「Muse」页：Muse 的聊天列表（DECISIONS §115）── */
+.muse-pin {
+  margin: 8px 0;
+  padding: 6px 10px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.muse-pin legend {
+  padding: 0 4px;
+  font-weight: 600;
+}
+.muse-pin label {
+  margin-right: 14px;
+}
+.muse-pin p {
+  margin: 6px 0 0;
+}
 .muse-tools {
   display: flex;
   flex-wrap: wrap;

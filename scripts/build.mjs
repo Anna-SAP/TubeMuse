@@ -135,6 +135,7 @@ await esbuild.build({
     'content-suno': join(root, 'src', 'content', 'suno.ts'),
     'content-qqmusic': join(root, 'src', 'content', 'qqmusic.ts'),
     'content-muse': join(root, 'src', 'content', 'muse-chats.ts'),
+    'content-muse-pin': join(root, 'src', 'content', 'muse-pin.ts'),
     'content-xcontext': join(root, 'src', 'content', 'x-context.ts'),
     ...(firefox ? {} : { 'content-voice-swap': join(root, 'src', 'content', 'voice-swap.ts') }),
   },
@@ -263,6 +264,8 @@ const manifest = {
     { matches: QQ_MUSIC_PAGES.map((/** @type {string} */ p) => match(`${p}*`)), js: ['content-qqmusic.js'], run_at: 'document_idle' },
     // 「Muse」页（DECISIONS §115）：只读 Muse 左侧栏的聊天列表和当前聊天的最后一条消息，交给后台记在本机；不发网络请求、不写页面、不点击
     { matches: MUSE_PAGES.map((/** @type {string} */ p) => match(`${p}*`)), js: ['content-muse.js'], run_at: 'document_idle' },
+    // 固定 Muse 的会话列表（DECISIONS §148）：只在你于「Muse」页选了「固定」时工作——在页面左侧放一列会话、让对话区让开；你点了一行才替你点 Chats 和 Muse 列表里的那一行。不发网络请求
+    { matches: MUSE_PAGES.map((/** @type {string} */ p) => match(`${p}*`)), js: ['content-muse-pin.js'], run_at: 'document_idle' },
     // X 上下文解读（DECISIONS §118、§133）：只在首页时间线和帖子页上，给每张帖子卡片贴类型徽章（只看 DOM 结构）、放「解读」按钮；你点某一条时把那一条和
     // 页面上读得到的上下文交给后台调一次大模型。X 是单页应用，所以匹配整个 x.com，脚本自己只认时间线。不发网络请求、不点 X 的任何按钮
     { matches: X_PAGES.map((/** @type {string} */ p) => match(`${p}*`)), js: ['content-xcontext.js'], run_at: 'document_idle' },
@@ -555,6 +558,49 @@ for (const bad of [
 ]) {
   if (bad.test(museScript)) fail(`Muse 聊天列表脚本里出现了不允许的操作（${bad}）：它只能读 Muse 左侧栏的聊天列表和当前聊天的最后一条消息，交给后台记在本机。`);
 }
+
+// 固定 Muse 的会话列表（2026-12-28 新增，用户要求，DECISIONS §148）：上面那个脚本照旧一样都不许写、不许点；要写、要点的只有这一个，而且只许这几样：
+// - 往页面里放一个元素（自己那一列，documentElement.append 只许一处；里面是 Shadow DOM，只用 createElement + textContent）；
+// - 改 Muse 的元素只许改行内样式（style.setProperty / removeProperty），不许改属性、类名和文字；
+// - .click() 只许一处（tap()，只由你在这一列里的点击走到，点的是 Chats 按钮和 Muse 列表里你选的那一行）；
+// - 换网址只许一处，而且只许换到你选的那个聊天的网址（Muse 那边点不成时的退路）。
+// 不得发任何网络请求、不得模拟别的事件、不得碰焦点和输入框的内容、不得滚动 Muse 的页面、不得碰播放器、Cookie / 页面存储 / 登录状态、页面数据，
+// 不得写扩展存储、不得触发下载、不得动态执行代码
+const musePinScript = readFileSync(join(outdir, 'content-muse-pin.js'), 'utf8');
+for (const bad of [
+  /\bfetch\(/,
+  /XMLHttpRequest/,
+  /\bWebSocket\b/,
+  /sendBeacon/,
+  /\bEventSource\b/,
+  /\bimport\(/,
+  /innerHTML|outerHTML|insertAdjacent/,
+  /appendChild\(|\.prepend\(|insertBefore\(|replaceWith\(|removeChild\(|\.before\(|\.after\(/,
+  /setAttribute\(|removeAttribute\(|toggleAttribute\(/,
+  /\.(innerText|nodeValue|value|src|href)\s*=[^=]/,
+  /dispatchEvent\(|new\s+(Mouse|Pointer|Keyboard|Touch|Input|Custom)?Event\(|\.focus\(\)|\.blur\(\)|\.submit\(\)|requestSubmit\(/,
+  /scrollIntoView|\.scrollTo\(|\.scrollBy\(|scrollTop\s*=[^=]|scrollLeft\s*=[^=]/,
+  /\.play\(\)|\.pause\(\)|\.load\(\)|\.currentTime\s*=[^=]|\.volume\s*=[^=]|\.muted\s*=[^=]/,
+  /getUserMedia|getDisplayMedia|captureStream|createMediaElementSource/,
+  /document\.cookie|cookieStore/,
+  /localStorage|sessionStorage|indexedDB/,
+  /__NEXT_DATA__|__reactFiber|__reactProps|__INITIAL_STATE__/,
+  /chrome\.storage\.(local|sync|session)\.(set|remove|clear)\(/,
+  /\beval\(|new Function\(/,
+  /window\.open\(|location\.(replace|reload)\(|location(\.href)?\s*=[^=]|history\.(pushState|replaceState|back|forward|go)\(/,
+  /\.download\s*=/,
+]) {
+  if (bad.test(musePinScript)) fail(`固定 Muse 会话列表的脚本里出现了不允许的操作（${bad}）：它只能放自己那一列、让对话区让开、在你点了一行之后替你打开那个聊天。`);
+}
+for (const { re, what } of [
+  { re: /\.click\(\)/g, what: '点击（tap()）' },
+  { re: /documentElement\.append\(/g, what: '往页面里放元素' },
+  { re: /location\.assign\(/g, what: '换网址' },
+]) {
+  if ((musePinScript.match(re) ?? []).length !== 1) fail(`固定 Muse 会话列表的脚本里，${what}应该正好一处（${re}）。`);
+}
+if (!/function tap\(target\) \{\s*target\.click\(\);\s*\}/.test(musePinScript) || !/location\.assign\(museChatUrl\(key\)\)/.test(musePinScript)) fail('固定 Muse 会话列表的脚本：点击只许在 tap() 里，换网址只许换到你选的那个聊天。');
+
 // 扩展不向 Muse 发任何请求，也不加载它的图片：muse.ai / meta.ai 的域名都不进 connect-src / host_permissions / img-src
 if (origins.some((o) => /(^|\.)(muse|meta)\.ai$/i.test(new URL(o).hostname))) fail('Muse 的域名不应出现在网络出口里：扩展不向 Muse 发请求（DECISIONS §115）。');
 if (imgOrigins.some((o) => /(^|\.)(muse|meta)\.ai$/i.test(new URL(o).hostname))) fail('Muse 的域名不应出现在 img-src 里（DECISIONS §115）。');
@@ -826,9 +872,9 @@ if (!firefox) {
 // 「问 muse」（2026-11-11 新增，DECISIONS §60）：只生成一段文字，由你自己粘贴到 Muse。muse.ai 只由侧边栏在新标签页里打开：
 // 不进网络出口（host_permissions / connect-src），注入网页的脚本里也不出现它的地址（它们不能替你打开或联系它）
 if (origins.some((o) => /muse\.ai/i.test(o))) fail('muse.ai 不应出现在网络出口里：「问 muse」只生成文字，扩展不向 Muse 发请求。');
-// 例外只有「Muse」页自己的页面脚本（content-muse.js，2026-12-21 起，DECISIONS §115）：它要认出自己所在的站和聊天页的网址；
-// 它不能发请求、不能跳转、不能点击，由上面那一段单独检查
-for (const file of readdirSync(outdir).filter((f) => /^content-.*\.js$/.test(f) && f !== 'content-muse.js')) {
+// 例外只有「Muse」页自己的两个页面脚本（content-muse.js，2026-12-21 起，DECISIONS §115；content-muse-pin.js，2026-12-28 起，§148）：它们要认出自己所在的站和聊天页的网址；
+// 都不能发请求；只读的那个不能跳转、不能点击，固定列表的那个只许各一处，由上面两段分别检查
+for (const file of readdirSync(outdir).filter((f) => /^content-.*\.js$/.test(f) && f !== 'content-muse.js' && f !== 'content-muse-pin.js')) {
   if (/muse\.ai/i.test(readFileSync(join(outdir, file), 'utf8'))) fail(`注入网页的脚本 ${file} 里出现了 muse.ai：只有侧边栏能在新标签页里打开它。`);
 }
 

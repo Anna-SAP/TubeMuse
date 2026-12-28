@@ -961,9 +961,12 @@ function App() {
           在 Muse 网页版（muse.ai）开着时：页面上的脚本读左侧栏里的主聊天和各个旁聊（会话 ID、标题、鼠标停上去时显示的日期），以及当前打开的这个聊天的最后一条消息，交给扩展记在本机；侧边栏「Muse」页据此列出全部聊天——旁聊总数、按更新时间从新到旧、每条的更新日期和最后一条消息，今天更新过的显示为蓝色。
           脚本不发任何网络请求（不调 Muse 的接口）、不往页面加东西、不点击 Muse 的任何按钮，不会替你发消息、新建、删除或归档聊天。读到的内容只存在本机（随"导出全部数据"和"清空"），不发给任何地方。「逐个读一遍」只在你点的时候让 Muse 那个标签页依次打开各个聊天。
         </p>
+        <p class="muted small" data-testid="musechats-pin-help">
+          「Muse」页里可以选把会话列表固定在 muse.ai 页面左侧（默认不固定）。选了固定，另一个脚本才工作：在页面左侧放一列会话，让对话区往右让开；你点这一列里的某个会话时，替你点一下 Muse 的 Chats 按钮和它列表里的同一行，点不成就按网址打开。改回不固定，页面马上还原。
+        </p>
         <label class="inline">
           <input type="checkbox" data-testid="musechats-enabled" checked={settings.museChats.enabled} onChange={(e) => updateSection('museChats', { enabled: e.currentTarget.checked })} />
-          启用 Muse 聊天列表（关掉后页面脚本不再读 muse.ai 上的任何东西，已经记下的列表保留，可在「Muse」页清空）
+          启用 Muse 聊天列表（关掉后页面脚本不再读 muse.ai 上的任何东西，固定的会话列表也收起来，已经记下的列表保留，可在「Muse」页清空）
         </label>
       </Section>
 
@@ -1116,6 +1119,9 @@ function App() {
         </p>
         <p class="muted small" data-testid="egress-musechats-script">
           注入 Muse 网页版（muse.ai）的脚本只读：网址（这一页是主聊天还是哪个旁聊）、左侧栏里各个旁聊的链接、标题和那一行上的日期，以及当前打开的这个聊天里最后一条消息的文字，交给扩展后台记在本机，供侧边栏「Muse」页列出来；别的消息、资源库、设置等页面不读。它不发任何网络请求，不往页面写任何东西，不点击 Muse 的任何按钮，不碰输入框，不碰 Cookie、本地存储和你的登录状态。扩展也不向 muse.ai 发任何请求。
+        </p>
+        <p class="muted small" data-testid="egress-musepin-script">
+          muse.ai 上另有一个固定会话列表的脚本，只在你于「Muse」页选了「固定」时工作：往页面里放一列会话（用本机记着的标题），给对话区加几项让位的样式；你点了这一列里的会话才替你点 Muse 的 Chats 按钮和对应的那一行，或按网址打开它。它也不发任何网络请求，不发消息，不新建、改名、归档或删除聊天，不碰输入框、Cookie、本地存储和你的登录状态。
         </p>
         {!IS_FIREFOX && (
           <p class="muted small" data-testid="egress-voice-script">

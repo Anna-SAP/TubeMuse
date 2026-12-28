@@ -541,9 +541,9 @@ export async function muse(t) {
     JSON.stringify([...museManifest.permissions].sort()) === JSON.stringify(['activeTab', 'alarms', 'contextMenus', 'identity', 'scripting', 'sidePanel', 'storage', 'unlimitedStorage']) &&
       !JSON.stringify(museManifest.host_permissions).includes('muse') &&
       // 2026-12-21 起 muse.ai 上有「Muse」页自己的只读页面脚本（content-muse.js，DECISIONS §115）；它和「问 muse」无关，别的注入脚本仍然一个都不碰 Muse
-      JSON.stringify(museManifest.content_scripts.filter((/** @type {any} */ c) => JSON.stringify(c).includes('muse')).map((/** @type {any} */ c) => c.js)) === JSON.stringify([['content-muse.js']]) &&
+      JSON.stringify(museManifest.content_scripts.filter((/** @type {any} */ c) => JSON.stringify(c).includes('muse')).map((/** @type {any} */ c) => c.js)) === JSON.stringify([['content-muse.js'], ['content-muse-pin.js']]) &&
       !museManifest.content_security_policy.extension_pages.includes('muse'),
-    `「问 muse」没有新增权限和域名（注入 Muse 的只有「Muse」页自己的只读脚本）：${museManifest.permissions.join(', ')}`,
+    `「问 muse」没有新增权限和域名（注入 Muse 的只有「Muse」页自己的两个脚本：只读的，和选了才工作的固定列表）：${museManifest.permissions.join(', ')}`,
   );
   check(![ytPkg3, plainPkg, shortPkg, xhsPkg, xFeedPkg, xPostPkg, igPkg, dyPkg, kubbPkg, biliPkg, ykAdPkg, ykPkg].some((p) => p.includes(FAKE_KEY) || p.includes('e2e-fake-token') || p.includes(E2E_CLIENT_SECRET) || p.includes(X_TOKEN)), '咨询包里没有任何 Key / 令牌');
   await panel.bringToFront();

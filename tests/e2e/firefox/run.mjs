@@ -811,6 +811,32 @@ try {
     )) === true,
     'Muse 页面上没点任何东西、没加任何元素、页面内容原样未动',
   );
+
+  console.log('\n[Muse 固定列表（DECISIONS §148）：选"固定" → 会话一直列在 muse.ai 左侧、对话区让开；点一行换过去；改回不固定就还原]');
+  await b.exec(`window.__sidebarMode('overlay'); window.__go(arguments[0]); return true;`, [MUSE_APP_PATH]);
+  await b.exec(`document.getElementById('chats').click(); return true;`);
+  await b.waitFor(`!!document.getElementById('panel')`, { what: 'Muse 自己的列表打开' });
+  await new Promise((r) => setTimeout(r, 1500));
+  await b.exec(`document.getElementById('messages').dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true })); return true;`);
+  check((await b.exec(`return !document.getElementById('panel') && document.querySelectorAll('[data-tubemuse]').length === 0;`)) === true, '默认不固定：点别处，Muse 的列表就收起；页面上什么都没加');
+  await b.switchTo(handles.panel);
+  await tap('[data-testid=muse-pin-on]');
+  await b.waitFor(`document.querySelector('[data-testid=muse-pin-status]')?.dataset.status === 'pinned'`, { timeout: 15_000, what: '「Muse」页上写着已固定' });
+  await b.switchTo(musePage);
+  const pinLook = `const h = document.querySelector('[data-tubemuse="muse-pin"]'); if (!h || getComputedStyle(h).visibility !== 'visible') return false; const c = h.getBoundingClientRect(); const i = document.querySelector('textarea').getBoundingClientRect(); const rows = [...h.shadowRoot.querySelectorAll('.row')];
+    return { rows: rows.length, room: Math.round(c.left) === 72 && i.left >= c.right && i.right <= innerWidth + 1, current: rows.filter((r) => r.getAttribute('aria-current') === 'true').map((r) => r.textContent).join() };`;
+  const pin1 = await b.waitFor(pinLook, { timeout: 15_000, what: '固定的那一列' });
+  check(pin1.rows === Object.keys(MUSE_THREADS).length + 1 && pin1.room && pin1.current === 'Main chat', `全部会话都列在左侧（${pin1.rows} 行，含主聊天），对话区让开了`);
+  await b.screenshot(join(shots, '05b-muse-pin.png'));
+  await b.clickInShadow('[data-tubemuse="muse-pin"]', `.row[data-key="${MUSE_THREADS.two.id}"]`);
+  await b.waitFor(`location.pathname === ${JSON.stringify(museThreadPath(MUSE_THREADS.two.id))}`, { timeout: 15_000, what: '点一行换到那个旁聊' });
+  await b.waitFor(`const h = document.querySelector('[data-tubemuse="muse-pin"]'); return getComputedStyle(h).visibility === 'visible' && h.shadowRoot.querySelector('.row[aria-current="true"]')?.textContent === ${JSON.stringify(MUSE_THREADS.two.title)};`, { timeout: 15_000, what: '换过去之后列表还在、标着这一个' });
+  check((await b.exec(`return window.__scriptClicks.filter((x) => x !== 'chats').length === 1;`)) === true, '点一行：在 Muse 里站内换过去（没有重新加载），列表还在');
+  await b.switchTo(handles.panel);
+  await tap('[data-testid=muse-pin-off]');
+  await b.switchTo(musePage);
+  await b.waitFor(`document.querySelectorAll('[data-tubemuse]').length === 0 && !document.getElementById('main').getAttribute('style')`, { timeout: 10_000, what: '改回不固定后页面还原' });
+  check(true, '改回不固定：那一列没了，对话区的样式还原');
   await closeTab(musePage);
 
   console.log('\n[故事（DECISIONS §88）：侧边栏把读取函数放进 X 帖子页跑一次（Firefox 的 scripting）→ 联网调研 → 结果分清已证实 / 说法]');
@@ -1765,7 +1791,7 @@ try {
       await sleep(250);
     }
   };
-  const DATE_LINE = /^\d{4}年\d{1,2}月\d{1,2}日 · 农历闰?[正二三四五六七八九十冬腊]月[初十廿三][一二三四五六七八九十] · [甲乙丙丁戊己庚辛壬癸][子丑寅卯辰巳午未申酉戌亥]年 · [鼠牛虎兔龙蛇马羊猴鸡狗猪]年 · (今日|明日|\d+天后)\S{2}$/;
+  const DATE_LINE = /^\d{4}年\d{1,2}月\d{1,2}日 · 农历闰?[正二三四五六七八九十冬腊]月(初[一二三四五六七八九十]|[十廿][一二三四五六七八九]|[二三]十) · [甲乙丙丁戊己庚辛壬癸][子丑寅卯辰巳午未申酉戌亥]年 · [鼠牛虎兔龙蛇马羊猴鸡狗猪]年 · (今日|明日|\d+天后)\S{2}$/;
   const todays = () => [new Date(), new Date(Date.now() - 60_000)].map((d) => `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`);
   // 版本号（DECISIONS §114）：标题栏里"TubeMuse"后面先是版本号——就是 manifest 里的那个（about:addons 显示的同一个值），然后才是日期
   const installed = await b.run(`const m = browser.runtime.getManifest(); return { version: m.version, title: m.sidebar_action.default_title };`);

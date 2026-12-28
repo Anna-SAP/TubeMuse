@@ -10,6 +10,11 @@
 // - 消息之间的日期分隔行（"今天""昨天""12月14日"）；消息正文里碰巧写着的日期、指向别的旁聊的链接（都不该被当成列表里的东西）。
 // 2026-12-21 在真实的 muse.ai 上手测后补了一种左侧栏（__sidebarMode('plain')，照用户的截图）：旁聊那几行不是链接、页面上哪儿都没有会话 ID，
 // 行是 role="button" 的 div；选中的（当前打开的）那一行底色不同，并且常驻显示着"2h"这样的相对时间和"⋯"按钮，别的行鼠标停上去才有。
+// 2026-12-28 又补了一种（__sidebarMode('overlay')），这一种是照真实页面的结构写的（在用户自己的 Chrome 里只看结构、不记内容，DECISIONS §148）：
+// 左边一条 72px 的图标栏（绝对定位）；会话列表是个浮层，和图标栏装在同一个外壳里，点左上角的 Chats 才出现（光标在 Search 里），盖住对话区左边，
+// 点别处、点了一行就收起，收起时整个从页面上拿掉（'overlay-keep' 是万一改成留在 DOM 里、只是看不见的写法）；
+// 对话区自己带着 72px 的左边距；输入框是另外一块，钉在窗口底下；左上角的按钮在旁聊里写的是旁聊的标题，另有给读屏软件的"Open chat and side chats"；
+// 行是 role="button" 的 div，不是链接、页面上没有会话 ID，选中的那一行没有认得出的记号。
 // 单页应用：在站内点左侧栏，网址先换、消息稍后才到；刷新后列表收回到前 6 个加一个"显示更多"。
 // 页面把自己元素上的点击次数记在 sessionStorage，并记下每次自己渲染后的样子，用来确认 TubeMuse 从不点、不改 Muse 的页面。
 
@@ -173,24 +178,48 @@ const CLIENT = String.raw`
 
   // 左侧栏的写法：links 是带会话网址的链接（最初猜的）；plain 是照真实页面截图写的——不是链接，页面上没有会话 ID
   var mode = sessionStorage.getItem('mchat-side') || 'links';
-  window.__sidebarMode = function (m) { mode = m; sessionStorage.setItem('mchat-side', m); renderSide(); };
+  var overlay = function () { return mode.indexOf('overlay') === 0; };
+  var panelOpen = false;
+  window.__panelOpens = 0;
+  // 脚本（不是用户自己）点了什么：按钮的 id 或那一行的字
+  window.__scriptClicks = [];
+  document.addEventListener('click', function (e) { if (!e.isTrusted) window.__scriptClicks.push(e.target.id || String(e.target.textContent).slice(0, 40)); }, true);
+  var dress = function () { document.documentElement.dataset.mode = overlay() ? 'overlay' : ''; if (overlay()) { expanded = true; document.documentElement.lang = 'en'; } };
+  window.__sidebarMode = function (m) { mode = m; sessionStorage.setItem('mchat-side', m); dress(); renderSide(); if (overlay()) renderMain(); };
+  function rail() { return '<div class="rail"><button type="button" aria-label="Chat">💬</button><button type="button" aria-label="Search">🔍</button><button type="button" aria-label="Library">📚</button></div>'; }
+  function panelHtml() {
+    if (!panelOpen && mode !== 'overlay-keep') return '';
+    return '<nav id="panel" class="' + (panelOpen ? '' : 'shut') + '"><div class="find"><input type="search" placeholder="Search"><button type="button" aria-label="More">⋯</button></div>' + plainSidebar() + '</nav>';
+  }
+  function openPanel() {
+    if (panelOpen) return;
+    panelOpen = true;
+    window.__panelOpens += 1;
+    renderSide();
+    document.querySelector('#panel input').focus();
+  }
+  function shutPanel() { if (panelOpen) { panelOpen = false; hovering = null; renderSide(); } }
+  document.addEventListener('pointerdown', function (e) { if (panelOpen && !(e.target instanceof Element && e.target.closest('#panel'))) shutPanel(); });
+  // 有的浮层库在打开之后才开始听 document 上的 click：同一次点击要是还没过去，会被它当成"点了别处"
+  document.addEventListener('click', function (e) { if (panelOpen && !(e.target instanceof Element && e.target.closest('#panel, #chats, .item'))) shutPanel(); });
   var shownNow = [];
   function plainSidebar() {
     var cur = current();
     shownNow = expanded ? threads : threads.slice(0, DATA.visible);
     var rows = shownNow.map(function (t) {
       // bare：选中的那一行没有任何记号（不高亮、不常驻显示日期）——只能靠"用户点了哪一行"对上
-      var active = cur.thread === t && mode !== 'bare';
+      var active = cur.thread === t && mode === 'plain';
       var deco = active || hovering === t.id ? '<span class="d">' + (t.days === 0 ? '2h' : label(t.days)) + '</span><button class="opt" type="button" aria-label="旁聊选项">⋯</button>' : '';
       return '<div class="item' + (active ? ' on' : '') + '" role="button" tabindex="0"><span class="t">' + esc(t.title) + '</span>' + deco + '</div>';
     }).join('');
-    return '<div class="item main-chat' + (cur.main && mode !== 'bare' ? ' on' : '') + '" role="button" tabindex="0"><span>主聊天</span></div>' +
-      '<div class="group"><span class="h">旁聊</span><button type="button" aria-label="新旁聊">+</button></div>' +
+    return '<div class="item main-chat' + (cur.main && mode === 'plain' ? ' on' : '') + '" role="button" tabindex="0"><span>' + (overlay() ? 'Main chat' : '主聊天') + '</span></div>' +
+      '<div class="group"><span class="h">' + (overlay() ? 'Side chats' : '旁聊') + '</span><button type="button" aria-label="新旁聊">+</button></div>' +
       '<div class="list">' + rows + '</div>' + (!expanded && threads.length > DATA.visible ? '<div class="more" role="button" tabindex="0">显示更多</div>' : '');
   }
 
   // ── 左侧栏 ──
   function sidebar() {
+    if (overlay()) return rail() + panelHtml();
     if (mode === 'plain' || mode === 'bare') return plainSidebar();
     var cur = current();
     var shown = expanded ? threads : threads.slice(0, DATA.visible);
@@ -242,24 +271,41 @@ const CLIENT = String.raw`
     var key = cur.main ? 'main' : cur.thread.id;
     var items = (cur.main ? DATA.main : cur.thread.items).concat(extra[key] || []);
     var html = items.map(function (m, i) { return m.divider !== undefined ? '<div class="day"><span>' + label(m.divider) + '</span></div>' : message(style, m, i); }).join('');
-    return '<header><h1>' + esc(cur.main ? '主聊天' : cur.thread.title) + '</h1></header><div id="messages">' + html + '</div>' +
+    return '<header>' + (overlay() ? '<button id="chats" type="button"><i>☰</i><span>' + esc(cur.main ? 'Chats' : cur.thread.title) + '</span><span class="sr-only">Unread chats</span><span class="sr-only">Open chat and side chats</span></button>' : '') + '<h1>' + esc(cur.main ? '主聊天' : cur.thread.title) + '</h1></header><div id="messages">' + html + '</div>' +
       '<form id="composer" onsubmit="return false"><textarea placeholder="问点什么" aria-label="输入消息"></textarea><button type="button">发送</button></form>';
   }
 
   var pending;
-  function renderSide() { document.getElementById('side').innerHTML = sidebar(); layer.innerHTML = floating(); bind(); snap(); }
-  function renderMain() { document.getElementById('main').innerHTML = conversation(); snap(); }
+  function renderSide() { document.getElementById('side').innerHTML = sidebar(); layer.innerHTML = overlay() ? '' : floating(); bind(); snap(); }
+  function renderMain() {
+    document.getElementById('main').innerHTML = conversation();
+    // 真实页面上输入框不在对话区里面，是和它并排的另一块
+    var dock = document.getElementById('dock');
+    if (dock) dock.remove();
+    var form = document.getElementById('composer');
+    if (overlay() && form) {
+      dock = document.createElement('div');
+      dock.id = 'dock';
+      dock.append(form);
+      root.append(dock);
+    }
+    var chats = document.getElementById('chats');
+    if (chats) chats.addEventListener('click', openPanel);
+    snap();
+  }
   function bind() {
     Array.prototype.forEach.call(document.querySelectorAll('#threads li'), function (li) {
       li.addEventListener('mouseenter', function () { if (hovering !== li.dataset.id) { hovering = li.dataset.id; renderSide(); } });
       li.addEventListener('mouseleave', function () { if (hovering === li.dataset.id) { hovering = null; renderSide(); } });
     });
+    var mainRow = document.querySelector('#panel .main-chat');
+    if (mainRow) mainRow.addEventListener('click', function () { shutPanel(); window.__go('/mchat/', { delay: 200 }); });
     // plain：行上没有会话 ID，页面自己按第几行记着是哪个旁聊；点一行就在站内换过去
     Array.prototype.forEach.call(document.querySelectorAll('.list .item'), function (el, i) {
       var t = shownNow[i];
       el.addEventListener('mouseenter', function () { if (hovering !== t.id) { hovering = t.id; renderSide(); } });
       el.addEventListener('mouseleave', function () { if (hovering === t.id) { hovering = null; renderSide(); } });
-      el.addEventListener('click', function (e) { if (e.target instanceof Element && e.target.closest('.opt')) return; window.__go('/mchat/thread/' + t.id, { delay: 300 }); });
+      el.addEventListener('click', function (e) { if (e.target instanceof Element && e.target.closest('.opt')) return; if (overlay()) shutPanel(); window.__go('/mchat/thread/' + t.id, { delay: 300 }); });
     });
   }
   // 站内跳转：网址和左侧栏先换，消息过 delay 毫秒才到（这之间主区是空的）
@@ -308,6 +354,7 @@ const CLIENT = String.raw`
     (extra[key] = extra[key] || []).push(m);
     renderMain();
   };
+  dress();
   renderSide();
   renderMain();
 })`;
@@ -322,7 +369,12 @@ const STYLE =
   ` .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .d { flex: none; font-size: 12px; color: #777; } .opt { flex: none; }` +
   ` main { padding: 8px 12px; } .msg, .turn { margin: 6px 0; } .user .bubble { background: #e8f0ff; } .bubble, .plain { padding: 6px 8px; border-radius: 8px; } .player { display: flex; gap: 6px; font-size: 12px; color: #666; } .player button { width: 16px; height: 16px; } .bubble p, .plain p { margin: 0 0 4px; }` +
   ` .day { text-align: center; font-size: 12px; color: #888; } .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }` +
-  ` .tip { position: fixed; left: 40px; bottom: 8px; padding: 6px 8px; background: #222; color: #fff; border-radius: 6px; pointer-events: none; } textarea { width: 100%; box-sizing: border-box; }`;
+  ` .tip { position: fixed; left: 40px; bottom: 8px; padding: 6px 8px; background: #222; color: #fff; border-radius: 6px; pointer-events: none; } textarea { width: 100%; box-sizing: border-box; }` +
+  // 浮层那一种（照真实页面）：外壳绝对定位，装着 72px 的图标栏和 240px 的浮层；对话区左边距 72px；输入框钉在底下
+  ` [data-mode="overlay"] body { height: 100vh; overflow: hidden; } [data-mode="overlay"] #root { position: relative; display: flex; height: 100vh; } [data-mode="overlay"] #side { position: absolute; left: 0; top: 0; bottom: 0; z-index: 26; display: flex; padding: 0; background: none; } .rail { width: 72px; box-sizing: border-box; border-right: 1px solid #e5e5e5; background: #fff; } .rail button { display: block; margin: 14px auto; border: 0; background: none; }` +
+  ` [data-mode="overlay"] #main { flex: 1; min-width: 0; margin-left: 72px; display: flex; flex-direction: column; padding: 0 16px 80px; background: #fdfdfd; } [data-mode="overlay"] #main header { display: flex; align-items: center; gap: 12px; } [data-mode="overlay"] #main h1 { font-size: 16px; } [data-mode="overlay"] #messages { flex: 1; overflow: auto; } #chats { max-width: 40%; overflow: hidden; white-space: nowrap; border: 0; border-radius: 16px; padding: 6px 14px; box-shadow: 0 1px 6px #0002; background: #fff; } #chats i { margin-right: 6px; font-style: normal; }` +
+  ` #dock { position: fixed; left: 72px; right: 0; bottom: 8px; z-index: 20; padding: 0 16px; } #dock form { margin: 0; }` +
+  ` #panel { width: 240px; box-sizing: border-box; padding: 12px; background: #fff; box-shadow: 6px 0 18px #0003; z-index: 40; overflow: auto; } #panel.shut { display: none; } #panel input { width: 80%; }`;
 
 /** @param {string} path /mchat/ 开头的路径；认不出的返回 undefined（mock 回 404） */
 export function musePage(path) {
