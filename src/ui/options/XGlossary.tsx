@@ -1,11 +1,12 @@
 // 设置页"25. X 上下文解读"→「悬停翻译帖子」下面的术语表（2026-12-24 新增，见 DECISIONS §135）：加、改、删、导入导出、恢复预置。
 // 只存你的改动；存本机，后台再放一份进浏览器的同步存储。每次改动都从存储里现读再写，别的页面、别的电脑刚改的不会被盖掉。
 // 点列名换排法（DECISIONS §151）：只换这里显示的先后，不写存储；怎么排在 x-glossary-sort.ts。
+// 格子里正在打、还没存的字，表怎么重画都留着；这时那个词在别处删掉了，那一行也先留着（DECISIONS §152）。
 // 从浮层的「现有术语」过来时（网址 # 后面是 x-glossary-open，见 DECISIONS §141），打开就停在这里，光标在"原文词"格子里。
 
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { X_GLOSSARY } from '../../config/defaults';
-import { X_GLOSSARY_MSG, buildGlossaryFile, effectiveTerms, importGlossary, removeTerm, restoreSeeds, setTerm, termKey, touchedSeeds, type XTerm } from '../../core/x-glossary';
+import { X_GLOSSARY_MSG, buildGlossaryFile, effectiveTerms, importGlossary, removeTerm, restoreSeeds, setTerm, termKey, touchedSeeds, type XGlossaryState, type XTerm } from '../../core/x-glossary';
 import { IS_FIREFOX } from '../../platform';
 import { dayKey, formatDateTime } from '../../core/time';
 import { xLangName } from '../../core/x-translate';
@@ -56,6 +57,20 @@ function SortHead({ by, sort, onSort }: { by: XGlossarySort['by']; sort: XGlossa
 /** 光标在表里某一行（格子或「删除」）上 */
 const inRow = (el: EventTarget | null): boolean => el instanceof Element && !!el.closest('.xglossary-item');
 
+type Field = 'source' | 'target';
+
+/** 格子里和存着的不一样的字：光标还没离开，或者正在存。同时最多一格 */
+interface Draft {
+  to: string;
+  row: number;
+  field: Field;
+  text: string;
+  /** 这一行最后一次在表里的样子：在别处删掉了还能照着画 */
+  term: XTerm;
+  /** 已经拿去存了：存的那一刻看到的表。表一变就照表里的显示 */
+  saving?: XGlossaryState;
+}
+
 /** 从浮层的「现有术语」过来的 */
 const FROM_TIP = location.hash === `#${X_GLOSSARY_MSG.open}`;
 
@@ -97,12 +112,15 @@ export function XGlossary({ to }: { to: string }) {
   // 排法只活在这个页面里：不存，重新打开又是 A–Z
   const [sort, setSort] = useState(DEFAULT_SORT);
   /** 眼前这张表从上到下是哪几条 */
-  const shown = useRef<string[]>([]);
+  const shown = useRef<number[]>([]);
+  /** 每条术语（termKey）在表里的行号：改了原文词还是同一行，光标和正在打的字才不会丢 */
+  const rowIds = useRef({ of: new Map<string, number>(), next: 1, renamed: undefined as { from: string; to: string } | undefined });
+  const draft = useRef<Draft>();
   const [, settle] = useState(0);
   /** 正在存的改动有几处：存完表会自己重画，这之前不要补排——那会先把格子写回旧的字 */
   const saving = useRef(0);
   const holding = inRow(document.activeElement);
-  // 光标所在的那一行没了（删了、改了原文词）：这时没有"离开"可等，补排一次
+  // 光标所在的那一行没了（删了、改成了表里另一条）：这时没有"离开"可等，补排一次
   useEffect(() => {
     if (holding && !inRow(document.activeElement)) settle((n) => n + 1);
   });
@@ -113,11 +131,36 @@ export function XGlossary({ to }: { to: string }) {
     return landOn(titleRef.current);
   }, [ready]);
   if (!state) return null;
-  const sorted = sortTerms(effectiveTerms(state, to), sort);
-  const keyOf = (t: XTerm) => termKey(t.source, to);
+  const live = effectiveTerms(state, to);
+  const ids = rowIds.current;
+  const of = new Map<string, number>();
+  for (const t of live) {
+    const key = termKey(t.source, to);
+    const renamed = ids.renamed?.to === key ? ids.of.get(ids.renamed.from) : undefined;
+    if (renamed !== undefined) ids.renamed = undefined;
+    of.set(key, ids.of.get(key) ?? renamed ?? ids.next++);
+  }
+  const idOf = (t: XTerm): number => of.get(termKey(t.source, to)) ?? 0;
+  // 存好了，或者换成了另一种语言的表
+  if (draft.current && ((draft.current.saving && draft.current.saving !== state) || draft.current.to !== to)) draft.current = undefined;
+  const typing = draft.current;
+  /** 正在改的词在别处删掉了：那一行先留着，等你改完存下，或者没改就离开 */
+  let gone: XTerm | undefined;
+  if (typing) {
+    const now = live.find((t) => idOf(t) === typing.row);
+    if (now) typing.term = now;
+    else if (holding || typing.saving) {
+      gone = typing.term;
+      of.set(termKey(gone.source, to), typing.row);
+    }
+  }
+  ids.of = of;
+  const sorted = sortTerms(gone ? [...live, gone] : live, sort);
   // 光标还在表里时各行不挪地方，离开了再排
-  const terms = holding ? keepPlaces(sorted, shown.current, keyOf) : sorted;
-  shown.current = terms.map(keyOf);
+  const terms = holding ? keepPlaces(sorted, shown.current, idOf) : sorted;
+  shown.current = terms.map(idOf);
+  /** 格子里该写什么：正在打的字优先 */
+  const cell = (t: XTerm, field: Field): string => (typing?.row === idOf(t) && typing.field === field ? typing.text : t[field]);
   const touched = touchedSeeds(state);
   const lang = xLangName(to, true);
   const { timeZone } = appCtx();
@@ -144,13 +187,33 @@ export function XGlossary({ to }: { to: string }) {
       setTarget('');
     }
   };
-  const edit = async (t: XTerm, input: HTMLInputElement, field: 'source' | 'target') => {
-    const value = input.value;
+  const type = (t: XTerm, field: Field, text: string) => {
+    draft.current = { to, row: idOf(t), field, text, term: t };
+  };
+  const edit = async (t: XTerm, input: HTMLInputElement, field: Field) => {
+    const text = input.value;
+    const mine: Draft = { to, row: idOf(t), field, text, term: t, saving: state };
+    draft.current = mine;
     saving.current++;
-    const ok = await change((s, now) => setTerm(s, { source: t.source, target: t.target, [field]: value, to, was: t.source }, now));
+    const ok = await change((s, now) => {
+      const r = setTerm(s, { source: t.source, target: t.target, [field]: text, to, was: t.source }, now);
+      if (!('problem' in r) && field === 'source') ids.renamed = { from: termKey(t.source, to), to: termKey(text, to) };
+      return r;
+    });
     saving.current--;
+    if (ok) return;
     // 没存成：格子里恢复原来的
-    if (!ok) input.value = t[field];
+    if (draft.current === mine) draft.current = undefined;
+    input.value = t[field];
+    settle((n) => n + 1);
+  };
+  /** 光标离开一格。改过的这时已经拿去存了；还留着的草稿是改来改去又变回原样的，不用再留 */
+  const leave = (e: FocusEvent) => {
+    // 只是切到别的窗口：光标还在这一格，打到一半的字不动
+    if (!inRow(e.target) || document.activeElement === e.target) return;
+    const idle = !!draft.current && !draft.current.saving;
+    if (idle) draft.current = undefined;
+    if (idle || (!saving.current && !inRow(e.relatedTarget))) settle((n) => n + 1);
   };
   const doExport = () => {
     const ctx = appCtx();
@@ -209,7 +272,7 @@ export function XGlossary({ to }: { to: string }) {
           <span data-testid="xglossary-result">{note.text}</span>
         </Notice>
       )}
-      <div class="xglossary-list" data-testid="xglossary-list" ref={listRef} onFocusOut={(e) => !saving.current && inRow(e.target) && !inRow(e.relatedTarget) && settle((n) => n + 1)}>
+      <div class="xglossary-list" data-testid="xglossary-list" ref={listRef} onFocusOut={leave}>
         {!!terms.length && (
           <div class="row xglossary-head muted small" data-testid="xglossary-head">
             <span class="xglossary-no">#</span>
@@ -221,13 +284,19 @@ export function XGlossary({ to }: { to: string }) {
           </div>
         )}
         {terms.map((t, i) => (
-          <div class="row xglossary-item" key={keyOf(t)} data-testid="xglossary-row" data-origin={t.origin} data-source={t.source}>
+          <div class="row xglossary-item" key={idOf(t)} data-testid="xglossary-row" data-origin={t === gone ? 'gone' : t.origin} data-source={t.source}>
             <span class="xglossary-no muted small" data-testid="xglossary-no">
               {i + 1}
             </span>
-            <input class="input" aria-label="原文词" maxLength={X_GLOSSARY.maxTermChars} value={t.source} onChange={(e) => void edit(t, e.currentTarget, 'source')} />
-            <input class="input" aria-label={`${t.source} 的译法`} maxLength={X_GLOSSARY.maxTermChars} value={t.target} onChange={(e) => void edit(t, e.currentTarget, 'target')} />
-            <span class="xglossary-from muted small">{ORIGIN[t.origin]}</span>
+            <input class="input" aria-label="原文词" maxLength={X_GLOSSARY.maxTermChars} value={cell(t, 'source')} onInput={(e) => type(t, 'source', e.currentTarget.value)} onChange={(e) => void edit(t, e.currentTarget, 'source')} />
+            <input class="input" aria-label={`${t.source} 的译法`} maxLength={X_GLOSSARY.maxTermChars} value={cell(t, 'target')} onInput={(e) => type(t, 'target', e.currentTarget.value)} onChange={(e) => void edit(t, e.currentTarget, 'target')} />
+            {t === gone ? (
+              <span class="xglossary-from small warn-text" title="这个词刚在别处删掉了。改完照样存下来；不改就离开，这一行会收走">
+                别处已删
+              </span>
+            ) : (
+              <span class="xglossary-from muted small">{ORIGIN[t.origin]}</span>
+            )}
             <Times t={t} timeZone={timeZone} />
             <button class="btn small xglossary-end" aria-label={`删除 ${t.source}`} data-testid="xglossary-remove" onClick={() => void change((s, now) => ({ state: removeTerm(s, t.source, to, now) }), `已删「${t.source}」`)}>
               删除
