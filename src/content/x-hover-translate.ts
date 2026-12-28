@@ -11,6 +11,8 @@
 // - 疑似俚语（DECISIONS §138）：后台译完顺手判出来的可疑词，在译文下面提醒一行，各带「查 UD」（后台开新标签页）和「解释」（点了才把这一条发给解读用的大模型）。
 //   解释按"帖子 + 目标语言 + 正文 + 词"记在内存里：连点、移开再停上来都不重复花钱，迟到的只画给它自己那一条。推荐译法看过、点了才存，走加术语的同一套核对。没有可疑词时浮层和原来一样。
 // - 解读「存为 PNG」（DECISIONS §139）要带上译文时，从这里拿已经译好的（translated）：只看内存里现成的，不为它去译；作废的条件和译文缓存一样。术语底色的位置也是同一份，「高亮术语」关着时不给。
+// - 浮层多大、放哪儿（DECISIONS §149）：先找放得下全文的地方和宽度，整个屏幕都放不下才滚动。你在浮层里点过东西之后它不再搬家，只在原处变高变矮，滚到哪儿就停在哪儿；
+//   「加术语」的表单一打开就整个在眼前。大小用替身去量，眼前这份不动，所以不用、也不许在这里写滚动位置（构建时检查）。
 // - 「回复」徽章的原帖预览开着、或鼠标在 TubeMuse 自己的徽章和按钮上时不弹，两个浮层不会叠在一起。
 
 import { X_CONTEXT, X_GLOSSARY, X_SLANG, X_TRANSLATE } from '../config/defaults';
@@ -21,6 +23,7 @@ import type { XSavedTranslation } from '../core/x-save-card';
 import { X_SLANG_MSG, sanitizeXSlangReply, type XSlang, type XSlangReply } from '../core/x-slang';
 import {
   X_TRANSLATE_MSG,
+  growXTranslation,
   markedPieces,
   placeXTranslation,
   planXTranslation,
@@ -28,12 +31,12 @@ import {
   xLangName,
   xTermTexts,
   xTranslateProblem,
-  xTranslationWidth,
   type XBody,
   type XPlanPart,
   type XRect,
   type XSegment,
   type XSegmentReply,
+  type XSpot,
   type XTranslateBill,
   type XTranslateReply,
 } from '../core/x-translate';
@@ -87,6 +90,8 @@ export const HOVER_CSS = `
 .tip .body + .label, .tip .foot + .label { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(120, 134, 148, .3); }
 .tip .foot { font-size: 12px; color: #536471; }
 .tip[data-scroll] { overscroll-behavior: contain; }
+.tip[data-scroll] > .term, .tip[data-scroll] > .waiting { position: sticky; bottom: 0; background: inherit; }
+.tip[data-waiting] > [inert] { opacity: .5; }
 .tip .terms { white-space: nowrap; }
 .tip .terms button { font-size: 12px; }
 .tip .terms button + button { margin-left: 8px; }
@@ -135,7 +140,16 @@ interface Showing {
   /** 刚点了保存：表单收起后浮层变矮、鼠标下面换成了别的东西，但鼠标没动。鼠标还在表单原来占的这块地方时，当作没离开 */
   hold: XRect | undefined;
   box: XRect;
+  /** 现在画着的东西里有没有要点的（见 place） */
+  reach: Reach;
+  /** 弹出来时放在哪儿。settled 之后都从这里往外长 */
+  home: XSpot | undefined;
+  /** 在浮层里点过东西了：不再换地方 */
+  settled: boolean;
 }
+
+/** must = 有不点不行的；may = 有可点可不点的（加术语）；no = 没有 */
+type Reach = 'must' | 'may' | 'no';
 
 /** 一条的译文，和是谁译的 */
 interface Answer {
@@ -153,6 +167,7 @@ interface Made extends Answer {
 
 type Explained = { status: 'pending' } | { status: 'done'; reply: Extract<XSlangReply, { ok: true }> } | { status: 'failed'; why: string };
 
+const TRANSLATING = IS_FIREFOX ? '正在译…' : '正在用本机翻译…';
 const SAVE = '保存并重译';
 const SAVE_ANYWAY = '仍然保存';
 
@@ -263,7 +278,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
     const tip = document.createElement('div');
     tip.className = 'tip';
     tip.popover = 'manual';
-    showing = { article, card, key, to, plan, tip, parts: known === 'pending' ? undefined : known?.parts, bill: known === 'pending' ? undefined : known?.bill, orphaned: false, enter: undefined, patient: false, form: undefined, saved: undefined, adopting: undefined, hold: undefined, box: { left: 0, top: 0, right: 0, bottom: 0 } };
+    showing = { article, card, key, to, plan, tip, parts: known === 'pending' ? undefined : known?.parts, bill: known === 'pending' ? undefined : known?.bill, orphaned: false, enter: undefined, patient: false, form: undefined, saved: undefined, adopting: undefined, hold: undefined, box: { left: 0, top: 0, right: 0, bottom: 0 }, reach: 'no', home: undefined, settled: false };
     card.root.append(tip);
     tip.showPopover();
     paint();
@@ -329,7 +344,8 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
 
   function paint(): void {
     if (!showing || showing.form) return;
-    const { plan, card, parts, bill, to, tip, orphaned, saved } = showing;
+    const { plan, card, parts, bill, to, tip, orphaned, saved, settled } = showing;
+    if (settled && !parts && !orphaned && tip.querySelector('.body')) return wait();
     const target = xLangName(to, true);
     const out: HTMLElement[] = [];
     /** 没译成的那几块缺的是哪种原文（带去设置页） */
@@ -346,7 +362,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
       }
       const reply = parts?.[at++];
       if (orphaned) continue;
-      if (!reply) out.push(line('foot', IS_FIREFOX ? '正在译…' : '正在用本机翻译…'));
+      if (!reply) out.push(line('foot', TRANSLATING));
       else if (reply.ok) {
         const body = line('body', '');
         // 按术语表换上的译法加底色（§137）。每一截都当文字放进去；<mark> 不带边距，字的位置和不加时一样
@@ -408,11 +424,24 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
       out.push(terms);
     }
     tip.setAttribute('role', 'tooltip');
+    delete tip.dataset.waiting;
     tip.replaceChildren(...out);
     const mine = showing;
     // 点过「解释」：要读、要点，鼠标得进得去整个浮层
     const reading = slang.some((s) => explained.has(explainKey(mine, s.word)));
     place(missing || reading ? 'must' : done.length ? 'may' : 'no');
+  }
+
+  /** 存好了、等着重译：旧译文变淡留在原处（点不了），下面写着正在译。译好再换掉，浮层不会缩成一行又弹回来 */
+  function wait(): void {
+    if (!showing) return;
+    const { tip } = showing;
+    tip.querySelectorAll(':scope > .term, :scope > .terms, :scope > .waiting').forEach((el) => el.remove());
+    for (const el of tip.children) el.toggleAttribute('inert', true);
+    tip.append(line('foot waiting', TRANSLATING));
+    tip.dataset.waiting = '';
+    tip.setAttribute('role', 'tooltip');
+    place('no');
   }
 
   // ── 疑似俚语（DECISIONS §138）──
@@ -478,6 +507,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
     const key = explainKey(mine, word);
     const before = explained.get(key);
     if (before && before.status !== 'failed') return;
+    mine.settled = true;
     const input = deps.context(mine.card.root.host);
     const translation = (mine.parts ?? []).flatMap((p) => (p.ok ? p.text : [])).join('\n');
     const know = (state: Explained): void => {
@@ -514,6 +544,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
       return;
     }
     mine.adopting = { word };
+    mine.settled = true;
     repaint();
     void store(mine, check.source, target).then((problem) => {
       mine.adopting = problem ? { word, problem } : undefined;
@@ -660,6 +691,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
     tools.className = 'tools';
     tools.append(go, back);
     form.append(err, tools);
+    mine.settled = true;
     tip.setAttribute('role', 'dialog');
     tip.querySelector('.terms')?.remove();
     tip.append(form);
@@ -745,27 +777,37 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
     );
   }
 
-  /** 放在卡片旁边：不盖正文、不压鼠标（见 core 的 placeXTranslation）。reach：里面有没有要点的东西——must 不点不行的，may 可点可不点的（加术语） */
-  function place(reach: 'must' | 'may' | 'no'): void {
+  /** 定大小和位置（见 core 的 placeXTranslation、growXTranslation）。reach：里面有没有要点的东西 */
+  function place(reach: Reach): void {
     if (!showing) return;
     const { tip, article, card } = showing;
     const view = { width: document.documentElement.clientWidth, height: innerHeight };
-    const rect = article.getBoundingClientRect();
-    const { side, width } = xTranslationWidth(rect, view);
-    tip.style.width = `${width}px`;
-    tip.style.maxHeight = 'none';
-    const height = tip.getBoundingClientRect().height;
-    const spot = placeXTranslation({ side, width, height, card: rect, text: card.texts.map((t) => t.getBoundingClientRect()), pointer, view });
-    tip.style.maxHeight = `${spot.maxHeight}px`;
+    // 量大小用替身：在眼前这份上放开高度、换宽度，浏览器会把里面滚到的位置清掉
+    const probe = tip.cloneNode(true) as HTMLDivElement;
+    probe.popover = null;
+    probe.style.cssText = 'visibility: hidden; left: 0; top: 0;';
+    for (const i of probe.querySelectorAll('[autofocus]')) i.removeAttribute('autofocus');
+    card.root.append(probe);
+    const heightAt = (width: number): number => {
+      probe.style.width = `${width}px`;
+      return probe.getBoundingClientRect().height;
+    };
+    const fresh = (): XSpot => placeXTranslation({ heightAt, card: article.getBoundingClientRect(), text: card.texts.map((t) => t.getBoundingClientRect()), pointer, view });
+    const home = showing.settled && showing.home ? showing.home : fresh();
+    const spot = showing.settled ? growXTranslation({ home, heightAt, view }) : home;
+    probe.remove();
+    tip.style.width = `${spot.width}px`;
+    tip.style.maxHeight = `${spot.scrolls ? spot.height : view.height - X_TRANSLATE.gapPx - spot.top}px`;
     tip.style.left = `${spot.left}px`;
     tip.style.top = `${spot.top}px`;
-    const scrolls = height > spot.maxHeight;
-    showing.patient = scrolls || reach === 'must';
-    showing.enter = showing.patient || (reach === 'may' && side !== 'none') ? 'all' : reach === 'may' ? 'button' : undefined;
+    showing.reach = reach;
+    showing.home = home;
+    showing.patient = spot.scrolls || reach === 'must';
+    showing.enter = showing.patient || (reach === 'may' && spot.beside) ? 'all' : reach === 'may' ? 'button' : undefined;
     if (showing.enter) tip.dataset.enter = showing.enter;
     else delete tip.dataset.enter;
-    tip.toggleAttribute('data-scroll', scrolls);
-    showing.box = { left: spot.left, top: spot.top, right: spot.left + width, bottom: spot.top + Math.min(height, spot.maxHeight) };
+    tip.toggleAttribute('data-scroll', spot.scrolls);
+    showing.box = { left: spot.left, top: spot.top, right: spot.left + spot.width, bottom: spot.top + spot.height };
   }
 
   // ── 鼠标 ──（只看，不拦；只认真的鼠标 / 触控笔，页面脚本造的事件、手指点一下带出来的不算）
@@ -852,6 +894,12 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
     },
     LISTEN,
   );
+
+  // 窗口大小、页面缩放变了：重新放（填着术语时也不会留在屏幕外面）
+  window.addEventListener('resize', () => {
+    if (!showing) return;
+    place(showing.reach);
+  });
 
   return {
     /** 页面有变化：开着的那张不在了、换成了别的帖子就收起来 */

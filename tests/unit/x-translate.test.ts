@@ -6,6 +6,7 @@ import {
   detectXLang,
   keepsAll,
   normalizeXRuns,
+  growXTranslation,
   placeXTranslation,
   planXTranslation,
   sameXLang,
@@ -18,7 +19,6 @@ import {
   xLangName,
   xSourceCode,
   xTranslateProblem,
-  xTranslationWidth,
   type XRun,
 } from '../../src/core/x-translate';
 import type { AppContext } from '../../src/services/context';
@@ -158,51 +158,128 @@ describe('页面和后台之间的消息：不可信', () => {
   });
 });
 
-describe('浮层放哪儿', () => {
+describe('浮层放哪儿（DECISIONS §149）：放得下全文就不滚动', () => {
   const view = { width: 1280, height: 800 };
   const card = { left: 300, top: 100, right: 900, bottom: 400 };
   const text = [{ left: 360, top: 140, right: 880, bottom: 260 }];
   const pointer = { x: 500, y: 200 };
-  const put = (c: typeof card, v: typeof view, height: number, texts = text, at = pointer) => {
-    const w = xTranslationWidth(c, v);
-    const spot = placeXTranslation({ ...w, height, card: c, text: texts, pointer: at, view: v });
-    return { ...w, ...spot, bottom: spot.top + Math.min(height, spot.maxHeight), right: spot.left + w.width };
+  type Rect = typeof card;
+  /** 这么多字（14 像素一个、一行 22）排成这么宽时多高，另加 60 的小字和按钮；lines = 本来就断开的短句，加宽也不会变矮 */
+  const chars = (n: number, lines = 0) => (w: number) => 60 + 22 * Math.max(lines, Math.ceil(n / Math.floor((w - 26) / 14)));
+  const fixed = (h: number) => () => h;
+  const put = (heightAt: (w: number) => number, o: { card?: Rect; view?: typeof view; text?: Rect[]; pointer?: typeof pointer } = {}) => {
+    const v = o.view ?? view;
+    const texts = o.text ?? text;
+    const at = o.pointer ?? pointer;
+    const s = placeXTranslation({ heightAt, card: o.card ?? card, text: texts, pointer: at, view: v });
+    const [right, bottom] = [s.left + s.width, s.top + s.height];
+    expect(s.left).toBeGreaterThanOrEqual(8);
+    expect(s.top).toBeGreaterThanOrEqual(8);
+    expect(right).toBeLessThanOrEqual(v.width - 8);
+    expect(bottom).toBeLessThanOrEqual(v.height - 8);
+    expect(s.scrolls).toBe(heightAt(s.width) > s.height);
+    return { ...s, right, bottom, onText: texts.some((r) => s.left < r.right && right > r.left && s.top < r.bottom && bottom > r.top), onPointer: at.x >= s.left && at.x <= right && at.y >= s.top && at.y <= bottom };
   };
+  /** 用户截图里的样子：中间一栏 600 宽，右边剩得不多；卡片从 180 开始、比屏幕还高，正文到 410 */
+  const x = { view: { width: 930, height: 814 }, card: { left: 88, top: 180, right: 688, bottom: 900 }, text: [{ left: 152, top: 212, right: 672, bottom: 412 }], pointer: { x: 213, y: 224 } };
 
-  it('右边放得下就放右边，和正文顶端对齐；右边不够放左边', () => {
-    expect(put(card, view, 200)).toMatchObject({ side: 'right', left: 908, top: 140, width: 364 });
-    expect(put({ ...card, left: 600, right: 1200 }, view, 200)).toMatchObject({ side: 'left', right: 592 });
+  it('短的和以前一样：右边放得下就放右边，和正文顶端对齐；右边不够放左边', () => {
+    expect(put(fixed(200))).toMatchObject({ left: 908, top: 140, width: 364, beside: true });
+    expect(put(fixed(200), { card: { ...card, left: 600, right: 1200 } })).toMatchObject({ right: 592, beside: true });
   });
 
   it('放左右时太靠下的往上挪，整个在屏幕里', () => {
-    const r = put({ ...card, top: 600, bottom: 900 }, view, 300, [{ ...text[0]!, top: 640, bottom: 760 }]);
-    expect(r.bottom).toBeLessThanOrEqual(view.height - 8);
+    expect(put(fixed(300), { card: { ...card, top: 600, bottom: 900 }, text: [{ ...text[0]!, top: 640, bottom: 760 }] })).toMatchObject({ bottom: 792, scrolls: false });
   });
 
   it('窄屏：贴着卡片下面；下面不够就贴着上面', () => {
     const narrow = { width: 640, height: 800 };
     const c = { left: 20, top: 100, right: 620, bottom: 400 };
-    expect(put(c, narrow, 200)).toMatchObject({ side: 'none', left: 20, top: 408, width: 600 });
-    expect(put({ ...c, top: 500, bottom: 780 }, narrow, 200)).toMatchObject({ bottom: 492 });
+    expect(put(fixed(200), { card: c, view: narrow })).toMatchObject({ left: 20, top: 408, width: 600, beside: false, up: false });
+    expect(put(fixed(200), { card: { ...c, top: 500, bottom: 780 }, view: narrow, text: [{ left: 60, top: 540, right: 600, bottom: 640 }], pointer: { x: 300, y: 560 } })).toMatchObject({ bottom: 492, up: true });
   });
 
-  it('卡片比屏幕还高：不盖正文、不压鼠标', () => {
-    const narrow = { width: 640, height: 600 };
-    const c = { left: 0, top: -50, right: 640, bottom: 900 };
-    const body = [{ left: 60, top: 20, right: 620, bottom: 200 }];
-    const r = put(c, narrow, 150, body, { x: 300, y: 100 });
-    expect(r.top).toBeGreaterThanOrEqual(200);
-    // 鼠标就停在正文下面那一块：换个地方
-    const moved = put(c, narrow, 150, body, { x: 300, y: 250 });
-    expect(moved.top).toBeGreaterThan(250);
+  it('用户截图那一条：上面只剩一窄条放不下 → 不挤在那里滚动，换到正文下面，全文露着', () => {
+    const s = put(chars(150, 10), x);
+    expect(s).toMatchObject({ scrolls: false, width: 600, top: 420 });
+    expect(s.onText || s.onPointer).toBe(false);
   });
 
-  it('正文占满屏幕、译文又很长：仍在屏幕里，鼠标不在下面，里面滚动', () => {
-    const narrow = { width: 640, height: 600 };
-    const r = put({ left: 0, top: -500, right: 640, bottom: 1500 }, narrow, 2000, [{ left: 0, top: -400, right: 640, bottom: 1400 }], { x: 300, y: 150 });
-    expect(r.top).toBeGreaterThan(150);
-    expect(r.bottom).toBeLessThanOrEqual(600);
-    expect(r.maxHeight).toBeLessThan(2000);
+  it('平常的宽度放不下就加宽：够了就不再宽', () => {
+    // 右边有 700 宽，380 宽时要 1000 多高
+    const wide = { width: 1500, height: 800 };
+    const c = { left: 100, top: 100, right: 784, bottom: 400 };
+    const s = put(chars(1100), { view: wide, card: c });
+    expect(s).toMatchObject({ scrolls: false, beside: true });
+    expect(s.width).toBeGreaterThan(380);
+    expect(chars(1100)(s.width / 1.25)).toBeGreaterThan(784);
+  });
+
+  it('不盖正文放不下、盖着放得下：宁可盖着也不滚动，盖得最少，不压着鼠标', () => {
+    const s = put(chars(900), { ...x, card: { ...x.card, bottom: 3000 }, text: [{ left: 152, top: 212, right: 672, bottom: 2900 }] });
+    expect(s).toMatchObject({ scrolls: false, onText: true, onPointer: false });
+  });
+
+  it('只有铺满屏幕才放得下：也不滚动', () => {
+    const v = { width: 700, height: 800 };
+    const s = put(fixed(700), { view: v, card: { left: 20, top: -50, right: 620, bottom: 2000 }, text: [{ left: 60, top: 0, right: 600, bottom: 1900 }], pointer: { x: 345, y: 392 } });
+    expect(s).toMatchObject({ scrolls: false, height: 700 });
+  });
+
+  it('比整个屏幕还长：才滚动，高度用满，不压着鼠标', () => {
+    expect(put(chars(9000))).toMatchObject({ scrolls: true, top: 8, height: 784, onPointer: false });
+    // 卡片旁边够宽就放旁边，不盖正文
+    expect(put(chars(9000), { view: { width: 1500, height: 800 } })).toMatchObject({ scrolls: true, height: 784, left: 908, right: 1492, beside: true, onText: false });
+    expect(put(chars(9000), { ...x, pointer: { x: 600, y: 300 } })).toMatchObject({ scrolls: true, height: 798, onPointer: false });
+    // 又窄又矮（放大了页面）
+    expect(put(chars(9000), { view: { width: 420, height: 300 }, card: { left: 0, top: 60, right: 420, bottom: 900 }, text: [{ left: 60, top: 90, right: 400, bottom: 500 }], pointer: { x: 210, y: 150 } })).toMatchObject({ scrolls: true, onPointer: false });
+  });
+
+  it('各种卡片、鼠标、窗口、长度：只要有哪个宽度整个屏幕放得下，就不滚动', () => {
+    for (const width of [360, 520, 700, 930, 1280, 1920]) {
+      for (const height of [320, 600, 814, 1100]) {
+        for (const top of [-400, 20, 180, height - 120]) {
+          for (const n of [20, 200, 700, 1500, 4000]) {
+            const v = { width, height };
+            const left = Math.max(0, (width - 600) / 2);
+            const right = Math.min(width, left + 600);
+            const c = { left, top, right, bottom: top + 700 };
+            const h = chars(n);
+            const s = put(h, { view: v, card: c, text: [{ left: left + 60, top: top + 30, right: right - 16, bottom: top + 330 }], pointer: { x: left + 90, y: clampIn(top + 60, height) } });
+            const fits = h(width - 16) <= height - 16;
+            expect(s.scrolls, JSON.stringify({ width, height, top, n })).toBe(!fits);
+          }
+        }
+      }
+    }
+  });
+  const clampIn = (y: number, height: number) => Math.max(10, Math.min(height - 10, y));
+
+  describe('点过之后不搬家', () => {
+    const grow = (home: ReturnType<typeof placeXTranslation>, h: number | ((w: number) => number), v = view) => growXTranslation({ home, heightAt: typeof h === 'number' ? fixed(h) : h, view: v });
+    const home = { left: 88, top: 420, width: 600, height: 278, scrolls: false, beside: false, up: false };
+
+    it('变高往下长；到头了往回挪；变回来位置也回来', () => {
+      expect(grow(home, 358)).toMatchObject({ left: 88, top: 420, height: 358 });
+      expect(grow(home, 500)).toMatchObject({ left: 88, top: 292, height: 500, scrolls: false });
+      expect(grow(home, 278)).toEqual(home);
+    });
+
+    it('放在上面的往上长，下沿不动', () => {
+      expect(grow({ ...home, top: 200, up: true }, 358)).toMatchObject({ top: 120, height: 358 });
+      expect(grow({ ...home, top: 200, up: true }, 100)).toMatchObject({ top: 378, height: 100 });
+    });
+
+    it('比屏幕还高：先加宽，再不行才滚动，高度用满', () => {
+      const s = grow(home, chars(1500));
+      expect(s).toMatchObject({ scrolls: false });
+      expect(s.width).toBeGreaterThan(600);
+      expect(grow(home, 2000)).toMatchObject({ width: 600, top: 8, height: 784, scrolls: true });
+    });
+
+    it('窗口变小：跟着收进屏幕里', () => {
+      expect(grow(home, 358, { width: 500, height: 400 })).toMatchObject({ left: 8, width: 484, top: 34, height: 358 });
+    });
   });
 });
 

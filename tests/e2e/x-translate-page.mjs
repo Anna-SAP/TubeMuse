@@ -5,7 +5,7 @@
 
 export const X_TR_PATH = '/xpage/home?tl=tr';
 
-/** @typedef {{ id: string; el: string; user: string; name: string; lang?: string; html: string; quote?: { id: string; user: string; name: string; lang: string; text: string }; replyTo?: string }} TrCard */
+/** @typedef {{ id: string; el: string; user: string; name: string; lang?: string; html: string; quote?: { id: string; user: string; name: string; lang: string; text: string }; replyTo?: string; media?: number }} TrCard */
 const a = (/** @type {string} */ text, /** @type {string} */ path) => `<a href="/xpage/${path}">${text}</a>`;
 
 /** @satisfies {Record<string, TrCard>} */
@@ -34,6 +34,17 @@ export const X_TS = {
   plain: { id: '2130000000000000912', el: 'ts-plain', user: 'ts_plain', name: 'Plain', lang: 'es', html: '<span>Nothing to see here.</span>' },
   late: { id: '2130000000000000913', el: 'ts-late', user: 'ts_late', name: 'Late', lang: 'es', html: '<span>so much rizz today</span>' },
   wordy: { id: '2130000000000000914', el: 'ts-wordy', user: 'ts_wordy', name: 'Wordy', lang: 'es', html: '<span>they are delulu again</span>' },
+};
+/**
+ * 浮层放得下就不滚动（DECISIONS §149）用的另一页：/xpage/home?tl=tf。标成意大利语，理由同上。
+ * long 照用户截图里那条：好几段短句，下面跟着一大张图，卡片比屏幕还高，上面只剩一窄条；huge 的译文比整个屏幕还高（不超过一条最多译的字数）
+ */
+export const X_TF_PATH = '/xpage/home?tl=tf';
+/** @satisfies {Record<string, TrCard>} */
+export const X_TF = {
+  first: { id: '2130000000000000931', el: 'tf-first', user: 'tf_first', name: 'First', lang: 'it', html: '<span>Short one.</span>' },
+  long: { id: '2130000000000000932', el: 'tf-long', user: 'tf_long', name: 'Long Person', lang: 'it', html: `<span>${['This is HOW you run millions of them.', '100 of them pause and resume without losing context.', 'All sharing just 20 workers on one substrate.', '100% open source.', 'The link is below.'].join('\n\n')}</span>`, media: 700 },
+  huge: { id: '2130000000000000933', el: 'tf-huge', user: 'tf_huge', name: 'Huge Person', lang: 'it', html: `<span>${Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1}: twenty workers share one substrate and nobody loses any context.`).join('\n\n')}</span>` },
 };
 /** 解读「存为 PNG」（DECISIONS §139）用的另一页：/xpage/home?tl=sv。标成德语，理由同上 */
 export const X_SV_PATH = '/xpage/home?tl=sv';
@@ -75,6 +86,7 @@ function card(c) {
     (c.replyTo ? `<div>回复 <a href="/xpage/${c.replyTo}"><span dir="ltr">@${c.replyTo}</span></a></div>` : '') +
     `<div dir="auto" class="text"${c.lang ? ` lang="${c.lang}"` : ''}>${c.html}</div></div>` +
     (q ? `<div><div class="quote" role="link" tabindex="0"><div><div dir="ltr">${q.name}</div><span dir="ltr">@${q.user}</span><span>·</span><span>1小时</span></div><div dir="auto" lang="${q.lang}"><span>${q.text}</span></div></div></div>` : '') +
+    (c.media ? `<div style="height: ${c.media}px; background: #e4e9ec; border-radius: 16px; margin-top: 12px"></div>` : '') +
     `<div><div role="group" class="actions">${btn('回复')}${btn('转帖')}${btn('喜欢')}</div></div></div></div></article></div>`
   );
 }
@@ -110,6 +122,23 @@ export function xTranslatePage(cards = X_TR) {
 
 /** 「回复」预览会取一次那条回复自己的帖子页：给一页认不出会话数据的（预览照实写"原帖取不到"），别的路径不认 */
 export const xTranslateStatusPage = (/** @type {string} */ path) => (path === `/xpage/${X_TR.reply.user}/status/${X_TR.reply.id}` ? '<!doctype html><title>X</title>' : undefined);
+
+/** 在页面里量一个浮层放成什么样（DECISIONS §149）。Firefox 那边整段当文字送进去跑，所以不能用外面的东西 */
+export function xTipSpot(/** @type {Element} */ el) {
+  const tip = /** @type {HTMLElement} */ (el);
+  const r = tip.getBoundingClientRect();
+  const form = tip.querySelector('[data-tip-term]')?.getBoundingClientRect();
+  const root = /** @type {ShadowRoot} */ (tip.getRootNode());
+  const text = /** @type {Element} */ (root.host.closest('article')).querySelector('.text')?.getBoundingClientRect();
+  const focus = /** @type {HTMLInputElement | null} */ (root.activeElement);
+  return {
+    left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height),
+    onScreen: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight,
+    hidden: tip.scrollHeight - tip.clientHeight, scrolled: Math.round(tip.scrollTop), view: innerHeight,
+    offText: !text || r.top >= text.bottom || r.bottom <= text.top || r.left >= text.right || r.right <= text.left,
+    form: !!form && form.top >= r.top && form.bottom <= r.bottom, focus: focus?.placeholder,
+  };
+}
 
 /** 浮层的绿框（DECISIONS §147）该是什么样：四条边一样粗、一样颜色 */
 export const X_TIP_FRAME = { light: '4px solid rgb(16, 137, 62)', dark: '4px solid rgb(46, 189, 98)' };
