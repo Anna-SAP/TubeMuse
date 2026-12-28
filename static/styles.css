@@ -1082,6 +1082,7 @@ textarea.input {
 }
 .xglossary-word {
   flex: 1 1 0;
+  min-width: 0;
 }
 .xglossary-end {
   flex: 0 0 46px;
@@ -1108,7 +1109,7 @@ textarea.input {
   background: none;
   color: inherit;
   font: inherit;
-  white-space: nowrap;
+  text-align: left;
   cursor: pointer;
 }
 .xglossary-sort:hover,
