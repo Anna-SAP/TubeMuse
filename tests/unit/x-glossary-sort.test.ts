@@ -104,7 +104,7 @@ describe('正在表里改字时', () => {
     expect(words(keepPlaces(newest(state).slice(1), shown, key))).toEqual(['bb', 'aa']);
   });
 
-  it('新来的（同步来的、改了原文词的）插在排好的次序里它前面那一条的后面', () => {
+  it('新来的（比如同步来的）插在排好的次序里它前面那一条的后面', () => {
     const more = table(['aa', '甲'], ['b2', '乙二'], ['bb', '乙'], ['cc', '丙'], ['dd', '丁'], ['ee', '戊']);
     expect(words(newest(more))).toEqual(['ee', 'dd', 'cc', 'bb', 'b2', 'aa']);
     expect(words(keepPlaces(newest(more), shown, key))).toEqual(['ee', 'dd', 'cc', 'bb', 'b2', 'aa']);

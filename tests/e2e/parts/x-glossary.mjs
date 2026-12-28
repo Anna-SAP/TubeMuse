@@ -356,6 +356,61 @@ export async function xGlossary(t) {
   await again.close();
   await options.bringToFront();
   await sortBy('source').click();
+
+  console.log('\n[术语表（DECISIONS §152）：格子里打到一半的字，表怎么刷新都不丢]');
+  /** 像别的浏览器同步来的一样改存着的表，等这一页画出来 */
+  const elsewhere = (/** @type {string} */ source, /** @type {Record<string, unknown>} */ patch) =>
+    sw.evaluate(
+      async ([word, change]) => {
+        const { local } = /** @type {any} */ (globalThis).chrome.storage;
+        const { xGlossary } = await local.get('xGlossary');
+        const key = `zh|${word}`;
+        xGlossary.items[key] = { ...xGlossary.items[key], at: Date.now(), ...change };
+        for (const k of Object.keys(xGlossary.items[key])) if (xGlossary.items[key][k] === null) delete xGlossary.items[key][k];
+        await local.set({ xGlossary: { ...xGlossary, rev: xGlossary.rev + 1 } });
+      },
+      /** @type {[string, Record<string, unknown>]} */ ([source, patch]),
+    );
+  const savedAs = async (/** @type {string} */ source) => JSON.parse(await stored()).items[`zh|${source}`];
+  const untilSaved = async (/** @type {string} */ source, /** @type {string} */ want) => {
+    for (let i = 0; i < 50 && (await savedAs(source))?.target !== want; i++) await options.waitForTimeout(100);
+    return savedAs(source);
+  };
+  await zeta.fill('泽塔');
+  await elsewhere('yota loop', { target: '约塔远端' });
+  await options.waitForFunction(() => /** @type {HTMLInputElement | undefined} */ (document.querySelectorAll('[data-source="yota loop"] input')[1])?.value === '约塔远端', undefined, { timeout: 3000 });
+  check((await zeta.inputValue()) === '泽塔', '别的词同步过来、表刷新了：打到一半的字还在');
+  await zeta.dispatchEvent('focusout');
+  await options.waitForTimeout(200);
+  check((await zeta.inputValue()) === '泽塔', '切到别的窗口再回来：也还在');
+  await elsewhere('zeta loop', { target: '别处改的' });
+  await options.waitForTimeout(400);
+  check((await zeta.inputValue()) === '泽塔', '正在改的这一条在别处也改了：格子里还是你打的');
+  await zeta.press('End');
+  await options.keyboard.type('甲');
+  await options.getByTestId('xglossary-source').click();
+  check((await untilSaved('zeta loop', '泽塔甲')).target === '泽塔甲', '离开后存下的是你打的整句，盖过别处改的');
+  await zeta.fill('泽塔循环');
+  await elsewhere('zeta loop', { state: 'gone', target: null, updated: null });
+  await options.locator('[data-source="zeta loop"][data-origin="gone"]').waitFor({ timeout: 3000 });
+  check((await zeta.inputValue()) === '泽塔循环' && ((await row('zeta loop').textContent()) ?? '').includes('别处已删'), '正在改的这一条在别处删了：那一行先留着，写明"别处已删"');
+  await options.getByTestId('xglossary').screenshot({ path: join(shots, 'x-glossary-10-gone.png') });
+  await options.getByTestId('xglossary-source').click();
+  const back = await untilSaved('zeta loop', '泽塔循环');
+  await options.locator('[data-source="zeta loop"][data-origin="own"]').waitFor({ timeout: 3000 });
+  check(back.state === 'set' && back.added === past, `改完照样存下，创建时间不变：${JSON.stringify(back)}`);
+  // 改了原文词接着按 Tab 打译法：还是同一行，光标不丢
+  await row('yota loop').locator('input').nth(0).fill('yota ring');
+  await options.keyboard.press('Tab');
+  await row('yota ring').waitFor({ timeout: 3000 });
+  await options.keyboard.press('Control+A');
+  await options.keyboard.type('约塔环');
+  await options.keyboard.press('Tab');
+  check((await untilSaved('yota ring', '约塔环'))?.target === '约塔环', '改了原文词，按 Tab 接着打译法：字都进了译法那一格');
+  await row('yota ring').locator('input').nth(0).fill('yota loop');
+  await options.getByTestId('xglossary-source').click();
+  await row('yota loop').waitFor({ timeout: 3000 });
+  await counted(preset + 2, '改来改去，一条不多一条不少');
   // 旧版本的电脑改了译法：它写回来的没有创建时间，这边补回去
   const refilled = await sw.evaluate(async (want) => {
     const { sync } = /** @type {any} */ (globalThis).chrome.storage;

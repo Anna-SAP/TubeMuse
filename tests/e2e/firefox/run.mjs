@@ -1163,6 +1163,28 @@ try {
   await b.waitFor(`document.querySelector('[data-testid=xglossary-row]').dataset.source === 'yota loop'`, { what: '光标离开后刚改的排到最前面' });
   check((await b.exec(`return document.querySelector('[data-testid=xglossary-row] input:nth-of-type(2)').value;`)) === '约塔改', '填的字都在');
   await tap('[data-testid=xglossary-sort-source]');
+
+  console.log('\n[术语表（DECISIONS §152）：格子里打到一半的字，表怎么刷新都不丢，和 Chrome 版一样]');
+  const xgCell = (/** @type {string} */ word, /** @type {number} */ n) => `[data-testid=xglossary-row][data-source="${word}"] input:nth-of-type(${n})`;
+  const xgValue = (/** @type {string} */ css) => b.exec(`return document.querySelector(arguments[0])?.value ?? null;`, [css]);
+  const xgElsewhere = (/** @type {string} */ word, /** @type {string} */ code) =>
+    b.run(`const { xGlossary } = await browser.storage.local.get('xGlossary'); const r = xGlossary.items['zh|' + args[0]]; r.at = Date.now(); ${code}; xGlossary.rev++; await browser.storage.local.set({ xGlossary }); await new Promise((done) => setTimeout(done, 400));`, [word]);
+  await b.type(xgCell('yota loop', 2), '一半', false);
+  await xgElsewhere('zeta loop', `r.target = '远端泽塔'`);
+  check((await xgValue(xgCell('zeta loop', 2))) === '远端泽塔' && (await xgValue(xgCell('yota loop', 2))) === '约塔改一半', `别的词同步过来、表刷新了：打到一半的字还在：${await xgValue(xgCell('yota loop', 2))}`);
+  await xgElsewhere('yota loop', `r.state = 'gone'; delete r.target; delete r.updated`);
+  check((await b.exec(`return document.querySelector('[data-testid=xglossary-row][data-source="yota loop"]')?.dataset.origin;`)) === 'gone' && (await xgValue(xgCell('yota loop', 2))) === '约塔改一半', '正在改的这一条在别处删了：那一行先留着');
+  await b.type(xgCell('yota loop', 2), '了\uE004', false);
+  await b.waitFor(`document.querySelector('[data-testid=xglossary-row][data-source="yota loop"]')?.dataset.origin === 'own'`, { what: '改完照样存下' });
+  check((await xgValue(xgCell('yota loop', 2))) === '约塔改一半了', '改完照样存下，字都在');
+  // 改了原文词按 Tab：光标到译法那一格，接着打
+  await b.type(xgCell('zeta loop', 1), ' two\uE004', false);
+  await b.waitFor(`document.querySelector('${xgCell('zeta loop two', 2)}') === document.activeElement`, { what: '改了原文词，光标还在同一行的译法里' });
+  await b.type(xgCell('zeta loop two', 2), '二\uE004', false);
+  await b.waitFor(`document.querySelector('${xgCell('zeta loop two', 2)}')?.value.endsWith('二')`, { what: '接着打的译法' });
+  // Tab 过去时那一格整个选中，打的字换掉原来的译法
+  const xgTwo = await b.run(`await new Promise((done) => setTimeout(done, 400)); return (await browser.storage.local.get('xGlossary')).xGlossary.items['zh|zeta loop two']?.target;`);
+  check(xgTwo === '二', `改了原文词接着打译法：存下来了：${xgTwo}`);
   await b.run(`await browser.storage.local.remove('xGlossary');`);
   await b.waitFor(`document.querySelectorAll('[data-testid=xglossary-row]').length === ${xTrUi.terms}`, { what: '测试加的两条收走' });
 

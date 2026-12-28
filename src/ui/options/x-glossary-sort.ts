@@ -33,9 +33,9 @@ export function sortTerms(terms: readonly XTerm[], { by, desc }: XGlossarySort):
 
 /**
  * 你正在改表里的字时用：已经在眼前的几行（shown，照显示的先后）不挪地方，新来的插在排好的次序里它前面那一条的后面。
- * 不然按更新时间排着时，改完一格那一行马上跑掉，下面的行跟着错位
+ * keyOf 认的是行：改了原文词还是同一行。不然按更新时间排着时，改完一格那一行马上跑掉，下面的行跟着错位
  */
-export function keepPlaces(sorted: readonly XTerm[], shown: readonly string[], keyOf: (t: XTerm) => string): XTerm[] {
+export function keepPlaces<K>(sorted: readonly XTerm[], shown: readonly K[], keyOf: (t: XTerm) => K): XTerm[] {
   const place = new Map(shown.map((key, i) => [key, i]));
   const at = (t: XTerm): number => place.get(keyOf(t)) ?? -1;
   const out = sorted.filter((t) => at(t) >= 0).sort((a, b) => at(a) - at(b));
