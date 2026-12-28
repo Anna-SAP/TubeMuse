@@ -627,11 +627,14 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
     return { problem: '没等到后台的回答。再点一次试试，已经存上的不会存重', unsure: true };
   }
 
-  /** 存上了这几条：按新术语重译一次（几条也只一次）。next = 术语表现在是第几版 */
-  function renew(mine: Showing, saved: readonly string[], next: number): void {
+  /** 鼠标在浮层上时，浮层现在占的地方 */
+  const under = (mine: Showing): XRect | undefined => (within(mine.box, pointer) ? mine.box : undefined);
+
+  /** 存上了这几条：按新术语重译一次（几条也只一次）。next = 术语表现在是第几版；from = 点保存那一刻鼠标下面的浮层（见 hold） */
+  function renew(mine: Showing, saved: readonly string[], next: number, from = under(mine)): void {
     mine.adopting = undefined;
     mine.saved = saved;
-    if (within(mine.box, pointer)) mine.hold = mine.box;
+    if (from) mine.hold = from;
     // 术语表变了的通知可能先到（填着的时候没有重译）、也可能后到：都只重译一次
     if (next !== rev) glossaryChanged(next, showing === mine);
     else if (showing === mine) again(true);
@@ -782,6 +785,8 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
     const save = (): void => {
       if (busy || rows.some((r) => r.warned !== undefined && performance.now() - r.warned < X_GLOSSARY.confirmAfterMs)) return;
       trouble = undefined;
+      // 收走报错、收走几行都会让浮层变矮：点下去那一刻鼠标下面是哪一块，先记着
+      const from = under(mine);
       const checks = checkTipTerms(rows.map(valuesOf), post, mine.to);
       // 空着的、和前面某一行一模一样的：不算，收走
       const live = rows.flatMap((row, i) => {
@@ -802,7 +807,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
           if (ask) row.warned = performance.now();
         }
       }
-      if (!sending.length) return finish(undefined);
+      if (!sending.length) return finish(undefined, from);
       busy = true;
       refresh();
       void store(mine, sending.map((s) => s.term)).then((reply) => {
@@ -821,18 +826,18 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
           });
           saved = sending.flatMap((s, i) => (reply.problems[i] ? [] : s.term.source));
         }
-        finish('problem' in reply || !saved.length ? undefined : { saved, rev: reply.rev });
+        finish('problem' in reply || !saved.length ? undefined : { saved, rev: reply.rev }, from);
       });
     };
     /** 这一次存完了：全存上了就收起表单，还有没存上的就留着它们。存上过东西就重译一次 */
-    const finish = (did: { saved: string[]; rev: number } | undefined): void => {
+    const finish = (did: { saved: string[]; rev: number } | undefined, from: XRect | undefined): void => {
       if (did) stored = [...new Set([...stored, ...did.saved])];
       // 等着的时候你点了取消，就不再替你留着没存上的
       if (mine.form === form) {
         keep();
         if (!rows.length) mine.form = undefined;
       }
-      if (did) renew(mine, stored, did.rev);
+      if (did) renew(mine, stored, did.rev, from);
       if (mine.form !== form) return;
       refresh();
       // 光标原来在按钮上、或在收走的那一行里：放进第一条没存上的，不然接着打的字会落到 X 的页面上
@@ -844,6 +849,8 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
       draft = [];
       mine.form = undefined;
       if (showing !== mine) return;
+      // 「收起」：已经存上过几条，浮层留着给你看译文，和全存上时一样等鼠标动了才照常收
+      if (stored.length) mine.hold = under(mine);
       if (mine.parts) paint();
       else again();
     };
