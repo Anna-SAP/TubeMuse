@@ -3,7 +3,7 @@
 // - 哪些字原样留着：链接、@提及、话题标签。整句连着它们一起译（译得通顺），译完逐个核对还在不在；少了一个就改成按它们切开、分段译（translateLine）。
 // - 术语表（DECISIONS §135）：命中的词换成你定的译法，当"要留着的"一起译（translateTermLine）；核对不过就退回上面的普通译法。
 // - 用大模型译时（只有 Firefox 版，DECISIONS §142）：整块一次交出去（askLlm），术语包上标签；译回来由程序把标签换成你定的译法、核对链接、@、#（readLlm，DECISIONS §143），不再另发请求补译。
-// - 浮层放哪儿（placeXTranslation）：卡片右边 → 左边 → 下面 → 上面；都放不下时找一处不盖正文、不压着鼠标的地方。
+// - 浮层放哪儿（placeXTranslation，§149）：先找放得下全文的地方——卡片右边 → 左边 → 下面 → 上面，再到卡片里不盖正文、不压着鼠标的地方，放不下就加宽；整个屏幕都放不下才滚动。
 // 帖子内容和页面脚本交来的消息都是不可信输入：全部当文字，长度和段数有上限。
 
 import { X_TRANSLATE } from '../config/defaults';
@@ -702,56 +702,141 @@ export interface XRect {
 const G = X_TRANSLATE.gapPx;
 const clamp = (v: number, min: number, max: number): number => Math.max(min, Math.min(v, max));
 
-/** 卡片左右哪一侧放得下、浮层多宽。先定宽度才量得出高度，所以和 placeXTranslation 分两步 */
-export function xTranslationWidth(card: XRect, view: { width: number; height: number }): { side: 'right' | 'left' | 'none'; width: number } {
-  const right = view.width - card.right - G * 2;
-  const left = card.left - G * 2;
-  if (right >= X_TRANSLATE.minSideWidthPx) return { side: 'right', width: Math.min(right, X_TRANSLATE.maxWidthPx) };
-  if (left >= X_TRANSLATE.minSideWidthPx) return { side: 'left', width: Math.min(left, X_TRANSLATE.maxWidthPx) };
-  return { side: 'none', width: Math.min(view.width - G * 2, Math.max(X_TRANSLATE.minSideWidthPx, card.right - card.left)) };
+/** 一块空地；side = 在要避开的东西的哪一边 */
+interface Zone extends XRect {
+  side: 'right' | 'left' | 'below' | 'above';
+}
+
+/** 浮层放好的样子 */
+export interface XSpot {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  /** 全文放不下，里面要滚动 */
+  scrolls: boolean;
+  /** 放在卡片左右，没盖着任何帖子 */
+  beside: boolean;
+  /** 放在上面、下沿靠着正文：变高时往上长，下沿不动 */
+  up: boolean;
+}
+
+interface View {
+  width: number;
+  height: number;
+}
+
+const zonesAround = (r: XRect, view: View): Record<Zone['side'], Zone> => {
+  const all = { left: G, top: G, right: view.width - G, bottom: view.height - G };
+  return {
+    right: { ...all, side: 'right', left: Math.max(G, r.right + G) },
+    left: { ...all, side: 'left', right: Math.min(all.right, r.left - G) },
+    below: { ...all, side: 'below', top: Math.max(G, r.bottom + G) },
+    above: { ...all, side: 'above', bottom: Math.min(all.bottom, r.top - G) },
+  };
+};
+
+/** 从 from 一档一档加宽到 to */
+function widths(from: number, to: number): number[] {
+  const out = [Math.min(from, to)];
+  while (out.at(-1)! < to) out.push(Math.min(to, Math.ceil(out.at(-1)! * X_TRANSLATE.widenBy)));
+  return out;
 }
 
 /**
- * 放在哪儿、最高多高（内容更高时浮层里滚动）。左右放得下：和正文顶端对齐。放不下（窄屏）：贴着卡片下面；下面不够高就贴着上面；
- * 上下都不够（卡片比屏幕还高）：正文下面、正文上面、屏幕最下、最上，挑盖住正文最少、不压着鼠标、又不至于只剩一条缝的。
+ * 放在哪儿、多宽多高（DECISIONS §149）：找第一处放得下全文的，放得下就不滚动。heightAt = 这么宽时全文多高。
+ * 依次避开：整张卡片（右 → 左 → 下 → 上）→ 正文和鼠标（下 → 上 → 右 → 左）→ 只避开鼠标，挑盖住正文最少的 → 整个屏幕。
+ * 每一处都从平常的宽度开始，放不下才加宽；前两步先只加到好读的宽度，都不行再加到头。
+ * 整个屏幕都放不下才滚动：高度用满，放在卡片旁边或鼠标旁边，留出地方让鼠标移得开。
  */
-export function placeXTranslation(p: { side: 'right' | 'left' | 'none'; width: number; height: number; card: XRect; text: readonly XRect[]; pointer: { x: number; y: number }; view: { width: number; height: number } }): { left: number; top: number; maxHeight: number } {
+export function placeXTranslation(p: { heightAt: (width: number) => number; card: XRect; text: readonly XRect[]; pointer: { x: number; y: number }; view: View }): XSpot {
   const { card, view, pointer } = p;
-  const room = view.height - G * 2;
-  if (p.side !== 'none') {
-    const maxHeight = room;
-    const want = p.text[0]?.top ?? card.top;
-    return { left: p.side === 'right' ? card.right + G : card.left - G - p.width, top: clamp(want, G, Math.max(G, view.height - G - Math.min(p.height, maxHeight))), maxHeight };
-  }
-  const left = clamp(card.left, G, Math.max(G, view.width - G - p.width));
-  const below = view.height - G - (card.bottom + G);
-  const above = card.top - G * 2;
-  const least = Math.min(p.height, X_TRANSLATE.minHeightPx);
-  if (below >= p.height || (below >= least && below >= above)) return { left, top: Math.max(G, card.bottom + G), maxHeight: below };
-  if (above >= least) return { left, top: Math.max(G, card.top - G - Math.min(p.height, above)), maxHeight: above };
+  const known = new Map<number, number>();
+  const heightAt = (w: number): number => {
+    const h = known.get(w) ?? p.heightAt(w);
+    known.set(w, h);
+    return h;
+  };
   const texts = p.text.filter((r) => r.bottom > 0 && r.top < view.height);
-  const top = Math.min(...texts.map((r) => r.top), view.height);
-  const bottom = Math.max(...texts.map((r) => r.bottom), 0);
-  const spots: { y: (h: number) => number; max: number }[] = [
-    { y: () => bottom + G, max: view.height - bottom - G * 2 },
-    { y: (h) => top - G - h, max: top - G * 2 },
-    { y: (h) => view.height - G - h, max: room },
-    { y: () => G, max: room },
-    // 正文占满屏幕：退到鼠标的下面 / 上面
-    { y: () => pointer.y + G * 2, max: view.height - pointer.y - G * 3 },
-    { y: (h) => pointer.y - G * 2 - h, max: pointer.y - G * 3 },
-  ];
-  const [best] = spots
-    .filter((s) => s.max >= least)
-    .map((s) => {
-      const h = Math.min(p.height, s.max);
-      const y = clamp(s.y(h), G, Math.max(G, view.height - G - h));
-      const covered = texts.reduce((n, r) => n + Math.max(0, Math.min(r.bottom, y + h) - Math.max(r.top, y)), 0);
-      const onPointer = pointer.x >= left - G && pointer.x <= left + p.width + G && pointer.y >= y - G && pointer.y <= y + h + G;
-      return { top: y, maxHeight: s.max, cost: covered + (onPointer ? view.height * 2 : 0) + (h < p.height ? 1 + Math.max(0, X_TRANSLATE.comfortHeightPx - h) * 4 : 0) };
-    })
-    .sort((m, n) => m.cost - n.cost);
-  return { left, top: best?.top ?? G, maxHeight: best?.maxHeight ?? room };
+  const dot = { left: pointer.x - G, top: pointer.y - G, right: pointer.x + G, bottom: pointer.y + G };
+  const busy = [...texts, dot];
+  const reading = { left: Math.min(...busy.map((r) => r.left)), top: Math.min(...busy.map((r) => r.top)), right: Math.max(...busy.map((r) => r.right)), bottom: Math.max(...busy.map((r) => r.bottom)) };
+  const whole: Zone = { left: G, top: G, right: view.width - G, bottom: view.height - G, side: 'below' };
+  const least = Math.min(X_TRANSLATE.minSideWidthPx, view.width - G * 2);
+  const wide = (z: Zone): number => Math.floor(z.right - z.left);
+  const tall = (z: Zone): number => z.bottom - z.top;
+  const lying = (z: Zone): boolean => z.side === 'below' || z.side === 'above';
+
+  /** 这块空地里放得下全文的最窄的宽度 */
+  const fit = (z: Zone, cap: number): number | undefined => {
+    if (wide(z) < least || tall(z) <= 0) return undefined;
+    const from = Math.min(wide(z), lying(z) ? Math.max(X_TRANSLATE.minSideWidthPx, card.right - card.left) : X_TRANSLATE.maxWidthPx);
+    return widths(from, Math.max(from, Math.min(wide(z), cap))).find((w) => heightAt(w) <= tall(z));
+  };
+  /** 在这块空地里放哪儿：靠着要避开的那一边、和正文对齐的排在最前面；会盖住正文时挑盖得最少的 */
+  const put = (z: Zone, width: number, beside = false): XSpot & { covers: number } => {
+    const height = Math.min(heightAt(width), tall(z));
+    const ends = { x: [z.left, z.right - width], y: [z.top, z.bottom - height] };
+    const xs = lying(z) ? [clamp(card.left, z.left, z.right - width), ...ends.x] : z.side === 'left' ? ends.x.reverse() : ends.x;
+    const ys = z.side === 'above' ? ends.y.reverse() : z.side === 'below' ? ends.y : [clamp(p.text[0]?.top ?? card.top, z.top, z.bottom - height), ...ends.y];
+    const [best] = ys
+      .flatMap((top) => xs.map((left) => ({ left, top })))
+      .map((s) => ({ ...s, covers: texts.reduce((n, r) => n + Math.max(0, Math.min(r.right, s.left + width) - Math.max(r.left, s.left)) * Math.max(0, Math.min(r.bottom, s.top + height) - Math.max(r.top, s.top)), 0) }))
+      .sort((a, b) => a.covers - b.covers);
+    return { ...best!, width, height, scrolls: heightAt(width) > height, beside, up: z.side === 'above' };
+  };
+
+  const byCard = zonesAround(card, view);
+  const byText = zonesAround(reading, view);
+  const byPointer = zonesAround(dot, view);
+  const caps = [X_TRANSLATE.readableWidthPx, Infinity];
+  for (const cap of caps) {
+    for (const z of [byCard.right, byCard.left, byCard.below, byCard.above, byText.below, byText.above, byText.right, byText.left]) {
+      const width = fit(z, cap);
+      if (width !== undefined) return put(z, width, z === byCard.right || z === byCard.left);
+    }
+  }
+  for (const cap of caps) {
+    const [best] = [byPointer.below, byPointer.above, byPointer.right, byPointer.left]
+      .flatMap((z) => {
+        const width = fit(z, cap);
+        return width === undefined ? [] : put(z, width);
+      })
+      .sort((a, b) => a.covers - b.covers);
+    if (best) return best;
+  }
+  const width = fit(whole, Infinity);
+  if (width !== undefined) return put(whole, width);
+
+  const wider = (a: Zone, b: Zone): Zone => (wide(b) > wide(a) ? b : a);
+  const clear = wider(byCard.right, byCard.left);
+  if (wide(clear) >= X_TRANSLATE.maxWidthPx) return put(clear, wide(clear), true);
+  const near = wider(byPointer.right, byPointer.left);
+  if (wide(near) >= least) return put(near, wide(near));
+  const strip = tall(byPointer.above) > tall(byPointer.below) ? byPointer.above : byPointer.below;
+  return put(strip, wide(strip));
+}
+
+/**
+ * 你在浮层里点过东西之后（填术语、看解释、存好重译），内容变高变矮都不再搬家：从 home（弹出来时放的地方）往外长——先往下（放在上面的往上），
+ * 到头了整个往回挪，比屏幕还高才加宽，再不行才滚动。内容变回来，位置也回来。
+ */
+export function growXTranslation(p: { home: XSpot; heightAt: (width: number) => number; view: View }): XSpot {
+  const { home, view } = p;
+  const room = view.height - G * 2;
+  const full = Math.max(1, Math.floor(view.width - G * 2));
+  const from = Math.min(home.width, full);
+  const width = widths(from, full).find((w) => p.heightAt(w) <= room) ?? from;
+  const all = p.heightAt(width);
+  const height = Math.min(all, room);
+  return {
+    ...home,
+    left: clamp(home.left, G, Math.max(G, view.width - G - width)),
+    top: clamp(home.up ? home.top + home.height - height : home.top, G, Math.max(G, view.height - G - height)),
+    width,
+    height,
+    scrolls: all > height,
+  };
 }
 
 // ── 界面上的话 ──

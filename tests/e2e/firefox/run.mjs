@@ -19,7 +19,7 @@ import { SUNO_SONGS } from '../suno-pages.mjs';
 import { QQ_MUSIC_SONGS, qqMusicSongPath } from '../qqmusic-pages.mjs';
 import { X_ADS_HIDE, X_ADS_KEEP, X_ADS_PATH } from '../x-ads-page.mjs';
 import { X_POST_A, X_POST_PATHS } from '../x-post-pages.mjs';
-import { X_TG, X_TG_PATH, X_TR, X_TR_PATH, xTipFrame, xTipFrameOk } from '../x-translate-page.mjs';
+import { X_TF, X_TF_PATH, X_TG, X_TG_PATH, X_TR, X_TR_PATH, xTipFrame, xTipFrameOk, xTipSpot } from '../x-translate-page.mjs';
 import { X_TL, X_TL_ALT, X_TL_ALT_PATH, X_TL_BARE, X_TL_BARE_PATH, X_TL_CONV, X_TL_CONV_PATH, X_TL_PATH } from '../x-timeline-pages.mjs';
 import { MUSE_APP_PATH, MUSE_MAIN_LAST, MUSE_THREADS, MUSE_VISIBLE, museThreadPath } from '../muse-pages.mjs';
 import { findFirefox } from './find-firefox.mjs';
@@ -1156,6 +1156,38 @@ try {
     await closeTab(xTerms);
   }
   await closeTab(xTgTab);
+
+  console.log('\n[X 悬停翻译的浮层（DECISIONS §149）：比屏幕还长的滚动着看；点「加术语」表单直接在眼前，不跳回开头，存好重译也是]');
+  await b.switchTo(handles.options);
+  const xTfTerms = await b.run(`return (await browser.storage.local.get('xGlossary')).xGlossary;`);
+  const xTfTab = await openActiveTab(`${MOCK}${X_TF_PATH}`);
+  await b.switchTo(xTfTab);
+  const xTfHost = `#${X_TF.huge.el} [data-tubemuse="x-context"]`;
+  await b.waitFor(`return !!document.querySelector(arguments[0])?.shadowRoot?.querySelector('.badge')?.textContent;`, { args: [xTfHost], timeout: 15_000, what: '卡片上的徽章' });
+  const xTfSpot = () => b.exec(`return (${xTipSpot})(document.querySelector(arguments[0]).shadowRoot.querySelector('.tip'));`, [xTfHost]);
+  await b.hover(`#${X_TF.long.el} .text`);
+  await xTrTipOf(X_TF.long.el, '[data-tip-foot]');
+  const xTfLong = await b.exec(`return (${xTipSpot})(document.getElementById(arguments[0]).querySelector('[data-tubemuse="x-context"]').shadowRoot.querySelector('.tip'));`, [X_TF.long.el]);
+  check(xTfLong.hidden === 0 && xTfLong.onScreen && xTfLong.offText, `放得下的：全文露着，不滚动：${JSON.stringify(xTfLong)}`);
+  await b.exec(`window.scrollTo(0, document.getElementById(arguments[0]).getBoundingClientRect().top + scrollY - 40);`, [X_TF.huge.el]);
+  await sleep(500);
+  await b.hover(`#${X_TF.huge.el} .text`);
+  await xTrTipOf(X_TF.huge.el, '[data-tip-foot]');
+  const xTfHuge = await xTfSpot();
+  check(xTfHuge.hidden > 0 && xTfHuge.height === xTfHuge.view - 16 && xTfHuge.onScreen, `比屏幕还长的：高度用满：${JSON.stringify(xTfHuge)}`);
+  await b.clickInShadow(xTfHost, '.tip .terms button:nth-child(1)');
+  await xTrTipOf(X_TF.huge.el, '[data-tip-term]');
+  const xTfForm = await xTfSpot();
+  check(xTfForm.form && xTfForm.focus === '例如 LLM' && xTfForm.scrolled > xTfHuge.hidden / 2, `表单整个露着，光标在"原文词"，没跳回开头：${JSON.stringify(xTfForm)}`);
+  await b.screenshot(join(shots, '05c-x-tip-form.png'));
+  await b.exec(`const [s, t] = document.querySelector(arguments[0]).shadowRoot.querySelectorAll('[data-tip-term] input'); s.value = 'substrate'; t.value = '底座';`, [xTfHost]);
+  await b.clickInShadow(xTfHost, '[data-tip-save]');
+  await xTrTipOf(X_TF.huge.el, '.body mark');
+  const xTfSaved = await xTfSpot();
+  check(!xTfSaved.form && xTfSaved.scrolled > xTfSaved.hidden / 2, `存好重译：停在刚才看的地方：${JSON.stringify(xTfSaved)}`);
+  await closeTab(xTfTab);
+  await b.switchTo(handles.options);
+  await b.run(`await browser.storage.local.set({ xGlossary: args[0] });`, [xTfTerms]);
 
   console.log('\n[自动字幕：设置页按 Firefox 写——浏览器识别只在本机、没有云端；本地翻译 Firefox 没有]');
   const OPENAI_KEY = 'e2e-openai-test-key-not-real';

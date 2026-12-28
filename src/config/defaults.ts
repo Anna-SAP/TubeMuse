@@ -1324,11 +1324,11 @@ export const X_TRANSLATE = {
   maxCached: 200,
   /** 移开时鼠标离浮层多近（像素）算是要移进去点「加术语」：近的稍等一下再收，别的方向移开立刻收 */
   nearPx: 24,
-  /** 浮层：最宽多少；放在卡片左右时那一侧至少要有这么宽；最矮给多高（放不下时里面滚动）、矮于多少就尽量换个地方；离卡片和屏幕边多远 */
+  /** 浮层（DECISIONS §149）：放在卡片左右时平常最宽多少；至少要有多宽；全文放不下时每次加宽多少倍、先加到多宽（一行再长就不好读，别处都放不下才超过它）；离卡片和屏幕边多远 */
   maxWidthPx: 380,
   minSideWidthPx: 240,
-  minHeightPx: 96,
-  comfortHeightPx: 240,
+  widenBy: 1.25,
+  readableWidthPx: 760,
   gapPx: 8,
   /** 语言包下载多久没有动静就算没成（有些浏览器会一直不应答） */
   downloadStallMs: 180_000,
