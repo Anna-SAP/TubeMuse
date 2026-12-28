@@ -107,6 +107,8 @@ try {
     p.on('pageerror', (e) => errors.push(`${page}: ${e.message}`));
     await p.goto(`chrome-extension://${extId}/${page}`);
     await p.waitForTimeout(800);
+    // 这句提示要等设置和授权状态从存储里读出来才画：机器慢时 800 毫秒不够，等到它出来（最多 10 秒）再看
+    if (page === 'sidepanel.html') await p.waitForFunction(() => /配置 Google OAuth 客户端|连接 YouTube/.test(document.body.textContent ?? ''), null, { timeout: 10_000 }).catch(() => undefined);
     const text = (await p.locator('body').textContent()) ?? '';
     check(text.trim().length > 20, `${page} 正常渲染`);
     if (page === 'sidepanel.html') check(text.includes('配置 Google OAuth 客户端') || text.includes('连接 YouTube'), '未配置时侧边栏提示下一步该做什么');
