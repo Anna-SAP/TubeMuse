@@ -310,6 +310,52 @@ export async function xGlossary(t) {
   });
   check(look.rows.length === 1 && look.rows[0] === look.head && look.pinned <= 1 && look.wide === 0 && look.tall <= 40, `每一行和列名对齐，不横向溢出，滚动时列名留在上面：${JSON.stringify(look)}`);
   await options.getByTestId('xglossary').screenshot({ path: join(shots, 'x-glossary-08-dates.png') });
+
+  console.log('\n[术语表（DECISIONS §151）：点列名排序——只换显示的先后，不写存储；正在改的行不跑]');
+  /** 眼前这张表：各行的原文词、箭头在哪一列朝哪边 */
+  const order = (from = options) =>
+    from.evaluate(() => {
+      const dir = (/** @type {string} */ by) => /** @type {HTMLElement} */ (document.querySelector(`[data-testid="xglossary-sort-${by}"]`)).dataset.dir ?? '';
+      const rows = /** @type {HTMLElement[]} */ ([...document.querySelectorAll('[data-testid="xglossary-row"]')]);
+      return { source: dir('source'), updated: dir('updated'), words: rows.map((r) => r.dataset.source), undated: rows.findIndex((r) => r.dataset.origin === 'seed'), tail: rows.filter((r) => r.dataset.origin !== 'seed').length };
+    });
+  const stored = () => sw.evaluate(async () => JSON.stringify((await /** @type {any} */ (globalThis).chrome.storage.local.get('xGlossary')).xGlossary));
+  const sortBy = (/** @type {'source' | 'updated'} */ by) => options.getByTestId(`xglossary-sort-${by}`);
+  const sorted = async (/** @type {string} */ msg, /** @type {{ source: string, updated: string }} */ dir, /** @type {string[]} */ first) => {
+    const got = await order();
+    check(got.source === dir.source && got.updated === dir.updated && got.words.slice(0, first.length).join() === first.join() && got.undated === got.tail, `${msg}：${got.words.slice(0, 4).join('、')}…，没动过的预置从第 ${got.undated + 1} 行起`);
+    await counted(preset + 2, `${msg}，总条数、序号照样对得上`);
+  };
+  const kept = await stored();
+  await sorted('打开时：原文词 A–Z', { source: 'asc', updated: '' }, ['yota loop', 'zeta loop']);
+  await sortBy('source').click();
+  await sorted('点一下原文词：Z–A', { source: 'desc', updated: '' }, ['zeta loop', 'yota loop']);
+  await sortBy('updated').click();
+  await sorted('点一下创建、更新：最近改的在前', { source: '', updated: 'desc' }, ['yota loop', 'zeta loop']);
+  await options.getByTestId('xglossary').screenshot({ path: join(shots, 'x-glossary-09-sorted.png') });
+  await sortBy('updated').press('Enter');
+  await sorted('用键盘再按一下：最早改的在前', { source: '', updated: 'asc' }, ['zeta loop', 'yota loop']);
+  check(((await sortBy('updated').getAttribute('aria-label')) ?? '').includes('现在按更新时间从旧到新') && (await sortBy('updated').evaluate((e) => e === document.activeElement)), `读屏念得出现在怎么排，光标留在列名上：${await sortBy('updated').getAttribute('aria-label')}`);
+  check((await stored()) === kept, '换来换去，存着的术语表一个字没变');
+  await sortBy('updated').click();
+  await zeta.fill('泽塔回路');
+  await zeta.press('Tab');
+  for (let i = 0; i < 50 && (await stored()) === kept; i++) await options.waitForTimeout(100);
+  await options.waitForTimeout(300);
+  const inside = await order();
+  check(inside.words.slice(0, 2).join() === 'yota loop,zeta loop' && (await options.evaluate(() => /** @type {HTMLElement} */ (document.activeElement).getAttribute('aria-label'))) === '删除 zeta loop', '改完一格、光标还在表里：那一行不跑，光标也没丢');
+  await zeta.fill('泽塔循环');
+  await options.getByTestId('xglossary-source').click();
+  await options.waitForFunction(() => /** @type {HTMLElement} */ (document.querySelector('[data-testid="xglossary-row"]')).dataset.source === 'zeta loop', undefined, { timeout: 3000 });
+  check((await zeta.inputValue()) === '泽塔循环', '光标离开表：刚改的排到最前面，填的字都在');
+  const again = await context.newPage();
+  await again.goto(options.url());
+  await again.getByTestId('xglossary-row').first().waitFor({ timeout: 8000 });
+  const fresh = await order(again);
+  check(fresh.source === 'asc' && fresh.updated === '' && fresh.words[0] === 'yota loop', '排法不存：另开一个设置页还是 A–Z');
+  await again.close();
+  await options.bringToFront();
+  await sortBy('source').click();
   // 旧版本的电脑改了译法：它写回来的没有创建时间，这边补回去
   const refilled = await sw.evaluate(async (want) => {
     const { sync } = /** @type {any} */ (globalThis).chrome.storage;

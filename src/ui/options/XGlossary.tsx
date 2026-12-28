@@ -1,5 +1,6 @@
 // 设置页"25. X 上下文解读"→「悬停翻译帖子」下面的术语表（2026-12-24 新增，见 DECISIONS §135）：加、改、删、导入导出、恢复预置。
 // 只存你的改动；存本机，后台再放一份进浏览器的同步存储。每次改动都从存储里现读再写，别的页面、别的电脑刚改的不会被盖掉。
+// 点列名换排法（DECISIONS §151）：只换这里显示的先后，不写存储；怎么排在 x-glossary-sort.ts。
 // 从浮层的「现有术语」过来时（网址 # 后面是 x-glossary-open，见 DECISIONS §141），打开就停在这里，光标在"原文词"格子里。
 
 import { useEffect, useRef, useState } from 'preact/hooks';
@@ -13,6 +14,7 @@ import { updateGlossary } from '../../services/x-glossary-service';
 import { appCtx, useStore } from '../shared/app';
 import { Notice } from '../shared/components';
 import { downloadText } from '../shared/download';
+import { DEFAULT_SORT, keepPlaces, nextSort, sortTerms, type XGlossarySort } from './x-glossary-sort';
 
 /** 每条的创建、更新日期（DECISIONS §145），鼠标停上去看几点几分；没动过的预置不是你加的，不写 */
 function Times({ t, timeZone }: { t: XTerm; timeZone: string }) {
@@ -26,6 +28,33 @@ function Times({ t, timeZone }: { t: XTerm; timeZone: string }) {
 }
 
 const ORIGIN = { seed: '预置', edited: '预置，你改过', own: '你加的' } as const;
+
+const SORT_HEADS = {
+  source: { name: '原文词', cls: 'xglossary-word', how: '', asc: '从 A 到 Z', desc: '从 Z 到 A' },
+  updated: { name: '创建、更新', cls: 'xglossary-times', how: '按更新时间', asc: '从旧到新', desc: '从新到旧' },
+} as const;
+
+/** 能点的列名。▲ ▼ 只画在正按它排的那一列；读屏念的是整句：现在怎么排、点一下变成什么 */
+function SortHead({ by, sort, onSort }: { by: XGlossarySort['by']; sort: XGlossarySort; onSort: (next: XGlossarySort) => void }) {
+  const head = SORT_HEADS[by];
+  const on = sort.by === by;
+  const next = nextSort(sort, by);
+  const then = head[next.desc ? 'desc' : 'asc'];
+  const says = `${head.name}：${on ? `现在${head.how}${head[sort.desc ? 'desc' : 'asc']}排，点一下改成${then}` : `点一下${head.how}${then}排`}`;
+  return (
+    <span class={head.cls}>
+      <button type="button" class={`xglossary-sort${on ? ' on' : ''}`} aria-label={says} title={says} data-testid={`xglossary-sort-${by}`} data-dir={on ? (sort.desc ? 'desc' : 'asc') : undefined} onClick={() => onSort(next)}>
+        {head.name}
+        <span class="xglossary-dir" aria-hidden="true">
+          {on ? (sort.desc ? '▼' : '▲') : '⇅'}
+        </span>
+      </button>
+    </span>
+  );
+}
+
+/** 光标在表里某一行（格子或「删除」）上 */
+const inRow = (el: EventTarget | null): boolean => el instanceof Element && !!el.closest('.xglossary-item');
 
 /** 从浮层的「现有术语」过来的 */
 const FROM_TIP = location.hash === `#${X_GLOSSARY_MSG.open}`;
@@ -64,6 +93,19 @@ export function XGlossary({ to }: { to: string }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const sourceRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  // 排法只活在这个页面里：不存，重新打开又是 A–Z
+  const [sort, setSort] = useState(DEFAULT_SORT);
+  /** 眼前这张表从上到下是哪几条 */
+  const shown = useRef<string[]>([]);
+  const [, settle] = useState(0);
+  /** 正在存的改动有几处：存完表会自己重画，这之前不要补排——那会先把格子写回旧的字 */
+  const saving = useRef(0);
+  const holding = inRow(document.activeElement);
+  // 光标所在的那一行没了（删了、改了原文词）：这时没有"离开"可等，补排一次
+  useEffect(() => {
+    if (holding && !inRow(document.activeElement)) settle((n) => n + 1);
+  });
   const ready = !!state;
   useEffect(() => {
     if (!FROM_TIP || !ready || !titleRef.current) return;
@@ -71,7 +113,11 @@ export function XGlossary({ to }: { to: string }) {
     return landOn(titleRef.current);
   }, [ready]);
   if (!state) return null;
-  const terms = effectiveTerms(state, to);
+  const sorted = sortTerms(effectiveTerms(state, to), sort);
+  const keyOf = (t: XTerm) => termKey(t.source, to);
+  // 光标还在表里时各行不挪地方，离开了再排
+  const terms = holding ? keepPlaces(sorted, shown.current, keyOf) : sorted;
+  shown.current = terms.map(keyOf);
   const touched = touchedSeeds(state);
   const lang = xLangName(to, true);
   const { timeZone } = appCtx();
@@ -87,6 +133,11 @@ export function XGlossary({ to }: { to: string }) {
       return false;
     }
   };
+  const resort = (next: XGlossarySort) => {
+    shown.current = [];
+    setSort(next);
+    if (listRef.current) listRef.current.scrollTop = 0;
+  };
   const add = async () => {
     if (await change((s, now) => setTerm(s, { source, target, to }, now), `已存「${source.trim()}」`)) {
       setSource('');
@@ -94,7 +145,10 @@ export function XGlossary({ to }: { to: string }) {
     }
   };
   const edit = async (t: XTerm, input: HTMLInputElement, field: 'source' | 'target') => {
-    const ok = await change((s, now) => setTerm(s, { source: t.source, target: t.target, [field]: input.value, to, was: t.source }, now));
+    const value = input.value;
+    saving.current++;
+    const ok = await change((s, now) => setTerm(s, { source: t.source, target: t.target, [field]: value, to, was: t.source }, now));
+    saving.current--;
     // 没存成：格子里恢复原来的
     if (!ok) input.value = t[field];
   };
@@ -155,19 +209,19 @@ export function XGlossary({ to }: { to: string }) {
           <span data-testid="xglossary-result">{note.text}</span>
         </Notice>
       )}
-      <div class="xglossary-list" data-testid="xglossary-list">
+      <div class="xglossary-list" data-testid="xglossary-list" ref={listRef} onFocusOut={(e) => !saving.current && inRow(e.target) && !inRow(e.relatedTarget) && settle((n) => n + 1)}>
         {!!terms.length && (
           <div class="row xglossary-head muted small" data-testid="xglossary-head">
             <span class="xglossary-no">#</span>
-            <span class="xglossary-word">原文词</span>
+            <SortHead by="source" sort={sort} onSort={resort} />
             <span class="xglossary-word">译法</span>
             <span class="xglossary-from">来源</span>
-            <span class="xglossary-times">创建、更新</span>
+            <SortHead by="updated" sort={sort} onSort={resort} />
             <span class="xglossary-end" />
           </div>
         )}
         {terms.map((t, i) => (
-          <div class="row" key={termKey(t.source, to)} data-testid="xglossary-row" data-origin={t.origin} data-source={t.source}>
+          <div class="row xglossary-item" key={keyOf(t)} data-testid="xglossary-row" data-origin={t.origin} data-source={t.source}>
             <span class="xglossary-no muted small" data-testid="xglossary-no">
               {i + 1}
             </span>
@@ -183,7 +237,7 @@ export function XGlossary({ to }: { to: string }) {
         {!terms.length && <p class="muted small">还没有术语。</p>}
       </div>
       <p class="muted small" data-testid="xglossary-dates">
-        “创建”是这个词第一次进你的术语表的时间：之后改译法、改原文词、删了再加回来都不变。“更新”是最近一次修改的时间。导出、导入、同步都带着，两边不一样时创建取较早的。早先加的没存过创建时间，用当时最近一次改动的时间补上。没动过的预置术语不是你加的，不写时间。
+        “创建”是这个词第一次进你的术语表的时间：之后改译法、改原文词、删了再加回来都不变。“更新”是最近一次修改的时间。导出、导入、同步都带着，两边不一样时创建取较早的。早先加的没存过创建时间，用当时最近一次改动的时间补上。没动过的预置术语不是你加的，不写时间。点列名“原文词”“创建、更新”可以换排法，再点一次倒过来，后一个按更新时间排；没动过的预置总在最后。只换这里显示的先后，不影响译文，重新打开又是 A–Z。
       </p>
       <div class="row wrap">
         <button class="btn small" data-testid="xglossary-export" onClick={doExport}>
