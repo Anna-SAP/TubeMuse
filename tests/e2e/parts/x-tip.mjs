@@ -21,7 +21,7 @@ export async function xTip(t) {
   page.on('pageerror', (e) => consoleErrors.push(`x-tip pageerror: ${e.message}`));
   page.on('console', (m) => m.type() === 'error' && consoleErrors.push(`x-tip: ${m.text()}`));
   await page.waitForLoadState('load');
-  await page.setViewportSize({ width: 800, height: 700 });
+  await page.setViewportSize({ width: 800, height: 800 });
   await page.waitForFunction((n) => document.querySelectorAll('[data-tubemuse="x-context"]').length === n, Object.keys(X_TF).length, { timeout: 8000 });
   await page.waitForTimeout(600);
   const before = requests.length;
@@ -111,7 +111,7 @@ export async function xTip(t) {
   await page.waitForTimeout(300);
   const small = await spot(X_TF.huge);
   check(small.form && small.onScreen && small.height === small.view - 16, `填到一半窗口变小（或放大页面）：跟着变，还在屏幕里：${JSON.stringify(small)}`);
-  await page.setViewportSize({ width: 800, height: 700 });
+  await page.setViewportSize({ width: 800, height: 800 });
   await page.waitForTimeout(300);
   await page.keyboard.type('substrate');
   await page.keyboard.press('Tab');
