@@ -12,16 +12,18 @@
 // 2026-11-11 起 YouTube Shorts（/shorts/<ID>）也录，录的是 Shorts 播放器（#shorts-player）里的视频，放完一遍就结束（用户要求，见 DECISIONS §66）；
 // 2026-11-18 起也注入优酷（v.youku.com），录播放页 /v_show/id_<视频ID>.html 播放器里的视频（用户要求，见 DECISIONS §89）；
 // 2026-12-02 起也注入腾讯视频（v.qq.com），录播放页 /x/cover/<专辑ID>/<视频ID>.html、/x/page/<视频ID>.html 播放器里的视频（用户要求，见 DECISIONS §95）；
-// 2026-12-12 起也注入爱奇艺（www.iqiyi.com），录播放页 /v_<视频ID>.html 播放器里的视频（用户要求，见 DECISIONS §107）：
+// 2026-12-12 起也注入爱奇艺（www.iqiyi.com），录播放页 /v_<视频ID>.html 播放器里的视频（用户要求，见 DECISIONS §107）；
+// 2026-12-28 起也注入芒果TV（www.mgtv.com），录播放页 /b/<专辑ID>/<视频ID>.html 播放器里的视频（用户要求，见 DECISIONS §153）：
 // 1. 只在你从侧边栏"片段"页或快捷键开始录制后工作：把正在播放的这个视频逐帧画到一块不放进页面的画布上
 //    （开启字幕烧录时再叠加播放器里当时显示的字幕，只限 YouTube），声音经 video.captureStream() 取这个视频的音轨，
 //    交给浏览器自带的 MediaRecorder 编码。不是麦克风、不是整个标签页；不抓取、不下载这些网站的音视频流。
 // 2. 广告（YouTube 认得出；酷播只认得出"不是正片的流、又很短"的片头广告；X 认不出；Instagram 的广告帖子没有帖子链接，不让录；抖音没有片头广告；
 //    B 站实测时没碰到片头广告，有的话认不出；优酷认得出片头的贴片广告和正片开头的品牌头条，别的认不出；
 //    腾讯视频认得出另用 <video> 放的广告（片头广告是这种），别的认不出；
-//    爱奇艺认得出右上角带倒计时的贴片广告（片头广告是这种，和正片用同一个 <video> 放），别的认不出）、
+//    爱奇艺认得出右上角带倒计时的贴片广告（片头广告是这种，和正片用同一个 <video> 放），别的认不出；
+//    芒果TV认得出播放器广告层里另用 <video> 放的片头、片中贴片广告，别的认不出）、
 //    暂停、缓冲、标签页在后台时自动暂停录制；切到别的视频（小红书：关掉这篇笔记；X：离开这条帖子；酷播：换一部或换一集；
-//    Instagram：离开首页；抖音：划到下一条或关掉这条视频；B 站：换一集、换一 P 或连播到下一个视频；优酷、腾讯视频、爱奇艺：换一集或自动播下一集）时这一段自动结束。
+//    Instagram：离开首页；抖音：划到下一条或关掉这条视频；B 站：换一集、换一 P 或连播到下一个视频；优酷、腾讯视频、爱奇艺、芒果TV：换一集或自动播下一集）时这一段自动结束。
 // 3. 录好的片段只在这个页面的内存里；你点"保存"（或开着"停止后直接保存"）时由浏览器存进下载文件夹，
 //    之后只把文件名、时间段、大小交给扩展后台记一笔。录制中（或暂停着）点"取消"时这一段直接丢掉：不保存、不下载、不记一笔（见 cancelRecording）。
 //    本脚本不发任何网络请求、不改动页面
@@ -34,6 +36,7 @@
 //    腾讯视频同样：播放器状态（含正片的两个 <video> 哪个看得见）、页面标题和网址，外加播放器广告层里"有没有广告的 <video> 在放"（只看在不在）：简介、评论、弹幕都不读。
 //    爱奇艺：播放器状态、页面标题和网址，外加页面自己声明的关键词（<meta name="keywords">，只用来给标题补上这一集的名字：
 //    电视剧的页面标题只有剧名）和播放器广告层里"有没有广告的倒计时"（只看在不在）：简介、评论、弹幕都不读。
+//    芒果TV：播放器状态、页面标题和网址，外加播放器广告层里"有没有广告的 <video> 在放"（只看在不在）：简介、评论、弹幕都不读。
 // 5. Capture 截图（用户 2026-11-06 要求，见 DECISIONS §50、§52）：只在你点按钮时，把这一帧按视频的真实尺寸
 //    画到不放进页面的画布上，在本机编成 PNG，由侧边栏取走后交给浏览器保存（这里不保存：从这个页面连续下载，
 //    第二次起会被 Chrome 拦下）。不录声音、不带字幕和播放器控件，广告时不截。
@@ -48,7 +51,7 @@
 //    把正在看的这个视频的播放位置往前 / 往后改这么多秒（只改 currentTime，和你拖进度条一样）。不暂停、不播放、不点击、不模拟按键；
 //    广告期间（认得出的那些）不跳，不替你跳过广告。
 // 9. 播放 / 暂停（用户 2026-12-24 要求，见 DECISIONS §129）：只在你点「录制片段」卡片里的「⏸ 暂停 / ▶ 播放」时，
-//    对正在看的这个视频调 pause() / play()。不点击、不模拟按键；播放器另外放的广告（优酷的贴片广告、腾讯视频）不碰，那时也不叫正片播放。
+//    对正在看的这个视频调 pause() / play()。不点击、不模拟按键；播放器另外放的广告（优酷的贴片广告、腾讯视频、芒果TV）不碰，那时也不叫正片播放。
 //    平时只读它放没放着，告诉侧边栏按钮该写什么。
 // 受版权保护（DRM）的视频浏览器不允许录制或截图，本脚本不绕过。
 
@@ -83,6 +86,7 @@ import {
   isIqiyiPage,
   isKubbAd,
   isKubbPage,
+  isMgtvPage,
   isQqPage,
   isVideoPlaying,
   isXHomeUrl,
@@ -90,6 +94,7 @@ import {
   isYoukuPage,
   layoutBurnIn,
   loopedToStart,
+  mgtvAdStage,
   mp4TrackKinds,
   outputSize,
   parseBiliUrl,
@@ -98,6 +103,7 @@ import {
   parseClipJump,
   parseIqiyiUrl,
   parseKubbPlayUrl,
+  parseMgtvUrl,
   parseQqUrl,
   parseXStatusUrl,
   parseYoukuUrl,
@@ -134,7 +140,7 @@ type ClipSettings = typeof DEFAULT_SETTINGS.clips;
 
 const FONT = '"YouTube Noto", Roboto, "Noto Sans SC", "PingFang SC", "Microsoft YaHei", "Noto Sans JP", sans-serif';
 
-/** 这个页面是哪个站：小红书网页版（xiaohongshu.com / rednote.com）、X 网页版、酷播（www.kubb.tv）、Instagram 网页版、抖音网页版、B 站网页版、优酷（v.youku.com）、腾讯视频（v.qq.com）、爱奇艺（www.iqiyi.com）或 YouTube */
+/** 这个页面是哪个站：小红书网页版（xiaohongshu.com / rednote.com）、X 网页版、酷播（www.kubb.tv）、Instagram 网页版、抖音网页版、B 站网页版、优酷（v.youku.com）、腾讯视频（v.qq.com）、爱奇艺（www.iqiyi.com）、芒果TV（www.mgtv.com）或 YouTube */
 const SITE: ClipSite = xhsPath(location.href)
   ? 'xhs'
   : isXPage(location.href)
@@ -153,7 +159,9 @@ const SITE: ClipSite = xhsPath(location.href)
                 ? 'qq'
                 : isIqiyiPage(location.href)
                   ? 'iqiyi'
-                  : 'youtube';
+                  : isMgtvPage(location.href)
+                    ? 'mgtv'
+                    : 'youtube';
 /** X 和 Instagram：一页有好几个视频，录的是哪个、属于哪条帖子要从页面上认（见 feedSiteNow） */
 const FEED_SITE = SITE === 'x' || SITE === 'ig';
 
@@ -623,6 +631,37 @@ function iqiyiAdShowing(): boolean {
   return !!v && iqiyiFreshSource({ hasSrc: src !== '', sinceMs: performance.now() - iqiyiSrcSince, currentTime: v.currentTime, duration: v.duration });
 }
 
+/**
+ * 芒果TV播放页上放正片的视频（2026-12-28 实测）：播放器在 #mgtv-player-wrap 里分好几层，正片的 <video> 在内核层 .mango-kernel-layer 里，
+ * 同源的 blob: 流；换集、点推荐的短片时网址用 History API 换过去，页面不重新加载。
+ * 广告在播放器的广告层里另用自己的 <video> 放（见 mgtvAdShowing）；片头广告放完之前正片可能还没放进页面。不是播放页时不找。
+ */
+const MGTV_PLAYER_VIDEO = '#mgtv-player-wrap .mango-kernel-layer video';
+
+function mgtvVideoEl(): HTMLVideoElement | null {
+  return parseMgtvUrl(location.href) ? document.querySelector<HTMLVideoElement>(MGTV_PLAYER_VIDEO) : null;
+}
+
+/**
+ * 芒果TV的广告：播放器的广告层分好几类，片头、片中的贴片广告都在"视频类"的那一块（.as_stage-item--video）里另用 <video> 放，
+ * 正片停着等，放完这一块就撤掉。暂停时弹出的广告、角标、浮层在别的类里，不算：那时放的（或停着的）是正片，照样能截图。
+ * 片中广告前几秒的倒计时（.as_mid-player_timer）也在"视频类"里，但正片还在放，不算（判断见 mgtvAdStage）。只看在不在，不读广告的内容。
+ * 2026-12-28 实测时没有等到放起来的广告，这条规则是照播放器自己公开的广告脚本的写法定的，没有对着真的广告核对过。
+ * 认不出的：由正片的播放器自己放的广告（脚本里也有这种写法）、做在正片的流里的广告。见 DECISIONS §153。
+ */
+const MGTV_AD_STAGE = '#mgtv-player-wrap .as_stage-item--video';
+
+function mgtvAdShowing(): boolean {
+  return [...document.querySelectorAll(MGTV_AD_STAGE)].some((s) =>
+    mgtvAdStage({ shown: s.getClientRects().length > 0, hasVideo: !!s.querySelector('video'), empty: s.childElementCount === 0, countdown: !!s.querySelector('.as_mid-player_timer') }),
+  );
+}
+
+/** 芒果TV：片头广告放着、正片还没放进页面（不能录的原因照实说是在等广告） */
+function prerollOnly(video: HTMLVideoElement | null): boolean {
+  return SITE === 'mgtv' && !video && mgtvAdShowing();
+}
+
 function videoEl(): HTMLVideoElement | null {
   if (SITE === 'youtube') return youtubeVideoEl();
   const now = feedSiteNow();
@@ -632,6 +671,7 @@ function videoEl(): HTMLVideoElement | null {
   if (SITE === 'youku') return youkuVideoEl();
   if (SITE === 'qq') return qqVideoEl();
   if (SITE === 'iqiyi') return iqiyiVideoEl();
+  if (SITE === 'mgtv') return mgtvVideoEl();
   if (SITE === 'douyin') return douyinItem()?.querySelector('video') ?? null;
   let all = document.querySelectorAll<HTMLVideoElement>(XHS_PLAYER_VIDEO);
   if (!all.length) all = document.querySelectorAll<HTMLVideoElement>(XHS_ANY_VIDEO);
@@ -653,6 +693,7 @@ function adShowing(): boolean {
   if (SITE === 'youku') return youkuAdShowing();
   if (SITE === 'qq') return qqAdShowing();
   if (SITE === 'iqiyi') return iqiyiAdShowing();
+  if (SITE === 'mgtv') return mgtvAdShowing();
   if (SITE === 'kubb') {
     // 广告和正片用同一个 <video> 放，看它现在放的是什么（判断见 isKubbAd）
     const v = rec?.video ?? kubbVideoEl();
@@ -662,8 +703,9 @@ function adShowing(): boolean {
   return !!p && (p.classList.contains('ad-showing') || p.classList.contains('ad-interrupting'));
 }
 
-/** 正在放的广告是播放器另用一个 <video> 放的、正片停着等（优酷的贴片广告、腾讯视频）；别的站的广告和正片是同一个 <video> */
+/** 正在放的广告是播放器另用一个 <video> 放的、正片停着等（优酷的贴片广告、腾讯视频、芒果TV）；别的站的广告和正片是同一个 <video> */
 function adInOtherVideo(): boolean {
+  if (SITE === 'mgtv') return mgtvAdShowing();
   return SITE === 'youku' ? youkuPrerollShowing() : SITE === 'qq' && qqAdShowing();
 }
 
@@ -672,7 +714,7 @@ function adInOtherVideo(): boolean {
  * 酷播的影片 ID（网址是播放页时，剧集带分集 ID）；Instagram 的帖子短码（首页信息流上锁定的视频所在的帖子）；
  * 抖音的视频 ID（网址里的 modal_id）；B 站的 BV 号（分 P 带第几 P）、番剧或课程的 ep / ss 号，别的带播放器的页面用路径（见 biliPage）；
  * 优酷的视频 ID（网址是播放页时，见 parseYoukuUrl）；腾讯视频的视频 ID（网址是播放页时，见 parseQqUrl）；
- * 爱奇艺的视频 ID（网址是播放页时，见 parseIqiyiUrl）
+ * 爱奇艺的视频 ID（网址是播放页时，见 parseIqiyiUrl）；芒果TV的视频 ID（网址是播放页时，见 parseMgtvUrl）
  */
 function currentIds(): { videoId: string | null; shorts: boolean } {
   if (SITE === 'youtube') return videoIdFromUrl(location.href);
@@ -684,6 +726,7 @@ function currentIds(): { videoId: string | null; shorts: boolean } {
   if (SITE === 'youku') return { videoId: parseYoukuUrl(location.href)?.id ?? null, shorts: false };
   if (SITE === 'qq') return { videoId: parseQqUrl(location.href)?.id ?? null, shorts: false };
   if (SITE === 'iqiyi') return { videoId: parseIqiyiUrl(location.href)?.id ?? null, shorts: false };
+  if (SITE === 'mgtv') return { videoId: parseMgtvUrl(location.href)?.id ?? null, shorts: false };
   const link = parseXhsUrl(location.href);
   return { videoId: link?.kind === 'note' ? link.noteId : null, shorts: false };
 }
@@ -716,7 +759,7 @@ function drmProtected(v: HTMLVideoElement): boolean {
 
 /**
  * 画面读得到吗：来自别的网站、又没有放行的视频，画到画布上会被浏览器标为"不可读"，录不了。
- * YouTube、小红书、X、酷播、B 站、优酷、腾讯视频、爱奇艺的视频现在都是同源的 blob: 流；X 的动图（GIF）例外，直接从 video.twimg.com 加载。
+ * YouTube、小红书、X、酷播、B 站、优酷、腾讯视频、爱奇艺、芒果TV的视频现在都是同源的 blob: 流；X 的动图（GIF）例外，直接从 video.twimg.com 加载。
  */
 function framesReadable(v: HTMLVideoElement): boolean {
   try {
@@ -946,6 +989,7 @@ async function startRecording(req: ClipStartRequest): Promise<void> {
     enabled: settings.enabled,
     videoId,
     hasVideo: !!video,
+    prerollOnly: prerollOnly(video),
     busy: !!rec,
     // 广告和正片用同一个 <video> 放的站（YouTube、酷播、爱奇艺）：广告时读到的时长、"播完"都是广告的，不拿它们去量你填的时间段、
     // 也不说"视频已经播完了"（时长未知时不限制起点）；按时间段截取由下面那句说"正在播广告"，自由录制等广告放完
@@ -1035,7 +1079,7 @@ async function startRecording(req: ClipStartRequest): Promise<void> {
     g,
     width: size.width,
     height: size.height,
-    // 小红书的视频没有单独的字幕层（字幕若有，是做在画面里的，会原样录下）；X、酷播、B 站、优酷、腾讯视频、爱奇艺播放器里的字幕不读。
+    // 小红书的视频没有单独的字幕层（字幕若有，是做在画面里的，会原样录下）；X、酷播、B 站、优酷、腾讯视频、爱奇艺、芒果TV播放器里的字幕不读。
     // YouTube Shorts 上读的是 Shorts 播放器里的原生字幕和 TubeMuse 多语字幕（自动字幕不在 Shorts 上显示）
     burn: SITE === 'youtube' && settings.burnSubtitles,
     format,
@@ -1296,6 +1340,7 @@ async function captureFrame(): Promise<ClipCaptureReply> {
     enabled: settings.enabled,
     videoId,
     hasVideo: !!video,
+    prerollOnly: prerollOnly(video),
     ad: adShowing(),
     drm: !!video && drmProtected(video),
     ready: !!video && video.readyState >= 2 && !video.seeking && video.videoWidth > 0 && video.videoHeight > 0,
@@ -1354,6 +1399,7 @@ function jump(by: number | undefined): ClipJumpReply {
     enabled: settings.enabled,
     videoId,
     hasVideo: !!video,
+    prerollOnly: prerollOnly(video),
     recording: !!rec,
     ad: adShowing(),
     loaded: !!video && video.readyState >= 1 && Number.isFinite(video.currentTime),
@@ -1381,6 +1427,7 @@ async function playback(play: unknown): Promise<ClipPlaybackReply> {
     enabled: settings.enabled,
     videoId: currentIds().videoId,
     hasVideo: !!video,
+    prerollOnly: prerollOnly(video),
     recording: !!rec,
     adElsewhere: adInOtherVideo(),
     hasSource: !!video && video.networkState !== HTMLMediaElement.NETWORK_EMPTY && video.networkState !== HTMLMediaElement.NETWORK_NO_SOURCE,
@@ -1452,7 +1499,7 @@ function museSnapshot(): MuseSnapshot {
     ...(total > MUSE.bodyReadMaxChars ? { bodyTotal: total } : {}),
     ...(readable ? { position: video.currentTime } : {}),
     ...(readable && Number.isFinite(video.duration) && video.duration > 0 ? { duration: video.duration } : {}),
-    ...(readable ? {} : { gap: !video ? ('no-video' as const) : ('ad' as const) }),
+    ...(readable ? {} : { gap: !video && !prerollOnly(video) ? ('no-video' as const) : ('ad' as const) }),
   };
 }
 
@@ -1538,7 +1585,7 @@ function tabState(precise = false): ClipTabState {
   const maxSec = Math.round(Math.max(1, settings.maxMinutes) * 60);
   // YouTube 播放页上视频元素几乎立刻就有，沿用原来的判断（不因"还没有视频"挡住）；小红书的图文笔记、X 的文字帖子没有视频。
   // Shorts 看的是 Shorts 播放器里有没有视频：页面上另有一个藏着的 #movie_player，不能拿它算"有视频"
-  const unavailable = clipUnavailable(SITE, { feed: onFeed(), enabled: settings.enabled, videoId, hasVideo: (SITE === 'youtube' && !shorts) || !!video });
+  const unavailable = clipUnavailable(SITE, { feed: onFeed(), enabled: settings.enabled, videoId, hasVideo: (SITE === 'youtube' && !shorts) || !!video, prerollOnly: prerollOnly(video) });
   const t = video?.currentTime ?? 0;
   let status: string;
   if (r?.stopping) status = '正在收尾…';

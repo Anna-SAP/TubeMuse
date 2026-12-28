@@ -77,6 +77,7 @@ describe('时间与链接', () => {
       ['qq', 'https://v.qq.com/x/cover/mzc002008uqklqb/f4101lkpffa.html'],
       ['qq', 'https://v.qq.com/x/page/l337688rq29.html'],
       ['iqiyi', 'https://www.iqiyi.com/v_1hgyraojqjc.html'],
+      ['mgtv', 'https://www.mgtv.com/b/801520/24931282.html'],
     ];
     for (const [site, url] of links) {
       const link = museLink({ site, videoId: 'x', url, position: 42 });
@@ -136,6 +137,11 @@ describe('这条视频 / 帖子的规范链接', () => {
     expect(museItem('qq', 'https://film.qq.com/')).toBeUndefined();
   });
 
+  it('芒果TV：沿用片段录制的规范链接——来源标记去掉；首页认不出是哪个视频', () => {
+    expect(museItem('mgtv', 'https://www.mgtv.com/b/801520/24931282.html?fpa=1684&lastp=ch_home')).toEqual({ id: '24931282', url: 'https://www.mgtv.com/b/801520/24931282.html' });
+    expect(museItem('mgtv', 'https://www.mgtv.com/')).toBeUndefined();
+    expect(museUnavailable('mgtv', { videoId: null, feed: false, hasVideo: false })).toContain('不是芒果TV的播放页');
+  });
   it('爱奇艺：沿用片段录制的规范链接——查询参数（e2、qyTrace 等来源标记）去掉；专辑介绍页、首页认不出是哪个视频', () => {
     expect(museItem('iqiyi', 'https://www.iqiyi.com/v_1hgyraojqjc.html?e2=1d4e4a8c9b&qyTrace=CgoxNzY1NTEyMzQ1')).toEqual({
       id: '1hgyraojqjc',

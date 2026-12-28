@@ -28,6 +28,7 @@ import {
   isIgHomeUrl,
   isIgPage,
   isIqiyiPage,
+  isMgtvPage,
   isKubbAd,
   isKubbPage,
   isQqPage,
@@ -41,7 +42,9 @@ import {
   parseBiliUrl,
   parseDouyinUrl,
   parseIgPostUrl,
+  mgtvAdStage,
   parseIqiyiUrl,
+  parseMgtvUrl,
   parseKubbPlayUrl,
   parseQqUrl,
   parseTimecode,
@@ -1980,6 +1983,113 @@ describe('爱奇艺（www.iqiyi.com）', () => {
     // 时间读不出来时不等：宁可漏判，也不一直不录
     expect(iqiyiFreshSource({ ...fresh, sinceMs: Number.NaN })).toBe(false);
     expect(iqiyiFreshSource({ ...fresh, currentTime: Number.NaN })).toBe(false);
+  });
+});
+
+describe('芒果TV（www.mgtv.com）', () => {
+  // 2026-12-28 实测的 ID：用户举的例子（《美顺与长生》第 1 集）、《你好，星期六》的一期、跨年晚会
+  const VID = '24931282';
+  const PAGE = `https://www.mgtv.com/b/801520/${VID}.html`;
+  const record = {
+    id: 'clip_mgtv',
+    videoId: VID,
+    title: '美顺与长生 第1集',
+    mode: 'free',
+    start: 40,
+    end: 70,
+    durationSec: 30,
+    bytes: 3_800_000,
+    format: 'WebM（VP9 + Opus）',
+    fileName: '美顺与长生 第1集_00m40s-01m10s.webm',
+    burned: false,
+    savedAt: 1_700_000_000_000,
+  };
+
+  it('判断站点：只认 www.mgtv.com 本身；别的芒果TV域名不算', () => {
+    expect(isMgtvPage(PAGE)).toBe(true);
+    expect(isMgtvPage('https://www.mgtv.com/')).toBe(true);
+    expect(isMgtvPage('https://www.mgtv.com/tv/')).toBe(true);
+    for (const url of [`https://m.mgtv.com/b/801520/${VID}.html`, `https://mgtv.com/b/801520/${VID}.html`, `https://www.mgtv.com.evil.example/b/801520/${VID}.html`]) expect(isMgtvPage(url)).toBe(false);
+  });
+  it('播放页的网址 → 视频 ID 与规范链接：来源标记去掉', () => {
+    expect(parseMgtvUrl(PAGE)).toEqual({ id: VID, url: PAGE });
+    expect(parseMgtvUrl(`${PAGE}?fpa=1684&fpos=&lastp=ch_home#comment`)).toEqual({ id: VID, url: PAGE });
+    expect(parseMgtvUrl('https://www.mgtv.com/b/822501/24924866.html')?.id).toBe('24924866');
+    expect(parseMgtvUrl('https://www.mgtv.com/l/100047174/24928611.html?lastp=ch_show')).toEqual({ id: '24928611', url: 'https://www.mgtv.com/l/100047174/24928611.html' });
+    expect(parseMgtvUrl(`https://www.mgtv.com/s/${VID}.html`)).toEqual({ id: VID, url: `https://www.mgtv.com/s/${VID}.html` });
+  });
+  it('不是播放页（首页、频道页、片库、专辑页）、别的域名、写法不对的都不认', () => {
+    for (const url of [
+      'https://www.mgtv.com/',
+      'https://www.mgtv.com/tv/',
+      'https://www.mgtv.com/lib/2?lastp=ch_tv',
+      'https://www.mgtv.com/h/801520.html',
+      'https://www.mgtv.com/b/801520.html',
+      `https://www.mgtv.com/b/${VID}.html`,
+      `https://www.mgtv.com/b/801520/${VID}`,
+      `https://www.mgtv.com/b/801520/${VID}.html/x`,
+      `https://www.mgtv.com/s/801520/${VID}.html`,
+      `https://www.mgtv.com/x/b/801520/${VID}.html`,
+      'https://www.mgtv.com/b/801520/abc.html',
+      `https://www.mgtv.com/so?k=/b/801520/${VID}.html`,
+      `https://m.mgtv.com/b/801520/${VID}.html`,
+      `http://www.mgtv.com/b/801520/${VID}.html`,
+      `https://www.mgtv.com@evil.example/b/801520/${VID}.html`,
+      '不是网址',
+    ])
+      expect(parseMgtvUrl(url)).toBeUndefined();
+  });
+  it('标题：片名和集数都在页面标题里，只去掉结尾的站名；只有站名时为空', () => {
+    expect(titleFromDocumentTitle('美顺与长生 第1集 - 芒果TV-天生青春', 'mgtv')).toBe('美顺与长生 第1集');
+    expect(titleFromDocumentTitle('追剧团：刘浩存现场送擀面杖 - 美顺与长生 - 芒果TV-天生青春', 'mgtv')).toBe('追剧团：刘浩存现场送擀面杖 - 美顺与长生');
+    expect(titleFromDocumentTitle('(2) 某部电影 - 芒果TV', 'mgtv')).toBe('某部电影');
+    expect(titleFromDocumentTitle('没有站名的标题', 'mgtv')).toBe('没有站名的标题');
+    expect(titleFromDocumentTitle('芒果TV-天生青春', 'mgtv')).toBe('');
+    expect(titleFromDocumentTitle('芒果TV', 'mgtv')).toBe('');
+    expect(titleFromDocumentTitle('', 'mgtv')).toBe('');
+    // 别的站的规则不串
+    expect(titleFromDocumentTitle('美顺与长生 第1集 - 芒果TV-天生青春', 'qq')).toBe('美顺与长生 第1集 - 芒果TV-天生青春');
+  });
+  it('文件名：标题_起点-终点；没有标题时用 mgtv-ID', () => {
+    expect(clipFileName('美顺与长生 第1集', VID, 40, 70, 'webm', 'mgtv')).toBe('美顺与长生 第1集_00m40s-01m10s.webm');
+    expect(clipFileName(undefined, VID, 5, 15, 'mp4', 'mgtv')).toBe(`mgtv-${VID}_00m05s-00m15s.mp4`);
+  });
+  it('广告层里的一块算不算在放广告：有广告的 <video>、或已有别的内容就算；空着、藏着、只有片中广告前的倒计时不算', () => {
+    const s = { shown: true, hasVideo: false, empty: false, countdown: false };
+    expect(mgtvAdStage({ ...s, hasVideo: true })).toBe(true);
+    expect(mgtvAdStage(s)).toBe(true);
+    expect(mgtvAdStage({ ...s, empty: true })).toBe(false);
+    expect(mgtvAdStage({ ...s, countdown: true })).toBe(false);
+    // 倒计时还没撤、广告的 <video> 已经来了：算广告
+    expect(mgtvAdStage({ ...s, countdown: true, hasVideo: true })).toBe(true);
+    expect(mgtvAdStage({ ...s, shown: false, hasVideo: true })).toBe(false);
+  });
+  it('不能录的原因用人话说：不是播放页 / 没找到视频 / 片头广告放着、正片还没出来（录制、截图、前进后退、播放都一样）', () => {
+    expect(clipUnavailable('mgtv', { enabled: true, videoId: null, hasVideo: false })).toContain('不是芒果TV的播放页');
+    expect(clipUnavailable('mgtv', { enabled: true, videoId: VID, hasVideo: false })).toContain('没找到播放器里的视频');
+    expect(clipUnavailable('mgtv', { enabled: true, videoId: VID, hasVideo: true })).toBeUndefined();
+    const pre = { site: 'mgtv' as const, enabled: true, videoId: VID, hasVideo: false, prerollOnly: true };
+    const why = '正在放片头广告，正片还没出来：等广告放完再试';
+    expect(clipUnavailable('mgtv', pre)).toBe(why);
+    expect(checkClipStart({ mode: 'free' }, { ...pre, busy: false, duration: Number.NaN, currentTime: 0, ended: false, maxSec: 600 })).toBe(why);
+    expect(checkCapture({ ...pre, ad: true, drm: false, ready: false })).toBe(why);
+    // 不在播放页时先说这个
+    expect(clipUnavailable('mgtv', { ...pre, videoId: null })).toContain('不是芒果TV的播放页');
+  });
+  it('录制记录：ID 与链接对得上才收，链接规范化；回到这个视频用记录里的链接，没有链接时回首页', () => {
+    const raw = { ...record, url: `${PAGE}?fpa=1684&lastp=ch_home`, site: 'youtube' };
+    expect(sanitizeClipRecord(raw, 'mgtv')).toEqual({ ...record, site: 'mgtv', url: PAGE });
+    expect(sanitizeClipRecord({ ...raw, url: 'https://www.mgtv.com/b/801520/24931283.html' }, 'mgtv')).toBeNull();
+    expect(sanitizeClipRecord({ ...raw, url: `https://evil.example/b/801520/${VID}.html` }, 'mgtv')).toBeNull();
+    expect(sanitizeClipRecord({ ...raw, url: undefined }, 'mgtv')).toBeNull();
+    expect(sanitizeClipRecord(raw, 'iqiyi')).toBeNull();
+    expect(clipWatchUrl({ site: 'mgtv', videoId: VID, url: PAGE, start: 40 })).toBe(PAGE);
+    expect(clipWatchUrl({ site: 'mgtv', videoId: VID, start: 40 })).toBe('https://www.mgtv.com/');
+  });
+  it('后台：芒果TV的片段存进本地，带上站点和链接', async () => {
+    const ctx = { kv: memoryKV(), locker: memoryLocker() } as unknown as AppContext;
+    const saved = await recordSavedClip(ctx, { ...record, url: `${PAGE}?fpa=1684` }, 'mgtv');
+    expect(saved).toMatchObject({ site: 'mgtv', videoId: VID, url: PAGE });
   });
 });
 

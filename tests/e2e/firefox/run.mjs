@@ -21,6 +21,7 @@ import { X_ADS_HIDE, X_ADS_KEEP, X_ADS_PATH } from '../x-ads-page.mjs';
 import { X_POST_A, X_POST_PATHS } from '../x-post-pages.mjs';
 import { X_TF, X_TF_PATH, X_TG, X_TG_PATH, X_TR, X_TR_PATH, xTipFrame, xTipFrameOk, xTipSpot } from '../x-translate-page.mjs';
 import { X_TL, X_TL_ALT, X_TL_ALT_PATH, X_TL_BARE, X_TL_BARE_PATH, X_TL_CONV, X_TL_CONV_PATH, X_TL_PATH } from '../x-timeline-pages.mjs';
+import { MGTV_ALBUM, MGTV_EP1 } from '../mgtv-pages.mjs';
 import { MUSE_APP_PATH, MUSE_MAIN_LAST, MUSE_THREADS, MUSE_VISIBLE, museThreadPath } from '../muse-pages.mjs';
 import { findFirefox } from './find-firefox.mjs';
 import { Browser, Marionette, launchFirefox } from './marionette.mjs';
@@ -640,6 +641,45 @@ try {
   await ffPlayShows(false, '在播放器上直接暂停');
   check((await b.exec(`return document.querySelectorAll('.clips [role=alert]').length;`)) === 0, '播放 / 暂停：点按钮控制得了视频，在播放器上直接操作时按钮也跟着变');
   await closeTab(jumpTab);
+
+  // 用户 2026-12-28 要求（DECISIONS §153）：芒果TV；广告是播放器另用一个 <video> 放的
+  console.log('\n[片段录制：芒果TV——片头广告时照实说在等；片中广告时自动暂停，放完接着录；Firefox 存下 WebM]');
+  const mg = await openActiveTab(`${MOCK}/mgtv/b/${MGTV_ALBUM}/${MGTV_EP1.id}.html${MGTV_EP1.query}`);
+  await b.switchTo(mg);
+  await b.run(`await window.__ready; return true;`);
+  await b.switchTo(handles.panel);
+  await b.waitFor(`document.querySelector('[data-testid=clip-status]')?.textContent.includes('正在放片头广告，正片还没出来')`, { what: '芒果TV：片头广告时的说明' });
+  check((await text('[data-testid=clip-title]')) === MGTV_EP1.title, `认得出这一集（"${MGTV_EP1.title}"），片头广告时说明在等广告`);
+  /** 在芒果TV页面上做一件事，再回侧边栏 @param {string} code */
+  const onMg = async (code) => {
+    await b.switchTo(mg);
+    await b.run(`await window.${code}; return true;`);
+    await b.switchTo(handles.panel);
+  };
+  await onMg('__endPreroll()');
+  await b.waitFor(`document.querySelector('[data-testid=clip-status]')?.textContent.includes('可以开始录制')`, { what: '芒果TV：可以开始录制' });
+  before = downloaded();
+  await tap('[data-testid=clip-start]');
+  await b.waitFor(`document.querySelector('[data-testid=clip-status]')?.textContent.includes('正在录制')`, { what: '芒果TV：正在录制' });
+  await sleep(2000);
+  await onMg('__midroll()');
+  await b.waitFor(`document.querySelector('[data-testid=clip-status]')?.textContent.includes('广告中')`, { what: '芒果TV：片中广告时自动暂停' });
+  const mgAtAd = await text('[data-testid=clip-recorded]');
+  await sleep(2000);
+  check((await text('[data-testid=clip-recorded]')) === mgAtAd, `片中广告期间不计时（停在 ${mgAtAd}）`);
+  await onMg('__endMidroll()');
+  await b.waitFor(`document.querySelector('[data-testid=clip-status]')?.textContent.includes('正在录制')`, { what: '芒果TV：广告放完接着录' });
+  await sleep(1500);
+  await tap('[data-testid=clip-stop]');
+  const mgFile = await waitDownload(before, /\.webm$/);
+  await b.waitFor(`document.querySelector('[data-testid=clip-log]')?.textContent.includes(arguments[0])`, { args: [mgFile], what: '芒果TV的片段记进清单' });
+  const mgLog = await b.run(`return (await browser.storage.local.get('clipLog')).clipLog[0];`);
+  check(
+    mgFile.startsWith(`${MGTV_EP1.title}_00m0`) && mgLog.site === 'mgtv' && mgLog.url === `${MOCK}/mgtv/b/${MGTV_ALBUM}/${MGTV_EP1.id}.html` && mgLog.durationSec > 2 && mgLog.durationSec < 6,
+    `停止后由 Firefox 存下：${mgFile}（${mgLog.durationSec} 秒，不含广告；链接只留播放页）`,
+  );
+  await tapText('释放内存');
+  await closeTab(mg);
 
   console.log('\n[多语字幕：页面环境（MAIN）助手 ↔ 内容脚本通话；复用播放器的字幕请求（内容脚本的同源 fetch）；叠在播放器里]');
   await tapText('字幕', '[role=tab]');
@@ -1970,8 +2010,8 @@ try {
 } finally {
   // 红线：除本机 mock 以外没有请求能出去（代理是死的）；这里核对 mock 只收到了预期的几类请求
   const paths = [...new Set(requests.map((r) => r.path.split('/').slice(0, 2).join('/')))];
-  // /xpage 是故事读的仿 X 帖子页（页面本身，DECISIONS §88）；/suno、/sunoimg 是仿 Suno 页面和它的封面（页面自己和侧边栏的 <img> 载入，DECISIONS §98）；/qqmusic 是仿 QQ 音乐的页面本身（DECISIONS §111）；/mchat 是仿 Muse 的页面本身（DECISIONS §115）
-  check(paths.every((p) => ['/youtube', '/oauth', '/anthropic', '/openai', '/thumb', '/watch', '/media', '/api', '/xhs', '/gmail', '/xpage', '/xyz', '/xyzimg', '/xyzmedia', '/suno', '/sunoimg', '/qqmusic', '/mchat', '/drive', '/upload', '/favicon.ico'].includes(p)), `mock 只收到预期的请求：${paths.join(' ')}`);
+  // /xpage 是故事读的仿 X 帖子页（页面本身，DECISIONS §88）；/suno、/sunoimg 是仿 Suno 页面和它的封面（页面自己和侧边栏的 <img> 载入，DECISIONS §98）；/qqmusic 是仿 QQ 音乐的页面本身（DECISIONS §111）；/mchat 是仿 Muse 的页面本身（DECISIONS §115）；/mgtv 是仿芒果TV的页面和它自己取的视频（DECISIONS §153）
+  check(paths.every((p) => ['/youtube', '/oauth', '/anthropic', '/openai', '/thumb', '/watch', '/media', '/api', '/mgtv', '/xhs', '/gmail', '/xpage', '/xyz', '/xyzimg', '/xyzmedia', '/suno', '/sunoimg', '/qqmusic', '/mchat', '/drive', '/upload', '/favicon.ico'].includes(p)), `mock 只收到预期的请求：${paths.join(' ')}`);
   // 扩展自己的报错（后台、页面、内容脚本）：Firefox 打到标准输出的 JavaScript 错误
   const extErrors = log.filter((l) => /JavaScript error|console\.error|Uncaught/.test(l) && (l.includes(UUID) || /content-[\w-]+\.js|TubeMuse/.test(l)));
   check(extErrors.length === 0, `扩展没有报错${extErrors.length ? `：\n    ${extErrors.slice(0, 10).join('\n    ')}` : ''}`);
