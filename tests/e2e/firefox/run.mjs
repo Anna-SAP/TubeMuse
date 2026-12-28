@@ -1142,7 +1142,9 @@ try {
   await b.waitFor(`document.querySelector('${xgCell('zeta loop two', 2)}') === document.activeElement`, { what: '改了原文词，光标还在同一行的译法里' });
   await b.type(xgCell('zeta loop two', 2), '二\uE004', false);
   await b.waitFor(`document.querySelector('${xgCell('zeta loop two', 2)}')?.value.endsWith('二')`, { what: '接着打的译法' });
-  check((await b.run(`await new Promise((done) => setTimeout(done, 400)); return (await browser.storage.local.get('xGlossary')).xGlossary.items['zh|zeta loop two']?.target;`)) === '远端泽塔二', '改了原文词接着打译法：存下来了');
+  // Tab 过去时那一格整个选中，打的字换掉原来的译法
+  const xgTwo = await b.run(`await new Promise((done) => setTimeout(done, 400)); return (await browser.storage.local.get('xGlossary')).xGlossary.items['zh|zeta loop two']?.target;`);
+  check(xgTwo === '二', `改了原文词接着打译法：存下来了：${xgTwo}`);
   await b.run(`await browser.storage.local.remove('xGlossary');`);
   await b.waitFor(`document.querySelectorAll('[data-testid=xglossary-row]').length === ${xTrUi.terms}`, { what: '测试加的两条收走' });
 
