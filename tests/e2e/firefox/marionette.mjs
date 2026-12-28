@@ -197,10 +197,10 @@ export class Browser {
   }
 
   /** 往输入框里打字（逐键输入，页面收到 input 事件） @param {string} css @param {string} text */
-  async type(css, text) {
+  async type(css, text, clear = true) {
     const el = await this.m.send('WebDriver:FindElement', { using: 'css selector', value: css });
     const id = el.value?.[ELEMENT] ?? el[ELEMENT] ?? el.value;
-    await this.m.send('WebDriver:ElementClear', { id });
+    if (clear) await this.m.send('WebDriver:ElementClear', { id });
     await this.m.send('WebDriver:ElementSendKeys', { id, text });
   }
 

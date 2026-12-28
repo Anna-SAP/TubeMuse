@@ -1094,6 +1094,35 @@ try {
     `加了两条：${xgBoth.title}；新加的 ${xgBoth.days['zeta loop']}，以前的用改动时间补上 ${xgBoth.days['yota loop']}`,
   );
   check(xgBoth.aligned && xgBoth.wide === 0 && xgBoth.tall <= 40, `每一行和列名对齐，不横向溢出：行高 ${xgBoth.tall}`);
+  console.log('\n[术语表（DECISIONS §151）：点列名排序，和 Chrome 版一样]');
+  const xgOrder = () =>
+    b.exec(
+      `const dir = (by) => document.querySelector('[data-testid=xglossary-sort-' + by + ']').dataset.dir ?? ''; const rows = [...document.querySelectorAll('[data-testid=xglossary-row]')]; const own = rows.filter((r) => r.dataset.origin !== 'seed').length;
+       return { dir: dir('source') + '/' + dir('updated'), own: rows.slice(0, own).map((r) => r.dataset.source).join(), last: rows.slice(own).every((r) => r.dataset.origin === 'seed'), no: rows.map((r) => r.querySelector('[data-testid=xglossary-no]').textContent).join(), at: document.activeElement?.getAttribute('aria-label') };`,
+    );
+  const xgSorted = async (/** @type {string} */ msg, /** @type {string} */ dir, /** @type {string} */ own) => {
+    const got = await xgOrder();
+    check(got.dir === dir && got.own === own && got.last && got.no === xgBoth.no, `${msg}：${got.own}，没动过的预置在最后，序号从 1 数起`);
+  };
+  await xgSorted('打开时：原文词 A–Z', 'asc/', 'yota loop,zeta loop');
+  await tap('[data-testid=xglossary-sort-source]');
+  await xgSorted('点一下原文词：Z–A', 'desc/', 'zeta loop,yota loop');
+  await tap('[data-testid=xglossary-sort-updated]');
+  await tap('[data-testid=xglossary-sort-updated]');
+  await xgSorted('点两下创建、更新：最早改的在前', '/asc', 'yota loop,zeta loop');
+  await tap('[data-testid=xglossary-sort-updated]');
+  await xgSorted('再点一下：最近改的在前', '/desc', 'zeta loop,yota loop');
+  // 后台标签页里按 Tab 光标不会走，先切到前台。\uE004 就是 Tab：改完一格走到「删除」上，光标还在这一行
+  await b.switchTo(handles.options, true);
+  await b.type('[data-testid=xglossary-row][data-source="yota loop"] input:nth-of-type(2)', '改\uE004', false);
+  await b.waitFor(`document.querySelector('[data-testid=xglossary-row][data-source="yota loop"] [data-testid=xglossary-updated]')?.textContent.includes('${xgBoth.today}')`, { what: '改过的一条存好' });
+  await xgSorted('改完一格、光标还在表里：那一行不跑', '/desc', 'zeta loop,yota loop');
+  const xgAt = (await xgOrder()).at;
+  check(xgAt === '删除 yota loop', `光标没丢：${xgAt}`);
+  await b.exec(`document.querySelector('[data-testid=xglossary-source]').focus(); return true;`);
+  await b.waitFor(`document.querySelector('[data-testid=xglossary-row]').dataset.source === 'yota loop'`, { what: '光标离开后刚改的排到最前面' });
+  check((await b.exec(`return document.querySelector('[data-testid=xglossary-row] input:nth-of-type(2)').value;`)) === '约塔改', '填的字都在');
+  await tap('[data-testid=xglossary-sort-source]');
   await b.run(`await browser.storage.local.remove('xGlossary');`);
   await b.waitFor(`document.querySelectorAll('[data-testid=xglossary-row]').length === ${xTrUi.terms}`, { what: '测试加的两条收走' });
 

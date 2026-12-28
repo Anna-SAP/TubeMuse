@@ -1082,6 +1082,7 @@ textarea.input {
 }
 .xglossary-word {
   flex: 1 1 0;
+  min-width: 0;
 }
 .xglossary-end {
   flex: 0 0 46px;
@@ -1100,6 +1101,29 @@ textarea.input {
 }
 .xglossary-times > span {
   display: block;
+}
+/* 能点的列名：看着还是列名，箭头写明按哪一列、朝哪个方向排 */
+.xglossary-sort {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.xglossary-sort:hover,
+.xglossary-sort.on {
+  color: var(--text);
+}
+.xglossary-sort.on {
+  font-weight: 600;
+}
+.xglossary-dir {
+  margin-left: 4px;
+}
+.xglossary-sort:not(.on) .xglossary-dir {
+  opacity: 0.6;
 }
 .danger-zone {
   border: 1px solid var(--no);
