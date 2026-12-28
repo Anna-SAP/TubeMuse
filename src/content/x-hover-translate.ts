@@ -7,6 +7,7 @@
 //   卡片被 X 拿走，浮层跟着没了；X 把同一个元素换成别的帖子时收起来——迟到的译文只画给它自己那一条。
 // - 「加术语」（DECISIONS §135）：译文下面的小按钮，点了在浮层里填原文词和译法，交给后台存进术语表，存好就按新术语重译。存之前先看这个词在眼前这条帖子里
 //   套不套得上，套不上就地说明、不存（§136）；重译后没用上的也写明。译文里换上的译法加底色（§137，设置里能关）。填的时候浮层不自己收，打的字不传给 X（X 的单键快捷键不会被触发）。术语表一变——这里存的、设置页改的、别的电脑同步来的——译过的全部作废重译。
+//   一次能填好几条（§150）：合格的一起交给后台、只重译一次；没存上的那几条留在表单里、各写各的原因，上面的译文照样换成新的。
 // - 「现有术语」（DECISIONS §141）：和「加术语」并排、一起出现一起收，点了由后台打开设置页、停在术语表的添加行。
 // - 疑似俚语（DECISIONS §138）：后台译完顺手判出来的可疑词，在译文下面提醒一行，各带「查 UD」（后台开新标签页）和「解释」（点了才把这一条发给解读用的大模型）。
 //   解释按"帖子 + 目标语言 + 正文 + 词"记在内存里：连点、移开再停上来都不重复花钱，迟到的只画给它自己那一条。推荐译法看过、点了才存，走加术语的同一套核对。没有可疑词时浮层和原来一样。
@@ -18,7 +19,7 @@
 import { X_CONTEXT, X_GLOSSARY, X_SLANG, X_TRANSLATE } from '../config/defaults';
 import { hashString } from '../core/text';
 import { xCostNote, type XInterpretInput } from '../core/x-context';
-import { X_GLOSSARY_MSG, checkTipTerm } from '../core/x-glossary';
+import { X_GLOSSARY_MSG, checkTipTerm, checkTipTerms, readTermsReply, tipSaveNote, type TipTerm } from '../core/x-glossary';
 import type { XSavedTranslation } from '../core/x-save-card';
 import { X_SLANG_MSG, sanitizeXSlangReply, type XSlang, type XSlangReply } from '../core/x-slang';
 import {
@@ -90,17 +91,22 @@ export const HOVER_CSS = `
 .tip .body + .label, .tip .foot + .label { margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(120, 134, 148, .3); }
 .tip .foot { font-size: 12px; color: #536471; }
 .tip[data-scroll] { overscroll-behavior: contain; }
-.tip[data-scroll] > .term, .tip[data-scroll] > .waiting { position: sticky; bottom: 0; background: inherit; }
+.tip[data-scroll] > .term, .tip[data-scroll] > .waiting:last-child { position: sticky; bottom: 0; background: inherit; }
 .tip[data-waiting] > [inert] { opacity: .5; }
 .tip .terms { white-space: nowrap; }
 .tip .terms button { font-size: 12px; }
 .tip .terms button + button { margin-left: 8px; }
-.tip .term { display: grid; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(120, 134, 148, .3); font-size: 13px; }
-.tip .term label { display: grid; grid-template-columns: 64px 1fr; align-items: center; gap: 8px; }
+.tip .term { display: grid; gap: 6px; background: inherit; margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(120, 134, 148, .3); font-size: 13px; }
+.tip .term .rows { display: grid; gap: 6px; max-height: min(40vh, 260px); overflow-y: auto; overscroll-behavior: contain; background: inherit; }
+.tip .term .head, .tip .term .row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 22px; align-items: center; gap: 6px; }
+.tip .term .head { position: sticky; top: 0; background: inherit; font-size: 12px; color: #536471; }
+.tip .term .row .err { grid-column: 1 / -1; }
+.tip .term .row button { padding: 0; text-align: center; }
+.tip .term .sum { margin: 0; max-height: 5em; overflow-y: auto; }
 .tip .term input { all: unset; box-sizing: border-box; min-width: 0; width: 100%; padding: 3px 8px; border: 1px solid rgba(120, 134, 148, .6); border-radius: 8px; font: inherit; cursor: text; }
 .tip .term input:focus { border-color: #1d9bf0; }
 .tip .term input::placeholder { color: #8b98a5; }
-.tip .term .tools { display: flex; gap: 8px; }
+.tip .term .tools { display: flex; flex-wrap: wrap; gap: 8px; }
 .tip .term input[aria-invalid="true"] { border-color: #c0392b; }
 .tip .term .err { margin: 0; color: #c0392b; white-space: pre-line; }
 .tip .unused { font-size: 12px; color: #c0392b; }
@@ -111,7 +117,7 @@ export const HOVER_CSS = `
 .tip .slang .err { color: #c0392b; }
 :host([data-theme="dark"]) .tip .term .err, :host([data-theme="dark"]) .tip .slang .err, :host([data-theme="dark"]) .tip .unused { color: #ff7b72; }
 :host([data-theme="dark"]) .tip .term input[aria-invalid="true"] { border-color: #ff7b72; }
-:host([data-theme="dark"]) .tip .label, :host([data-theme="dark"]) .tip .foot { color: #8b98a5; }
+:host([data-theme="dark"]) .tip .label, :host([data-theme="dark"]) .tip .foot, :host([data-theme="dark"]) .tip .term .head { color: #8b98a5; }
 `;
 
 interface Showing {
@@ -131,10 +137,12 @@ interface Showing {
   enter: 'all' | 'button' | undefined;
   /** 移开时不管往哪边都等一下再收（要点「去设置页」、要滚动着看）；不然只在往浮层那边移时等 */
   patient: boolean;
-  /** 正在填「加术语」：浮层不自己收、不重画 */
-  form: { save: () => void; cancel: () => void } | undefined;
+  /** 正在填「加术语」：浮层不自己收、不重画（只有存上了一部分、正在按它们重译时例外，见 renewing） */
+  form: { el: HTMLElement; save: () => void; cancel: () => void } | undefined;
+  /** 表单还开着、上面的译文正在按刚存下的那几条重译 */
+  renewing: boolean;
   /** 刚在这里存下的词：重译回来没用上时说一声 */
-  saved: string | undefined;
+  saved: readonly string[];
   /** 正在把推荐译法存进术语表的那个词；没存成时说为什么 */
   adopting: { word: string; problem?: string } | undefined;
   /** 刚点了保存：表单收起后浮层变矮、鼠标下面换成了别的东西，但鼠标没动。鼠标还在表单原来占的这块地方时，当作没离开 */
@@ -216,8 +224,8 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
   let rev: unknown;
   /** 术语表变过几次（只在这个标签页里数）：等着的译文回来时对一下，变过就不要了 */
   let changes = 0;
-  /** 填了一半、浮层没了（X 把那张卡片拿走了）：下次点「加术语」接着填 */
-  let draft = { source: '', target: '' };
+  /** 填了一半、浮层没了（X 把那张卡片拿走了）：下次点「加术语」接着填。空着的行不记 */
+  let draft: TipTerm[] = [];
   /** 点过「解释」的词（键见 explainKey） */
   const explained = new Map<string, Explained>();
   /** 「疑似俚语提醒」上次看时开没开：关着时译的没有判过，打开后要重译 */
@@ -278,7 +286,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
     const tip = document.createElement('div');
     tip.className = 'tip';
     tip.popover = 'manual';
-    showing = { article, card, key, to, plan, tip, parts: known === 'pending' ? undefined : known?.parts, bill: known === 'pending' ? undefined : known?.bill, orphaned: false, enter: undefined, patient: false, form: undefined, saved: undefined, adopting: undefined, hold: undefined, box: { left: 0, top: 0, right: 0, bottom: 0 }, reach: 'no', home: undefined, settled: false };
+    showing = { article, card, key, to, plan, tip, parts: known === 'pending' ? undefined : known?.parts, bill: known === 'pending' ? undefined : known?.bill, orphaned: false, enter: undefined, patient: false, form: undefined, renewing: false, saved: [], adopting: undefined, hold: undefined, box: { left: 0, top: 0, right: 0, bottom: 0 }, reach: 'no', home: undefined, settled: false };
     card.root.append(tip);
     tip.showPopover();
     paint();
@@ -343,8 +351,8 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
   }
 
   function paint(): void {
-    if (!showing || showing.form) return;
-    const { plan, card, parts, bill, to, tip, orphaned, saved, settled } = showing;
+    if (!showing || (showing.form && !showing.renewing)) return;
+    const { plan, card, parts, bill, to, tip, orphaned, saved, settled, form } = showing;
     if (settled && !parts && !orphaned && tip.querySelector('.body')) return wait();
     const target = xLangName(to, true);
     const out: HTMLElement[] = [];
@@ -406,13 +414,16 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
       const foot = line('foot', notesOf(done, target, bill, card.truncated, used, missed).join(' · '));
       foot.dataset.tipFoot = '';
       out.push(foot);
-      const why = saved && unused(saved, used, missed);
-      if (why) {
+      for (const term of saved) {
+        const why = unused(term, used, missed);
+        if (!why) continue;
         const note = line('unused', why);
         note.dataset.tipUnused = '';
         note.setAttribute('role', 'status');
         out.push(note);
       }
+    }
+    if (done.length && !form) {
       const terms = document.createElement('div');
       terms.className = 'terms';
       const add = button('加术语', () => edit());
@@ -423,10 +434,17 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
       terms.append(list);
       out.push(terms);
     }
-    tip.setAttribute('role', 'tooltip');
     delete tip.dataset.waiting;
-    tip.replaceChildren(...out);
     const mine = showing;
+    if (form) {
+      // 表单原样留着（拿下来再放回去，光标就没了），只换它上面的
+      for (const el of [...tip.children]) if (el !== form.el) el.remove();
+      form.el.before(...out);
+      mine.renewing = false;
+      return place('must');
+    }
+    tip.setAttribute('role', 'tooltip');
+    tip.replaceChildren(...out);
     // 点过「解释」：要读、要点，鼠标得进得去整个浮层
     const reading = slang.some((s) => explained.has(explainKey(mine, s.word)));
     place(missing || reading ? 'must' : done.length ? 'may' : 'no');
@@ -435,13 +453,20 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
   /** 存好了、等着重译：旧译文变淡留在原处（点不了），下面写着正在译。译好再换掉，浮层不会缩成一行又弹回来 */
   function wait(): void {
     if (!showing) return;
-    const { tip } = showing;
-    tip.querySelectorAll(':scope > .term, :scope > .terms, :scope > .waiting').forEach((el) => el.remove());
-    for (const el of tip.children) el.toggleAttribute('inert', true);
-    tip.append(line('foot waiting', TRANSLATING));
+    const { tip, form } = showing;
+    for (const el of [...tip.children]) {
+      if (el === form?.el) continue;
+      if (el.matches('.term, .terms, .waiting')) el.remove();
+      else el.toggleAttribute('inert', true);
+    }
+    const note = line('foot waiting', TRANSLATING);
     tip.dataset.waiting = '';
-    tip.setAttribute('role', 'tooltip');
-    place('no');
+    if (form) form.el.before(note);
+    else {
+      tip.append(note);
+      tip.setAttribute('role', 'tooltip');
+    }
+    place(form ? 'must' : 'no');
   }
 
   // ── 疑似俚语（DECISIONS §138）──
@@ -546,8 +571,10 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
     mine.adopting = { word };
     mine.settled = true;
     repaint();
-    void store(mine, check.source, target).then((problem) => {
+    void store(mine, [{ source: check.source, target }]).then((r) => {
+      const problem = 'problem' in r ? r.problem : r.problems[0];
       mine.adopting = problem ? { word, problem } : undefined;
+      if ('rev' in r && !problem) renew(mine, [check.source], r.rev);
       if (showing === mine) repaint();
     });
   }
@@ -588,123 +615,272 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
     return { texts: xTermTexts(runs), all: runs.map((r) => r.text).join(''), partial: mine.card.truncated || mine.plan.some((p) => p.cut) };
   }
 
-  /** 交给后台存进术语表；存好就按新术语重译。没存成返回为什么 */
-  async function store(mine: Showing, source: string, target: string): Promise<string | undefined> {
-    let reply: { ok?: unknown; rev?: unknown; problem?: unknown };
+  /** 交给后台存进术语表，几条一次交过去。problems 和交过去的一一对应，存上了的是空的；problem = 整批没存成的原因；unsure = 后台没回话，不知道存没存 */
+  async function store(mine: Showing, terms: readonly TipTerm[]): Promise<{ problems: (string | undefined)[]; rev: number } | { problem: string; unsure?: boolean }> {
     try {
-      const raw: unknown = await chrome.runtime.sendMessage({ type: X_GLOSSARY_MSG.add, source, target, to: mine.to });
-      reply = raw && typeof raw === 'object' ? raw : {};
+      const reply = readTermsReply(await chrome.runtime.sendMessage({ type: X_GLOSSARY_MSG.add, terms, to: mine.to }), terms.length);
+      if (reply) return reply;
     } catch {
-      return 'TubeMuse 刚更新或重新加载过，刷新这个页面后再加';
+      // 扩展更新过，这个页面里的脚本就叫不到后台了
+      if (!chrome.runtime?.id) return { problem: 'TubeMuse 刚更新或重新加载过，刷新这个页面后再加' };
     }
-    if (reply.ok !== true) return typeof reply.problem === 'string' ? reply.problem : '没存成，再点一次试试';
-    mine.form = undefined;
+    return { problem: '没等到后台的回答。再点一次试试，已经存上的不会存重', unsure: true };
+  }
+
+  /** 存上了这几条：按新术语重译一次（几条也只一次）。next = 术语表现在是第几版 */
+  function renew(mine: Showing, saved: readonly string[], next: number): void {
     mine.adopting = undefined;
-    mine.saved = source;
+    mine.saved = saved;
     if (within(mine.box, pointer)) mine.hold = mine.box;
     // 术语表变了的通知可能先到（填着的时候没有重译）、也可能后到：都只重译一次
-    if (reply.rev !== rev) glossaryChanged(reply.rev);
-    else if (showing === mine) again();
-    return undefined;
+    if (next !== rev) glossaryChanged(next, showing === mine);
+    else if (showing === mine) again(true);
   }
 
   /** prefill = 推荐译法带过来的；不给就是你自己点的「加术语」 */
-  function edit(prefill?: { source: string; target: string }): void {
+  function edit(prefill?: TipTerm): void {
     if (!showing || showing.form) return;
     stay();
     disarm();
     const mine = showing;
     const { tip } = mine;
-    const form = document.createElement('div');
-    form.className = 'term';
-    form.dataset.tipTerm = '';
-    const field = (label: string, value: string, hint: string): HTMLInputElement => {
-      const row = document.createElement('label');
-      const input = document.createElement('input');
-      input.type = 'text';
-      input.maxLength = X_GLOSSARY.maxTermChars;
-      input.placeholder = hint;
-      input.value = value;
-      input.autocomplete = 'off';
-      input.spellcheck = false;
-      const name = document.createElement('span');
-      name.textContent = label;
-      row.append(name, input);
-      form.append(row);
-      return input;
-    };
-    const source = field('原文词', prefill?.source ?? (draft.source || selected(mine.card.texts)), '例如 LLM');
-    const target = field('正确译法', prefill?.target ?? draft.target, '想保留原文就再填一遍原文');
-    // 打开时光标直接进第一个空着的格子（浏览器显示浮层时认这个属性）
-    (source.value ? target : source).autofocus = true;
-    /** 提醒过一次、内容没再动：再点就照存。since = 什么时候提醒的（连击、按住回车不算第二次） */
-    let warned: { since: number } | undefined;
-    for (const i of [source, target]) {
-      i.addEventListener('input', () => {
-        draft = { source: source.value, target: target.value };
-        warned = undefined;
-        go.textContent = SAVE;
-        i.removeAttribute('aria-invalid');
-      });
-    }
-    const err = line('err', '');
-    err.setAttribute('role', 'alert');
-    err.hidden = true;
-    const refuse = (why: string): void => {
-      err.textContent = why;
-      err.hidden = false;
-      if (showing === mine) place('must');
-    };
     const post = postOf(mine);
-    const save = (): void => {
-      if (go.disabled || (warned && performance.now() - warned.since < X_GLOSSARY.confirmAfterMs)) return;
-      const check = checkTipTerm(source.value, target.value, post);
-      const blocked = check.problems.length > 0;
-      if (blocked || (check.warnings.length && !warned)) {
-        source.setAttribute('aria-invalid', String(blocked && !!target.value.trim()));
-        target.setAttribute('aria-invalid', String(!target.value.trim() || check.warnings.length > 0));
-        if (!blocked) {
-          warned = { since: performance.now() };
-          go.textContent = SAVE_ANYWAY;
-        }
-        return refuse([...check.problems, ...check.warnings, ...(blocked ? [] : [`确定要这样，就再点一次「${SAVE_ANYWAY}」`])].join('\n'));
+    interface Row {
+      el: HTMLElement;
+      source: HTMLInputElement;
+      target: HTMLInputElement;
+      drop: HTMLButtonElement;
+      err: HTMLElement;
+      /** 提醒过一次、内容没再动：再点就照存。值是什么时候提醒的（连击、按住回车不算第二次） */
+      warned: number | undefined;
+    }
+    let rows: Row[] = [];
+    /** 这张表单里已经存上的 */
+    let stored: string[] = [];
+    /** 一起交给后台、整批没存成的那几行 */
+    let trouble: { rows: Row[]; why: string; unsure: boolean } | undefined;
+    let busy = false;
+
+    const box = document.createElement('div');
+    box.className = 'term';
+    box.dataset.tipTerm = '';
+    const list = document.createElement('div');
+    list.className = 'rows';
+    const head = document.createElement('div');
+    head.className = 'head';
+    for (const name of ['原文词', '正确译法']) {
+      const span = document.createElement('span');
+      span.textContent = name;
+      head.append(span);
+    }
+    list.append(head);
+    const sum = line('sum', '');
+    sum.dataset.tipSum = '';
+    sum.setAttribute('role', 'status');
+
+    const valuesOf = (r: Row): TipTerm => ({ source: r.source.value, target: r.target.value });
+    const filled = (r: Row): boolean => !!(r.source.value.trim() || r.target.value.trim());
+    const failed = (r: Row): boolean => !r.err.hidden;
+    const keep = (): void => {
+      draft = rows.filter(filled).map(valuesOf);
+    };
+    const addRow = ({ source, target }: TipTerm): Row => {
+      const el = document.createElement('div');
+      el.className = 'row';
+      el.dataset.tipRow = '';
+      el.setAttribute('role', 'group');
+      const field = (label: string, value: string, hint: string): HTMLInputElement => {
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.maxLength = X_GLOSSARY.maxTermChars;
+        input.placeholder = hint;
+        input.value = value;
+        input.autocomplete = 'off';
+        input.spellcheck = false;
+        input.setAttribute('aria-label', label);
+        input.addEventListener('input', () => {
+          row.warned = undefined;
+          input.removeAttribute('aria-invalid');
+          keep();
+          refresh(true);
+        });
+        return input;
+      };
+      const err = line('err', '');
+      err.setAttribute('role', 'alert');
+      err.hidden = true;
+      const row: Row = {
+        el,
+        source: field('原文词', source, '例如 LLM'),
+        target: field('正确译法', target, '想保留原文就再填一遍'),
+        drop: button('×', () => dropRow(row)),
+        err,
+        warned: undefined,
+      };
+      row.target.title = '想保留原文不译，就把原文词再填一遍';
+      row.drop.dataset.tipDrop = '';
+      el.append(row.source, row.target, row.drop, err);
+      list.append(el);
+      rows.push(row);
+      return row;
+    };
+    /** 只剩一行时，删就是清空：表单里总有一行可填 */
+    const dropRow = (row: Row): void => {
+      if (busy) return;
+      const at = rows.indexOf(row);
+      if (rows.length > 1) {
+        row.el.remove();
+        rows.splice(at, 1);
+      } else {
+        for (const i of [row.source, row.target]) i.value = '';
+        settle(row);
       }
-      go.disabled = true;
-      void store(mine, check.source, target.value).then((problem) => {
-        go.disabled = false;
-        if (problem) return refuse(problem);
-        draft = { source: '', target: '' };
+      keep();
+      refresh();
+      focusOn(rows[Math.min(at, rows.length - 1)]!.source);
+    };
+    const settle = (row: Row): void => {
+      row.err.hidden = true;
+      row.warned = undefined;
+      for (const i of [row.source, row.target]) i.removeAttribute('aria-invalid');
+    };
+    const refuse = (row: Row, says: readonly string[], bad: { source: boolean; target: boolean }): void => {
+      row.err.textContent = says.join('\n');
+      row.err.hidden = false;
+      row.source.setAttribute('aria-invalid', String(bad.source));
+      row.target.setAttribute('aria-invalid', String(bad.target));
+    };
+    /** 按钮和总账跟着现在的几行走。只填一条、还没存上过时没有总账：原因就在那一条下面。打着字时大小没变，不重新量 */
+    const refresh = (typing = false): void => {
+      go.textContent = rows.some((r) => r.warned !== undefined) ? SAVE_ANYWAY : SAVE;
+      go.disabled = busy;
+      back.textContent = stored.length ? '收起' : '取消';
+      more.disabled = rows.length >= X_GLOSSARY.maxTipRows;
+      more.title = more.disabled ? `一次最多填 ${X_GLOSSARY.maxTipRows} 条，先存了再加` : '';
+      for (const r of rows) {
+        r.drop.disabled = rows.length === 1 && !filled(r);
+        r.drop.title = rows.length === 1 ? '清空这一条' : '删掉这一条';
+        r.drop.setAttribute('aria-label', r.drop.title);
+        for (const i of [r.source, r.target]) i.readOnly = busy;
+      }
+      const left = rows.filter(failed).length;
+      const stuck = trouble ? rows.filter((r) => trouble?.rows.includes(r)).length : 0;
+      sum.textContent = stored.length || rows.length > 1 || stuck ? tipSaveNote({ stored, left, trouble: trouble && stuck ? { ...trouble, count: stuck } : undefined }) : '';
+      sum.hidden = !sum.textContent;
+      if (!typing && showing === mine && mine.form === form) place('must');
+    };
+    /** 把光标放进这一格：重新显示一次浮层，浏览器认 autofocus（这个脚本不许自己去聚焦，构建时检查） */
+    const focusOn = (input: HTMLInputElement): void => {
+      if (showing !== mine) return;
+      box.querySelectorAll('[autofocus]').forEach((i) => i.removeAttribute('autofocus'));
+      input.autofocus = true;
+      tip.hidePopover();
+      tip.showPopover();
+      place('must');
+    };
+
+    const save = (): void => {
+      if (busy || rows.some((r) => r.warned !== undefined && performance.now() - r.warned < X_GLOSSARY.confirmAfterMs)) return;
+      trouble = undefined;
+      const checks = checkTipTerms(rows.map(valuesOf), post, mine.to);
+      // 空着的、和前面某一行一模一样的：不算，收走
+      const live = rows.flatMap((row, i) => {
+        const check = checks[i]!;
+        if (check.state !== 'skip') return [{ row, check }];
+        row.el.remove();
+        return [];
       });
+      rows = live.map((l) => l.row);
+      const sending: { row: Row; term: TipTerm }[] = [];
+      for (const { row, check } of live) {
+        const sure = row.warned !== undefined;
+        settle(row);
+        if (check.state === 'ok' || (check.state === 'warned' && sure)) sending.push({ row, term: { source: check.source, target: row.target.value } });
+        else {
+          const ask = check.state === 'warned';
+          refuse(row, ask ? [...check.says, `确定要这样，就再点一次「${SAVE_ANYWAY}」`] : check.says, check.bad);
+          if (ask) row.warned = performance.now();
+        }
+      }
+      if (!sending.length) return finish(undefined);
+      busy = true;
+      refresh();
+      void store(mine, sending.map((s) => s.term)).then((reply) => {
+        busy = false;
+        let saved: string[] = [];
+        if ('problem' in reply) {
+          // 只交了一条：原因写在它下面，和核对不过一样；几条一起的只说一遍
+          if (sending.length === 1) refuse(sending[0]!.row, [`${reply.unsure ? '不知道存上了没有：' : ''}${reply.problem}`], { source: false, target: false });
+          else trouble = { rows: sending.map((s) => s.row), why: reply.problem, unsure: !!reply.unsure };
+        } else {
+          sending.forEach(({ row }, i) => {
+            const problem = reply.problems[i];
+            if (problem) return refuse(row, [problem], { source: false, target: false });
+            row.el.remove();
+            rows = rows.filter((r) => r !== row);
+          });
+          saved = sending.flatMap((s, i) => (reply.problems[i] ? [] : s.term.source));
+        }
+        finish('problem' in reply || !saved.length ? undefined : { saved, rev: reply.rev });
+      });
+    };
+    /** 这一次存完了：全存上了就收起表单，还有没存上的就留着它们。存上过东西就重译一次 */
+    const finish = (did: { saved: string[]; rev: number } | undefined): void => {
+      if (did) stored = [...new Set([...stored, ...did.saved])];
+      // 等着的时候你点了取消，就不再替你留着没存上的
+      if (mine.form === form) {
+        keep();
+        if (!rows.length) mine.form = undefined;
+      }
+      if (did) renew(mine, stored, did.rev);
+      if (mine.form !== form) return;
+      refresh();
+      // 光标原来在按钮上、或在收走的那一行里：放进第一条没存上的，不然接着打的字会落到 X 的页面上
+      const first = rows.find(failed) ?? rows[0]!;
+      const at = mine.card.root.activeElement;
+      if (!rows.some((r) => failed(r) === failed(first) && r.el.contains(at))) focusOn(first.target.getAttribute('aria-invalid') === 'true' && first.source.getAttribute('aria-invalid') !== 'true' ? first.target : first.source);
     };
     const cancel = (): void => {
-      draft = { source: '', target: '' };
+      draft = [];
       mine.form = undefined;
       if (showing !== mine) return;
       if (mine.parts) paint();
       else again();
     };
+    const more = button('再加一条', () => {
+      if (busy || rows.length >= X_GLOSSARY.maxTipRows) return;
+      const row = addRow({ source: '', target: '' });
+      refresh();
+      focusOn(row.source);
+    });
+    more.dataset.tipMore = '';
     const go = button(SAVE, save);
     go.dataset.tipSave = '';
     const back = button('取消', cancel);
     back.dataset.tipCancel = '';
     const tools = document.createElement('div');
     tools.className = 'tools';
-    tools.append(go, back);
-    form.append(err, tools);
+    tools.append(more, go, back);
+    box.append(sum, list, tools);
+
+    const form = { el: box, save, cancel };
+    for (const term of prefill ? [prefill] : draft) addRow(term);
+    const top = rows[0] ?? addRow({ source: '', target: '' });
+    if (!prefill && !top.source.value) top.source.value = selected(mine.card.texts);
     mine.settled = true;
     tip.setAttribute('role', 'dialog');
     tip.querySelector('.terms')?.remove();
-    tip.append(form);
-    mine.form = { save, cancel };
-    // 重新显示一次：浏览器把光标放进带 autofocus 的格子
-    tip.hidePopover();
-    tip.showPopover();
-    place('must');
+    tip.append(box);
+    mine.form = form;
+    refresh();
+    // 打开时光标直接进第一个空着的格子
+    focusOn(rows.flatMap((r) => [r.source, r.target]).find((i) => !i.value) ?? top.target);
   }
 
-  /** 开着的这一条按现在的术语表再要一次；内存里已经有了就直接画 */
-  function again(): void {
-    if (!showing || showing.form) return;
+  /** 开着的这一条按现在的术语表再要一次；内存里已经有了就直接画。填着术语时不动它，除非就是这张表单刚存上了几条（ours） */
+  function again(ours = false): void {
+    if (!showing || (showing.form && !ours)) return;
+    showing.renewing = !!showing.form;
     const { key, to, plan, card } = showing;
     const known = cache.get(key);
     showing.parts = known === 'pending' ? undefined : known?.parts;
@@ -715,13 +891,13 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
   }
 
   /** 术语表变了（这里存的、设置页或别的标签页改的、别的电脑同步来的）：译过的全部作废，开着的重译 */
-  function glossaryChanged(next: unknown): void {
+  function glossaryChanged(next: unknown, ours = false): void {
     if (next === rev && next !== undefined) return;
     rev = next;
     changes++;
     forget();
     if (showing) showing.parts = undefined;
-    again();
+    again(ours || showing?.renewing);
   }
 
   /** 译过的全部作废 */
@@ -921,7 +1097,7 @@ export function installHoverTranslate(deps: HoverDeps): { sync: () => void; rese
         forget();
       }
     },
-    glossaryChanged,
+    glossaryChanged: (next) => glossaryChanged(next),
     translated,
   };
 }

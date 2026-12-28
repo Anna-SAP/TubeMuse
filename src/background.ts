@@ -30,8 +30,8 @@ import { X_CONTEXT_MSG, type XInterpretReply } from './core/x-context';
 import { X_TRANSLATE_MSG, xSourceCode, type XTranslateReply } from './core/x-translate';
 import { interpretXPost } from './services/x-context-service';
 import { translateXPost } from './services/x-translate-service';
-import { X_GLOSSARY_MSG } from './core/x-glossary';
-import { addTermFromTip, syncGlossary, type XGlossaryReply } from './services/x-glossary-service';
+import { X_GLOSSARY_MSG, type XTermsReply } from './core/x-glossary';
+import { addTermsFromTip, syncGlossary } from './services/x-glossary-service';
 import { X_SLANG_MSG, xSlangUrl, type XSlangReply } from './core/x-slang';
 import { explainXSlang } from './services/x-slang-service';
 import { X_AUTHOR_MSG } from './core/x-author';
@@ -279,7 +279,7 @@ type XyzWindowResponse = ({ ok: true } & XyzWindowReply) | { ok: false; message:
 /** X 悬停翻译：各标签页要到第几条了（只译最新的那一条） */
 const xTranslateTurns = new Map<number, number>();
 
-chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: AuthConnectReply | CloudReply | XhsReply | BiliReply | BiliPubdateReply | BiliPartsReply | { lang?: string; note?: string } | XyzWindowResponse | XInterpretReply | XTranslateReply | XGlossaryReply | XSlangReply) => void) => {
+chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: AuthConnectReply | CloudReply | XhsReply | BiliReply | BiliPubdateReply | BiliPartsReply | { lang?: string; note?: string } | XyzWindowResponse | XInterpretReply | XTranslateReply | XTermsReply | XSlangReply) => void) => {
   const m = msg as { type?: string; session?: unknown } | undefined;
   if (m?.type === AUTH_CONNECT_MESSAGE) {
     if (!fromExtensionPage(sender)) return false;
@@ -381,10 +381,10 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse: (r: Au
     (ctx.noLocalTranslator ? keepAlive(work) : work()).then(sendResponse, () => sendResponse({ parts: [] }));
     return true;
   }
-  // 浮层里点了"加术语"、填好存下（DECISIONS §135）：只存进术语表（本机，随浏览器同步）。只认注入 X 网页版的脚本发来的
+  // 浮层里点了"加术语"、填好一条或几条存下（DECISIONS §135、§150）：只存进术语表（本机，随浏览器同步）。只认注入 X 网页版的脚本发来的
   if (m?.type === X_GLOSSARY_MSG.add) {
     if (!fromXPage(sender)) return false;
-    addTermFromTip(ctx, m as { source?: unknown; target?: unknown; to?: unknown }).then(sendResponse, () => sendResponse({ ok: false, problem: '没存成，再点一次试试' }));
+    addTermsFromTip(ctx, m as { terms?: unknown; to?: unknown }).then(sendResponse, () => sendResponse({ problem: '没存成，再点一次试试' }));
     return true;
   }
   // 浮层里点了「现有术语」（DECISIONS §141）：打开设置页，停在术语表的添加行。和下面的"去设置页"是两个落点

@@ -4,7 +4,7 @@
 // 扩展自己不发任何请求：要不要真的传到别的电脑、怎么传，是浏览器的同步功能的事（Chrome 里没开同步时，它就只是本机的另一份）。
 
 import { X_GLOSSARY } from '../config/defaults';
-import { mergeGlossary, planSync, readSyncItems, setTerm, type XGlossaryState, type XGlossarySync } from '../core/x-glossary';
+import { mergeGlossary, planSync, readSyncItems, setTerms, type XGlossaryState, type XGlossarySync, type XTermResult, type XTermsReply } from '../core/x-glossary';
 import { sanitizeXTranslateTo } from '../core/x-translate';
 import type { AppContext } from './context';
 import { glossarySharesSyncArea, stores } from './repo';
@@ -20,15 +20,22 @@ export async function updateGlossary(ctx: AppContext, fn: (s: XGlossaryState, no
   });
 }
 
-/** 浮层里存一条的回答：rev = 术语表现在是第几版 */
-export type XGlossaryReply = { ok: true; rev: number } | { ok: false; problem: string };
-
-/** 浮层里填的一条：页面脚本交来的，当不可信输入。悬停翻译关着时不收 */
-export async function addTermFromTip(ctx: AppContext, raw: { source?: unknown; target?: unknown; to?: unknown }): Promise<XGlossaryReply> {
+/**
+ * 浮层里填的一条或几条（DECISIONS §150）：页面脚本交来的，当不可信输入。悬停翻译关着时不收。
+ * 几条一次写进去：术语表只变一版，开着的帖子也就只重译一次。收不下的那几条各说各的原因，不影响别的；一条都没收就不写
+ */
+export async function addTermsFromTip(ctx: AppContext, raw: { terms?: unknown; to?: unknown }): Promise<XTermsReply> {
   const { xContext } = await stores.settings.read(ctx.kv);
-  if (!xContext.enabled || !xContext.hoverTranslate) return { ok: false, problem: '悬停翻译已经在设置里关掉了，没有存' };
-  const r = await updateGlossary(ctx, (s, now) => setTerm(s, { source: raw.source, target: raw.target, to: sanitizeXTranslateTo(raw.to) }, now));
-  return 'problem' in r ? { ok: false, problem: r.problem } : { ok: true, rev: r.state.rev };
+  if (!xContext.enabled || !xContext.hoverTranslate) return { problem: '悬停翻译已经在设置里关掉了，没有存' };
+  let results: XTermResult[] = [];
+  let rev = 0;
+  const r = await updateGlossary(ctx, (s, now) => {
+    const out = setTerms(s, raw.terms, sanitizeXTranslateTo(raw.to), now);
+    results = out.results;
+    rev = s.rev;
+    return results.some((x) => x.ok) ? { state: out.state } : { problem: '' };
+  });
+  return { results, rev: 'state' in r ? r.state.rev : rev };
 }
 
 /** 本机和同步存储对一遍。没有变化时两边都不写（所以自己引起的变化通知不会没完没了） */
