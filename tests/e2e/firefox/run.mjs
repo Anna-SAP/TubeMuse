@@ -1791,7 +1791,7 @@ try {
       await sleep(250);
     }
   };
-  const DATE_LINE = /^\d{4}年\d{1,2}月\d{1,2}日 · 农历闰?[正二三四五六七八九十冬腊]月[初十廿三][一二三四五六七八九十] · [甲乙丙丁戊己庚辛壬癸][子丑寅卯辰巳午未申酉戌亥]年 · [鼠牛虎兔龙蛇马羊猴鸡狗猪]年 · (今日|明日|\d+天后)\S{2}$/;
+  const DATE_LINE = /^\d{4}年\d{1,2}月\d{1,2}日 · 农历闰?[正二三四五六七八九十冬腊]月(初[一二三四五六七八九十]|[十廿][一二三四五六七八九]|[二三]十) · [甲乙丙丁戊己庚辛壬癸][子丑寅卯辰巳午未申酉戌亥]年 · [鼠牛虎兔龙蛇马羊猴鸡狗猪]年 · (今日|明日|\d+天后)\S{2}$/;
   const todays = () => [new Date(), new Date(Date.now() - 60_000)].map((d) => `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`);
   // 版本号（DECISIONS §114）：标题栏里"TubeMuse"后面先是版本号——就是 manifest 里的那个（about:addons 显示的同一个值），然后才是日期
   const installed = await b.run(`const m = browser.runtime.getManifest(); return { version: m.version, title: m.sidebar_action.default_title };`);

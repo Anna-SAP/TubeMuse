@@ -144,7 +144,7 @@ export async function musePin(t) {
   console.log('\n[Muse 固定列表：对话区的宽度写死时换别的办法让；怎么都让不开时照实说]');
   await page.addStyleTag({ content: '#main { flex: none !important; width: calc(100vw - 72px); box-sizing: border-box; }' });
   await page.setViewportSize({ width: 1000, height: 760 });
-  const hard = await until((s) => (s.input?.right ?? 9999) <= 1000 && (s.input?.left ?? 0) >= (s.col?.right ?? 9999), '宽度写死的对话区也让开');
+  const hard = await until((s) => (s.input?.right ?? 9999) <= 1000 && (s.input?.left ?? 0) >= (s.col?.right ?? 9999) && (s.main?.right ?? 9999) <= 1001, '宽度写死的对话区也让开');
   check(!hard.sideways && (hard.main?.right ?? 9999) <= 1001, `宽度写死的写法：对话区 ${hard.main?.left}–${hard.main?.right}，没挤出窗口`);
   // Muse 右边自己的面板开着（真实页面上常这样）：按对话区剩下的宽度分，不压到那块面板
   await page.addStyleTag({ content: '#main { width: calc(100vw - 72px - 360px) !important; } #dock { right: 360px !important; }' });
@@ -170,7 +170,7 @@ export async function musePin(t) {
   await panel.getByTestId('muse-diag').click();
   await panel.waitForFunction(() => /** @type {HTMLTextAreaElement | null} */ (document.querySelector('[data-testid="muse-diag-text"]'))?.value.includes('[固定会话列表]'), undefined, { timeout: 5000 });
   const diag = await panel.getByTestId('muse-diag-text').inputValue();
-  check(diag.includes('收起时还留在页面里') && diag.includes('Chats 按钮找到了') && ALL.every((x) => !diag.includes(x.title)), '页面结构摘要里写明固定的情况、Muse 的列表是怎么收起来的，没有任何标题');
+  check(diag.includes('收起时还留在页面里') && diag.includes('Chats 按钮找到了') && ALL.every((x) => !diag.includes(x.title)), `页面结构摘要里写明固定的情况、Muse 的列表是怎么收起来的，没有任何标题（${diag.slice(diag.indexOf('[固定会话列表]')).split('\n').slice(0, 2).join(' / ')}）`);
 
   console.log('\n[Muse 固定列表：Muse 那边点不成 → 知道网址的按网址打开]');
   await page.evaluate(() => document.getElementById('chats')?.remove());

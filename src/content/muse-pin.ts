@@ -193,6 +193,9 @@ interface Shifted {
   variant: number;
   /** 让开之后它的左边在哪儿。后来变了，就是 Muse 自己也挪了它：重新量一遍，不让两边各挪一次 */
   at: number;
+  /** 让开那一刻窗口有多宽，它的右边本来就超出窗口多少（一般是 0） */
+  win: number;
+  over: number;
 }
 let shifted: Shifted[] = [];
 let shiftedWidth = 0;
@@ -211,7 +214,7 @@ function unshift(): void {
   shifted = [];
 }
 
-function apply(el: HTMLElement, styles: Styles, variant: number): Omit<Shifted, 'at'> {
+function apply(el: HTMLElement, styles: Styles, variant: number): Omit<Shifted, 'at' | 'win' | 'over'> {
   const saved: [string, string, string][] = [];
   for (const [name, value] of Object.entries({ transition: 'none', ...styles })) {
     saved.push([name, el.style.getPropertyValue(name), el.style.getPropertyPriority(name)]);
@@ -248,7 +251,7 @@ function makeRoom(probe: Element, rail: Element | undefined, edge: number, width
     const x = apply(pane, styles, i);
     const p = pane.getBoundingClientRect();
     if (clear(probe, edge) && (p.left >= edge - 2 || 'padding-left' in styles) && Math.max(p.right, probe.getBoundingClientRect().right) <= right + 2) {
-      shifted.push({ ...x, at: p.left });
+      shifted.push({ ...x, at: p.left, win: innerWidth, over: Math.max(0, right - innerWidth) });
       return true;
     }
     restore(x);
@@ -271,11 +274,17 @@ function underneath(rail: Element | undefined, left: number, width: number): Ele
   return out;
 }
 
+/** 让开的那一块还好好的：没被 Muse 自己挪走，没挤出窗口右边；宽度写成了定数的，窗口也没变过大小 */
+function stays(x: Shifted): boolean {
+  const r = x.el.getBoundingClientRect();
+  return x.el.isConnected && Math.abs(r.left - x.at) <= 3 && r.right <= innerWidth + x.over + 2 && (x.win === innerWidth || !x.saved.some(([name]) => name === 'width'));
+}
+
 /** 让对话区从这一列右边开始；全让开了返回 true */
 function fit(anchor: Element, rail: Element | undefined, left: number, width: number): boolean {
   const key = `${innerWidth}x${innerHeight}/${left}/${anchor.tagName}.${anchor.id}/${outermost(anchor, [rail]).childElementCount}`;
   const edge = left + width;
-  const holds = shifted.length > 0 && shiftedWidth === width && shifted.every((x) => x.el.isConnected && Math.abs(x.el.getBoundingClientRect().left - x.at) <= 3) && clear(anchor, edge);
+  const holds = shifted.length > 0 && shiftedWidth === width && shifted.every(stays) && clear(anchor, edge);
   if (holds && !underneath(rail, left, width).length) return true;
   if (key === gaveUp && (holds || !shifted.length)) return false;
   unshift();
@@ -443,6 +452,8 @@ async function viaMuse(row: MusePinRow | undefined): Promise<boolean> {
   const before = museChatIdFromUrl(location.href);
   const panel = await openPanel();
   if (!panel) return false;
+  // 马上认下它：点完那一行它就收起来了，等页面变化的通知来不及（排查用的结构、给它让位都靠这一下）
+  refresh();
   // 列表刚打开，读一眼：标题、顺序、新的旁聊都跟上（点完它多半就收起来了）
   museShared.look?.();
   const target = await until(() => nativeRow(findNative() ?? panel, row), MUSE_PIN.rowMs);
