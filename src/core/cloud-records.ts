@@ -1,15 +1,16 @@
-// 跨浏览器同步的内容（DECISIONS §146）：八类记录各自怎么拆成一条条、怎么合、怎么变回本机存储里的样子。纯逻辑。
+// 跨浏览器同步的内容（DECISIONS §146；2026-12-30 加了「文章」的收藏，§158）：九类记录各自怎么拆成一条条、怎么合、怎么变回本机存储里的样子。纯逻辑。
 //
 // 本机存储不认识同步：各页照旧读写自己的那几个键。同步时拿现在的内容和上次合并完的样子比（capture），多了的是新加，变了的是改过，
 // 少了的是删了，记进 core/cloud-merge.ts 的文档；和别的浏览器的文档合并后，再变回本机存储的样子（project）。
 //
 // 不在这里的就不同步：Key、令牌、设置、观看记录、Muse、缓存（豆瓣评论、节目最近几集、博主最新笔记）、字幕与转写（快照里的字幕文字也去掉）、
-// 账本、收听会话的去重记号。每一类只挑写明的几项，不是整个键搬上去再删。
+// 账本、收听会话的去重记号、「文章」页没收藏的评分和译名、总体结论、收藏里的邮件摘要。每一类只挑写明的几项，不是整个键搬上去再删。
 
 import { CLOUD_SYNC, DEFAULT_FACTOR_WEIGHTS, DOUBAN, LEARNING, STORAGE_LIMITS, XYZ, XYZ_FOLLOW } from '../config/defaults';
 import { sanitizeBiliState, type BiliState } from './bili';
 import { dropCell, writeCell, type CloudDoc, type CloudWrite } from './cloud-merge';
 import { cleanText, tagKey } from './collection';
+import { sanitizeEmailState, type EmailState } from './email';
 import { combineQqSong, combineXhsNote, fillMissing } from './favorites-file';
 import { normalizeWeights } from './learning';
 import { sanitizeQqMusicState, type QqMusicState, type QqSavedSong } from './qqmusic';
@@ -38,13 +39,14 @@ export interface CloudStates {
   xyzListens: Record<string, XyzListen>;
   suno: SunoState;
   qqMusic: QqMusicState;
+  emailSaved: EmailState;
   xGlossary: XGlossaryState;
 }
 export type CloudKey = keyof CloudStates;
 export type CloudParts = Partial<CloudStates>;
 
 /** 每一类在 Drive 里一个文件：改了哪一类只传哪一类 */
-export type CloudCollectionId = 'find' | 'sessions' | 'douban' | 'xhs' | 'bili' | 'xyz' | 'listens' | 'suno' | 'qq' | 'glossary';
+export type CloudCollectionId = 'find' | 'sessions' | 'douban' | 'xhs' | 'bili' | 'xyz' | 'listens' | 'suno' | 'qq' | 'articles' | 'glossary';
 
 type Rec = Record<string, unknown>;
 /** 摊平了的内容：键 → 一条记录 */
@@ -183,6 +185,8 @@ const KINDS: Record<string, Kind> = {
   video: favorite('B 站视频'),
   song: favorite('Suno 的歌'),
   qq: favorite('QQ 音乐的歌', (a, b) => combineQqSong({ ...a, singers: list(a.singers) } as unknown as QqSavedSong, { ...b, singers: list(b.singers) } as unknown as QqSavedSong) as unknown as Rec),
+  // ── 文章（邮件里的和 Hacker News 上的）── 分数和理由是一次评出来的：一起用一边的，不拿这边的分配那边的理由
+  article: favorite('文章', (a, b) => fillMissing(a, b, ['tags', ...(a.score === undefined ? [] : ['reason'])])),
   // ── 小宇宙 ──
   episode: favorite('小宇宙单集'),
   podcast: favorite('小宇宙节目'),
@@ -325,7 +329,7 @@ function prune(doc: CloudDoc): boolean {
 
 export interface CloudCollection {
   id: CloudCollectionId;
-  /** 界面上属于哪一类（Anna 列的八类） */
+  /** 界面上属于哪一类（Anna 列的九类） */
   label: string;
   keys: readonly CloudKey[];
   /** 本机存储 → 一条条记录（只挑要同步的几项） */
@@ -354,7 +358,7 @@ const keepOrder = <T>(next: T[], prev: readonly T[] | undefined, id: (v: T) => s
 const soon = (): number => Date.now() + 86_400_000;
 
 /** 收藏一类的（一个键、几种记录、都打标签） */
-function favorites<K extends 'xhs' | 'bili' | 'suno' | 'qqMusic'>(id: CloudCollectionId, label: string, key: K, kinds: Record<string, string>, fix: (raw: unknown) => CloudStates[K], without: string[] = []): CloudCollection {
+function favorites<K extends 'xhs' | 'bili' | 'suno' | 'qqMusic' | 'emailSaved'>(id: CloudCollectionId, label: string, key: K, kinds: Record<string, string>, fix: (raw: unknown) => CloudStates[K], without: string[] = []): CloudCollection {
   return {
     id,
     label,
@@ -365,6 +369,7 @@ function favorites<K extends 'xhs' | 'bili' | 'suno' | 'qqMusic'>(id: CloudColle
   };
 }
 
+const articles = favorites('articles', '文章', 'emailSaved', { article: 'articles' }, sanitizeEmailState, ['excerpt']);
 const xhs = favorites('xhs', '小红书', 'xhs', { note: 'notes', user: 'users' }, (raw) => sanitizeXhsState(raw, soon()), ['latest']);
 
 export const CLOUD_COLLECTIONS: readonly CloudCollection[] = [
@@ -488,6 +493,13 @@ export const CLOUD_COLLECTIONS: readonly CloudCollection[] = [
   },
   favorites('suno', 'Suno', 'suno', { song: 'songs' }, sanitizeSunoState),
   favorites('qq', 'QQ 音乐', 'qqMusic', { qq: 'songs' }, sanitizeQqMusicState),
+  {
+    ...articles,
+    // 摘要是从邮件正文里读来的，收藏列表里也不显示：不带走，收藏它的那个浏览器自己留着
+    localize: (next, prev) => ({
+      emailSaved: { articles: Object.fromEntries(Object.entries(next.emailSaved!.articles).map(([id, a]) => [id, { ...a, ...(prev.emailSaved?.articles[id]?.excerpt ? { excerpt: prev.emailSaved.articles[id].excerpt } : {}) }])) },
+    }),
+  },
   {
     id: 'glossary',
     label: '术语表',

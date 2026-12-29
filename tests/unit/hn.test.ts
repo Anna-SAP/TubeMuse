@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { EMAIL, HN } from '../../src/config/defaults';
 import { ENDPOINTS, HN_PAGES } from '../../src/config/endpoints';
-import { applyEmailOp, emptyEmailState, filterEmail, parseVerdict, sanitizeArticle, sanitizeEmailState, type EmailArticle, type EmailRow } from '../../src/core/email';
+import { applyEmailOp, completeSaved, emptyEmailState, filterEmail, parseVerdict, sanitizeArticle, sanitizeEmailState, type EmailArticle, type EmailRow } from '../../src/core/email';
 import { hnAge, hnArticle, hnPage, parseTitles, titleKey, withTitles, type HnRow } from '../../src/core/hn';
 import { buildEmailScorePrompt, buildHnScorePrompt, buildHnTitlesPrompt, buildHnVerdictPrompt } from '../../src/core/prompts';
 import type { AppContext } from '../../src/services/context';
-import { concludeArticles, estimateEmailUsd, estimateTitlesUsd, scoreArticles, translateTitles } from '../../src/services/email-service';
+import { applyEmail, completeSavedArticles, concludeArticles, estimateEmailUsd, estimateTitlesUsd, scoreArticles, translateTitles } from '../../src/services/email-service';
 import { mergeSettings, stores } from '../../src/services/repo';
 import { memoryKV, memoryLocker } from '../../src/services/storage';
 import { fakeSecret } from './fake-secrets';
@@ -274,6 +274,28 @@ describe('收藏：和邮件文章同一套，原有的不动', () => {
     expect(state.articles['hn-1']).toMatchObject({ titleZh: '故事一', score: 8, points: 1280, savedAt: NOW });
     expect(sanitizeEmailState(JSON.parse(JSON.stringify(state)))).toEqual(state);
     expect(filterEmail(state, { q: '故事一' }).map((a) => a.id)).toEqual(['hn-1']);
+  });
+
+  it('先收藏、后来才翻译和评估：译名、分数补进收藏（同步到别的浏览器要靠收藏自己带着）；已有的分数重评也不动', async () => {
+    const t = makeCtx();
+    await t.init();
+    await applyEmail(t.ctx, { op: 'save', article: page[0]!, tags: ['留着'] });
+    await applyEmail(t.ctx, { op: 'save', article: page[1]!, score: { score: 3, reason: '收藏时的' }, tags: [] });
+    const saved = async () => (await stores.emailSaved.read(t.ctx.kv)).articles;
+    await translateTitles(t.ctx, page);
+    expect((await saved())['hn-100']).toMatchObject({ titleZh: '译 Story 100', tags: ['留着'], savedAt: NOW });
+    expect((await saved())['hn-100']?.score).toBeUndefined();
+    await scoreArticles(t.ctx, page, { source: 'hn', force: true });
+    expect((await saved())['hn-100']).toMatchObject({ score: 8, reason: '有数据' });
+    expect((await saved())['hn-101']).toMatchObject({ titleZh: '译 Story 101', score: 3, reason: '收藏时的' });
+    expect(Object.keys(await saved())).toHaveLength(2);
+    // 没有可补的就不写
+    let writes = 0;
+    const kv = { ...t.ctx.kv, get: t.ctx.kv.get.bind(t.ctx.kv), set: async () => void writes++ };
+    await completeSavedArticles({ ...t.ctx, kv: kv as typeof t.ctx.kv });
+    expect(writes).toBe(0);
+    const state = await stores.emailSaved.read(t.ctx.kv);
+    expect(completeSaved(state, {}, {})).toBe(state);
   });
 
   it('同一个链接在邮件和 HN 上各算各的：HN 的分数不会跑到邮件里', () => {

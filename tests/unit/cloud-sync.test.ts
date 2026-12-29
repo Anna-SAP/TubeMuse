@@ -4,6 +4,7 @@ import { ENDPOINTS } from '../../src/config/endpoints';
 import { chooseAccount, cloudNeedsYou, disableCloudSync, dueOnOpen, enableCloudSync, handleCloudOp, isCloudRunning, noteLocalChanges, runCloudSync, settle } from '../../src/services/cloud-sync-service';
 import type { AppContext } from '../../src/services/context';
 import { clearAll, exportAll } from '../../src/services/data-service';
+import { applyEmail } from '../../src/services/email-service';
 import { driveError } from '../../src/services/drive';
 import { AppError } from '../../src/services/errors';
 import { cloudDocStore, cloudStashStore, stores, type CloudSyncState } from '../../src/services/repo';
@@ -298,6 +299,83 @@ describe('之后的增删改', () => {
     await comet.sync();
     expect((await comet.state()).problems?.[0]).toContain('更新到最新版');
     expect(await comet.have()).toHaveLength(2);
+  });
+});
+
+describe('「文章」的收藏（DECISIONS §158）', () => {
+  const article = (n: number) => ({ id: `hn-${n}`, hnId: String(n), title: `Story ${n}`, titleZh: `故事 ${n}`, url: `https://example.com/${n}`, site: 'example.com' });
+  const save = (b: Browser, n: number, ...tags: string[]) => ((now += 1000), applyEmail(b.ctx, { op: 'save', article: article(n), score: { score: 8, reason: '一手' }, tags }));
+  const have = async (b: Browser) => (await stores.emailSaved.read(b.kv)).articles;
+  const files = () => [...drive.folder('anna').values()].filter((f) => f.name.includes('.articles.'));
+
+  it('升级前同步就开着：以前收藏的下一次同步自动传上去，另一边看得到；没收藏的评分、译名、结论不在里面', async () => {
+    const [comet, firefox] = [new Browser('Comet'), new Browser('Firefox')];
+    await comet.enable();
+    await firefox.enable();
+    // 旧版不认识这一类：没有它的文档，也没有它的文件
+    comet.kv.data.delete(cloudDocStore('articles').key);
+    await save(comet, 1, '系统');
+    await stores.emailScores.write(comet.kv, { 'hn-2': { score: 1, reason: '没收藏的评分', at: now, model: 'm' } });
+    await stores.articleTitles.write(comet.kv, { k: { zh: '没收藏的译名', at: now, model: 'm' } });
+    await stores.emailVerdicts.write(comet.kv, { k: { summary: '一页的结论', at: now, model: 'm' } });
+    await both(comet, firefox);
+    expect((await have(firefox))['hn-1']).toMatchObject({ title: 'Story 1', titleZh: '故事 1', score: 8, reason: '一手', url: 'https://example.com/1', tags: ['系统'] });
+    const sent = [...drive.folder('anna').values()].map((f) => f.text).join();
+    expect(sent).toContain('故事 1');
+    for (const s of ['没收藏的评分', '没收藏的译名', '一页的结论']) expect(sent).not.toContain(s);
+    expect(await stores.emailScores.read(firefox.kv)).toEqual({});
+  });
+
+  it('断网时照常收藏、改标签、移出，联网后补传；两边各改各的都在，移出的不回来', async () => {
+    const [comet, firefox] = [new Browser('Comet'), new Browser('Firefox')];
+    await save(comet, 1, '甲');
+    await save(comet, 2);
+    await comet.enable();
+    await firefox.enable();
+    await both(comet, firefox);
+    drive.offline = true;
+    expect(await save(comet, 3)).toBeUndefined();
+    await applyEmail(comet.ctx, { op: 'tags', id: 'hn-1', add: ['乙'], remove: [] });
+    await applyEmail(firefox.ctx, { op: 'tags', id: 'hn-1', add: ['丙'], remove: ['甲'] });
+    await applyEmail(firefox.ctx, { op: 'remove', id: 'hn-2' });
+    await both(comet, firefox);
+    expect((await comet.state()).error).toBeDefined();
+    expect(Object.keys(await have(comet)).sort()).toEqual(['hn-1', 'hn-2', 'hn-3']);
+    drive.offline = false;
+    await both(comet, firefox);
+    expect(await have(comet)).toEqual(await have(firefox));
+    expect(Object.keys(await have(comet)).sort()).toEqual(['hn-1', 'hn-3']);
+    expect([...(await have(comet))['hn-1']!.tags].sort()).toEqual(['丙', '乙'].sort());
+    // 撤销移出：两边又都有
+    await applyEmail(firefox.ctx, { op: 'restore', item: { ...article(2), savedAt: now, tags: [] } });
+    await both(firefox, comet);
+    expect(Object.keys(await have(comet)).sort()).toEqual(['hn-1', 'hn-2', 'hn-3']);
+  });
+
+  it('同步没开着：收藏照旧只在本机，一个请求都不发；一篇都没收藏过时不建文件', async () => {
+    const off = new Browser('Edge').signIn('anna');
+    await save(off, 1);
+    expect(await noteLocalChanges(off.ctx, new Set(['emailSaved']))).toBe(false);
+    await off.sync();
+    expect(drive.log).toEqual([]);
+    expect([...off.kv.data.keys()]).toEqual(['emailSaved']);
+    await (await new Browser('Comet').enable()).sync();
+    expect(files()).toEqual([]);
+  });
+
+  it('换了 Google 账号、各存各的：文章的收藏也不会带进新账号，换回来原样在', async () => {
+    const b = new Browser('Comet');
+    await save(b, 1);
+    await b.enable('anna');
+    b.signIn('other');
+    await b.sync();
+    await chooseAccount(b.ctx, 'separate', 'other');
+    expect(await have(b)).toEqual({});
+    expect([...drive.folder('other').values()].some((f) => f.text.includes('Story 1'))).toBe(false);
+    b.signIn('anna');
+    await b.sync();
+    await chooseAccount(b.ctx, 'separate', 'anna');
+    expect(Object.keys(await have(b))).toEqual(['hn-1']);
   });
 });
 

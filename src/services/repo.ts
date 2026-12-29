@@ -266,7 +266,7 @@ export const stores = {
    * 是页面脚本在你开着 muse.ai 时从页面上读来的，只存在本机；不是从 Muse 的接口取的
    */
   museChats: new Store<MuseChatsState>('museChats', emptyMuseChatsState, sanitizeMuseChatsState),
-  /** 文章（原名 eMails，键名没有改）：收藏的邮件文章与 HN 条目、各自的标签（只存在本机，与邮箱、Medium、HN 账号无关） */
+  /** 文章（原名 eMails，键名没有改）：收藏的邮件文章与 HN 条目、各自的标签（存在本机，开着跨浏览器同步时一起同步，DECISIONS §158；与邮箱、Medium、HN 账号无关） */
   emailSaved: new Store<EmailState>('emailSaved', emptyEmailState, sanitizeEmailState),
   /** 文章：大模型给每篇文章打的分（按文章缓存：同一篇隔天再出现时不再花钱） */
   emailScores: new Store<EmailScores>('emailScores', () => ({})),

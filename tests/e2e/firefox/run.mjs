@@ -1217,6 +1217,13 @@ try {
     app: 'TubeMuse', kind: 'cloud-sync', format: 1, collection: 'bili', device: 'comet1', label: 'Comet', nonce: 'n1', at: 1_760_000_000_000,
     doc: { ctx: { comet1: 1 }, cells: { 'video/BV1xx411c7mD': [{ v: cloudVideo('BV1xx411c7mD'), d: ['comet1', 1], t: 1_760_000_000_000 }] } },
   });
+  // 「文章」的收藏（DECISIONS §158）：Comet 上收藏的一条 HN
+  const cloudHn = { id: 'hn-48100009', hnId: '48100009', title: 'Synced from Comet', titleZh: '从 Comet 同步来的', url: 'https://example.org/synced', site: 'example.org', points: 12, score: 8, reason: '同步测试的理由', savedAt: 1_760_000_000_000, tags: [] };
+  putDriveFile('anna', 'tubemuse-sync.articles.comet1.json', {
+    app: 'TubeMuse', kind: 'cloud-sync', format: 1, collection: 'articles', device: 'comet1', label: 'Comet', nonce: 'n2', at: 1_760_000_000_000,
+    doc: { ctx: { comet1: 1 }, cells: { [`article/${cloudHn.id}`]: [{ v: cloudHn, d: ['comet1', 1], t: 1_760_000_000_000 }] } },
+  });
+  const articlesBefore = await b.run(`return (await browser.storage.local.get('emailSaved')).emailSaved ?? null;`);
   const cloudBefore = await b.run(`return (await browser.storage.local.get('bili')).bili ?? null;`);
   await b.run(`await browser.storage.local.set({ bili: { videos: { [args[0].bvid]: args[0] } } });`, [cloudVideo('BV1GJ411x7h7')]);
   check((await b.exec(`return document.querySelectorAll('.options > .top button').length;`)) === 0, '设置页标题栏里没有「立即同步」了（DECISIONS §156）');
@@ -1249,9 +1256,23 @@ try {
   await b.run(`await browser.storage.local.set({ bili: { videos: { [args[0].bvid]: args[0] } } });`, [cloudVideo('BV1GJ411x7h7')]);
   for (const end = Date.now() + 20_000; Date.now() < end && cloudMine()[0].doc.cells['video/BV1xx411c7mD'][0].v !== null; ) await sleep(200);
   check(cloudMine()[0].doc.cells['video/BV1xx411c7mD'][0].v === null && (await cloudHave()).length === 1, '在 Firefox 里删掉的，几秒后自动传上去、留着"删了"的记号');
+  await b.switchTo(handles.panel);
+  await tapText('文章', '[role=tab]');
+  await tap('[data-testid=email-mode-saved]');
+  const cloudRow = `[...document.querySelectorAll('[data-testid=email-saved-item]')].find((e) => e.textContent.includes('Synced from Comet'))`;
+  await b.waitFor(`!!(${cloudRow})`, { what: 'Comet 上收藏的文章出现在「文章」的收藏里' });
+  const cloudShown = String(await b.exec(`const e = ${cloudRow}; return e.textContent + ' ' + e.querySelector('a.xhs-title').href;`));
+  check(['从 Comet 同步来的', '8', '同步测试的理由', 'Hacker News', 'https://example.org/synced'].every((s) => cloudShown.includes(s)), `Comet 上收藏的文章收到了，译名、分数、理由、来源、链接都在：${cloudShown}`);
+  await b.exec(`(${cloudRow}).querySelector('[data-testid=email-remove]').click();`);
+  const articlesMine = () => driveFiles('anna').filter((f) => f.name.startsWith('tubemuse-sync.articles.') && !f.name.includes('comet1')).map((f) => JSON.parse(f.text));
+  for (const end = Date.now() + 20_000; Date.now() < end && articlesMine()[0]?.doc.cells[`article/${cloudHn.id}`]?.[0]?.v !== null; ) await sleep(200);
+  check(articlesMine()[0]?.doc.cells[`article/${cloudHn.id}`]?.[0]?.v === null, '在 Firefox 里移出收藏，几秒后自动传上去、留着"删了"的记号');
+  await tap('[data-testid=email-mode-mail]');
+  await b.switchTo(handles.options);
   await tap('[data-testid=cloud-disable]');
   await b.waitFor(`document.querySelector('[data-testid=cloud-status]').textContent === '没有开启'`, { what: '断开同步' });
   await b.run(`if (args[0]) await browser.storage.local.set({ bili: args[0] }); else await browser.storage.local.remove('bili');`, [cloudBefore]);
+  await b.run(`if (args[0]) await browser.storage.local.set({ emailSaved: args[0] }); else await browser.storage.local.remove('emailSaved');`, [articlesBefore]);
 
   await tap('[data-testid=xtranslate-llm]');
   await b.waitFor(`document.querySelector('[data-testid=xtranslate-llm]').checked && document.querySelector('[data-testid=tier-xTranslate]')`, { what: '打开之后，"1. 大模型"里多了这一项' });

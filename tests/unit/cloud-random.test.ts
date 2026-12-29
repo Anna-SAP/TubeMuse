@@ -3,6 +3,7 @@
 import { expect, it } from 'vitest';
 import { docText, emptyDoc, mergeDocs, type CloudDoc } from '../../src/core/cloud-merge';
 import { capture, collectionOf, project, type CloudCollectionId, type CloudParts } from '../../src/core/cloud-records';
+import { emptyEmailState, applyEmailOp } from '../../src/core/email';
 import { canonicalJson } from '../../src/core/text';
 import type { FactorKey } from '../../src/core/types';
 import { emptyXGlossary, removeTerm, restoreSeeds, setTerm } from '../../src/core/x-glossary';
@@ -49,6 +50,21 @@ function run(id: CloudCollectionId, init: () => CloudParts, op: (p: CloudParts, 
     }
   }
 }
+
+it('文章的收藏：收藏、后来补上分数、加减标签、改标签名、移出、撤销', () => {
+  run('articles', () => ({ emailSaved: emptyEmailState() }), (p, r, now) => {
+    const s = p.emailSaved!;
+    const n = 1 + r(3);
+    const id = `hn-${n}`;
+    const article = { id, hnId: String(n), title: `Story ${n}`, url: `https://example.com/${n}`, site: 'example.com', points: r(3), ...(r(2) ? { titleZh: `故事 ${n}` } : {}) };
+    const k = r(6);
+    if (k < 2) return { emailSaved: applyEmailOp(s, { op: 'save', article, ...(r(2) ? { score: { score: r(11), reason: `理由 ${r(3)}` } } : {}), tags: [`t${r(3)}`] }, now).state };
+    if (k === 2) return { emailSaved: applyEmailOp(s, { op: 'remove', id }, now).state };
+    if (k === 3) return { emailSaved: applyEmailOp(s, { op: 'tags', id, add: [`t${r(3)}`], remove: [`t${r(3)}`] }, now).state };
+    if (k === 4) return { emailSaved: applyEmailOp(s, { op: 'renameTag', from: `t${r(3)}`, to: `t${r(3)}` }, now).state };
+    return { emailSaved: applyEmailOp(s, { op: 'restore', item: { ...article, savedAt: now - r(1000), tags: [] } }, now).state };
+  });
+});
 
 it('术语表：加、改、删、恢复预置', () => {
   const words = ['LLM', 'agent', 'zeta', 'yota'];
