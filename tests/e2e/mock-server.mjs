@@ -1,5 +1,5 @@
 // @ts-check
-// e2e 用的本机 mock 服务：模拟 Google 授权页、YouTube Data API v3、Anthropic、OpenAI（含语音转写）、X、豆瓣评论 RSS，以及 YouTube 播放页、小红书网页版（/xhs/）、X 网页版（/xpage/）、酷播（/kubb/）、B 站（/bili/）、优酷（/youku/）、腾讯视频（/qq/）、爱奇艺（/iqiyi/）、芒果TV（/mgtv/）、Suno（/suno/）、QQ 音乐（/qqmusic/）与 Gmail（/gmail/）。
+// e2e 用的本机 mock 服务：模拟 Google 授权页、YouTube Data API v3、Anthropic、OpenAI（含语音转写）、X、豆瓣评论 RSS，以及 YouTube 播放页、小红书网页版（/xhs/）、X 网页版（/xpage/）、酷播（/kubb/）、B 站（/bili/）、优酷（/youku/）、腾讯视频（/qq/）、爱奇艺（/iqiyi/）、芒果TV（/mgtv/）、Suno（/suno/）、QQ 音乐（/qqmusic/）、Gmail（/gmail/）与 Hacker News（/hn/）。
 // 只监听 127.0.0.1，记录每个请求供断言（例如 Key 只发往 LLM、令牌只发往 YouTube）。
 import { driveMock, driveMode, GOOGLE_ACCOUNTS, YT_SCOPE } from './drive-mock.mjs';
 import { createHash } from 'node:crypto';
@@ -17,6 +17,7 @@ import { X_SV, X_TF, X_TG, X_TS, xAuthorGate, xSlangAnswer, xSlangGate, xTransla
 import { xAuthorResearch, xContextAnswer, xPeekStatusPage, xTimelinePage } from './x-timeline-pages.mjs';
 import { xhsMediaSeconds, xhsPage } from './xhs-pages.mjs';
 import { gmailPage } from './email-pages.mjs';
+import { hnAnswer, hnPage } from './hn-pages.mjs';
 import { storyBriefAnswer, storyPage, storyResearchContent } from './story-pages.mjs';
 import { xyzImage, xyzMedia, xyzPage, xyzToneIndex } from './xyz-pages.mjs';
 import { youkuMediaSeconds, youkuPage } from './youku-pages.mjs';
@@ -509,6 +510,8 @@ function llmAnswer(/** @type {string} */ system, /** @type {string} */ user) {
       }),
     };
   }
+  const hn = hnAnswer(system, user);
+  if (hn) return hn;
   if (system.includes('故事整理员')) return storyBriefAnswer();
   if (system.includes('X 帖子解读员')) return xContextAnswer(user);
   if (system.includes('X 俚语解释员')) return xSlangAnswer(user);
@@ -754,6 +757,13 @@ export function startMockServer() {
       // 仿 Gmail（邮件脚本只注入 /gmail/ 下的页面）
       if (p.startsWith('/gmail/')) {
         const html = gmailPage(p);
+        if (!html) return send(404, {});
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        return res.end(html);
+      }
+      // 仿 Hacker News（HN 脚本只注入 /hn/ 下的页面）
+      if (p.startsWith('/hn/')) {
+        const html = hnPage(p, url.searchParams);
         if (!html) return send(404, {});
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
         return res.end(html);

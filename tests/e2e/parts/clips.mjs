@@ -37,7 +37,7 @@ export async function clips(t) {
     '设置页有"小红书"一节（片段录制之后为 15），默认启用、显示时间与收藏按钮、记下收藏的博主的最新笔记',
   );
   check(((await options.locator('#data').textContent()) ?? '').includes('17. 数据'), '"数据"一节顺延为 17');
-  check(((await options.locator('#email').textContent()) ?? '').includes('16. eMails') && (await options.getByTestId('email-enabled').isChecked()), '设置页有"eMails"一节（小红书之后为 16），默认启用');
+  check(((await options.locator('#email').textContent()) ?? '').includes('16. 文章') && (await options.getByTestId('email-enabled').isChecked()), '设置页有"文章"一节（小红书之后为 16），默认启用');
   const sw2 = context.serviceWorkers()[0] ?? sw;
   const manifest2 = await sw2.evaluate(() => /** @type {any} */ (globalThis).chrome.runtime.getManifest());
   check(manifest2.commands?.['toggle-clip-recording']?.suggested_key?.default === 'Alt+Shift+R', '快捷键 Alt+Shift+R 开始 / 停止录制');

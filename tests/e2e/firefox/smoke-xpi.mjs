@@ -118,6 +118,7 @@ try {
         { js: 'content-xhs.js', matches: 'https://www.xiaohongshu.com/*,https://www.rednote.com/*', world: 'ISOLATED' },
         { js: 'content-bili.js', matches: 'https://www.bilibili.com/*', world: 'ISOLATED' },
         { js: 'content-email.js', matches: 'https://mail.google.com/*', world: 'ISOLATED' },
+        { js: 'content-hn.js', matches: 'https://news.ycombinator.com/*', world: 'ISOLATED' },
         { js: 'content-xyz.js', matches: 'https://www.xiaoyuzhoufm.com/*', world: 'ISOLATED' },
         { js: 'content-dub.js', matches: 'https://www.youtube.com/*', world: 'ISOLATED' },
         { js: 'content-dub-subs.js', matches: 'https://www.youtube.com/*', world: 'ISOLATED' },

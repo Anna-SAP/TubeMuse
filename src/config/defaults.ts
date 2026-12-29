@@ -268,8 +268,9 @@ export const DEFAULT_SETTINGS = {
     pinList: false,
   },
   /**
-   * eMails（用户 2026-11-04 要求，见 DECISIONS §44）：读 Gmail 里当前打开的文章汇总邮件，用大模型给每篇打 0–10 分，一键收藏。
-   * 只在侧边栏 eMails 页开着时读邮件；只有你点"评估"才把文章的标题、摘要和元数据发给大模型。
+   * 「文章」（用户 2026-11-04 要求，见 DECISIONS §44）：读 Gmail 里当前打开的文章汇总邮件，用大模型给每篇打 0–10 分，一键收藏。
+   * 只在侧边栏「文章」页开着时读邮件；只有你点"评估"才把文章的标题、摘要和元数据发给大模型。
+   * 2026-12-30 起也读当前打开的 Hacker News 条目列表，同样点了才翻译、评估（DECISIONS §157）。
    */
   email: {
     enabled: true,
@@ -630,7 +631,7 @@ export const DOUBAN = {
   ratingStars: { 力荐: 5, 推荐: 4, 还行: 3, 较差: 2, 很差: 1 } as Record<string, number>,
 } as const;
 
-/** 收藏的标签（小红书、eMails 共用，见 core/collection.ts） */
+/** 收藏的标签（小红书、文章共用，见 core/collection.ts） */
 export const TAGS = {
   /** 每条收藏最多几个标签、每个标签最多几个字 */
   maxPerItem: 20,
@@ -814,7 +815,7 @@ export const QQ_MUSIC = {
   pollMs: 1000,
 } as const;
 
-/** eMails：文章汇总邮件的解析、评分与收藏（见 DECISIONS §44） */
+/** 「文章」：文章汇总邮件的解析、评分与收藏（见 DECISIONS §44）；分批、分档、上限也管 HN 的条目 */
 export const EMAIL = {
   /** 少于这么多篇就不算文章汇总（普通邮件里偶尔有一两个长链接） */
   minArticles: 2,
@@ -842,8 +843,17 @@ export const EMAIL = {
   maxVerdicts: 200,
   /** 最多收藏多少篇 */
   maxSaved: 5000,
-  /** 侧边栏 eMails 页开着时，每隔多久看一次当前打开的是哪封邮件（Gmail 分栏阅读时换邮件，网址不变） */
+  /** 侧边栏「文章」页开着时，每隔多久看一次当前打开的是哪封邮件（Gmail 分栏阅读时换邮件，网址不变） */
   pollMs: 1500,
+} as const;
+
+/** 「文章」页的 Hacker News 条目（见 DECISIONS §157） */
+export const HN = {
+  /** 一次请求最多译多少条标题：HN 一页 30 条，一次就够 */
+  titleBatch: 30,
+  titleZhMaxChars: 160,
+  /** 最多缓存多少条标题的译名（同一条在别的列表里再出现时不再花钱） */
+  maxTitles: 3000,
 } as const;
 
 /**
@@ -1754,8 +1764,10 @@ export const LLM_TASKS = {
   daily: { label: '每日总结', tier: 'economy', maxOutputTokens: 6_000, typical: { inputTokens: 3_000, outputTokens: 1_500, perDay: 1 } },
   weekly: { label: '每周自省', tier: 'economy', maxOutputTokens: 4_000, typical: { inputTokens: 1_500, outputTokens: 800, perDay: 0.14 } },
   hotspots: { label: 'X 热点整理', tier: 'economy', maxOutputTokens: 4_000, typical: { inputTokens: 5_000, outputTokens: 1_500, perDay: 1 } },
-  emailScore: { label: 'eMails 打分', tier: 'economy', maxOutputTokens: 4_000, typical: { inputTokens: 1_500, outputTokens: 1_200, perDay: 1 } },
-  emailVerdict: { label: 'eMails 总体结论', tier: 'economy', maxOutputTokens: 2_000, typical: { inputTokens: 1_500, outputTokens: 500, perDay: 1 } },
+  emailScore: { label: '文章打分', tier: 'economy', maxOutputTokens: 4_000, typical: { inputTokens: 1_500, outputTokens: 1_200, perDay: 1 } },
+  emailVerdict: { label: '文章总体结论', tier: 'economy', maxOutputTokens: 2_000, typical: { inputTokens: 1_500, outputTokens: 500, perDay: 1 } },
+  // 文章标题翻译（DECISIONS §157）：HN 的一页 30 条标题一次译完。典型：提示词加 30 条标题约 1,500 输入，30 条译名加一点思考约 1,800 输出
+  articleTitles: { label: '文章标题翻译（Hacker News）', tier: 'economy', maxOutputTokens: 6_000, typical: { inputTokens: 1_500, outputTokens: 1_800, perDay: 1 } },
   // 故事（DECISIONS §88）：调研这一步带着联网搜索，typical.searches 是典型的搜索次数（另收费）；输入里大半是搜到的网页内容
   storyResearch: { label: '故事调研（联网搜索）', tier: 'economy', maxOutputTokens: 8_000, typical: { inputTokens: 30_000, outputTokens: 2_500, perDay: 1, searches: 4 } },
   storyBrief: { label: '故事整理', tier: 'economy', maxOutputTokens: 6_000, typical: { inputTokens: 6_000, outputTokens: 2_000, perDay: 1 } },

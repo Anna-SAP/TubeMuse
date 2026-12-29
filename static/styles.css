@@ -2008,7 +2008,7 @@ a.bili-up:hover {
   justify-content: flex-start;
 }
 
-/* ── eMails ── */
+/* ── 文章（邮件、Hacker News）── */
 .email-mail {
   margin: 4px 0 8px;
 }
@@ -2023,6 +2023,16 @@ a.bili-up:hover {
   display: flex;
   align-items: flex-start;
   gap: 8px;
+}
+.email-titles {
+  min-width: 0;
+}
+.email-zh {
+  margin-top: 1px;
+  overflow-wrap: anywhere;
+}
+.email-item[data-band='skip'] .email-zh {
+  color: var(--muted);
 }
 .email-score {
   flex: none;

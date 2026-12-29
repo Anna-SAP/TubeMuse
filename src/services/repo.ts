@@ -18,6 +18,7 @@ import { emptyBiliState, sanitizeBiliState, sanitizePartsCache, sanitizePubdateC
 import { emptySunoState, sanitizeSunoState, type SunoState } from '../core/suno';
 import { emptyQqMusicState, sanitizeQqMusicState, type QqMusicState } from '../core/qqmusic';
 import { emptyMuseChatsState, sanitizeMuseChatsState, type MuseChatsState } from '../core/muse-chats';
+import type { TitleZhs } from '../core/hn';
 import { emptyEmailState, sanitizeEmailState, type EmailScores, type EmailState, type EmailVerdicts } from '../core/email';
 import { emptyXyzSaved, sanitizeXyzSaved, type XyzListen, type XyzSaved, type XyzSnapshotRecord, type XyzTranscript } from '../core/xyz';
 import { emptyDoc, parseDoc, type CloudDoc } from '../core/cloud-merge';
@@ -265,12 +266,14 @@ export const stores = {
    * 是页面脚本在你开着 muse.ai 时从页面上读来的，只存在本机；不是从 Muse 的接口取的
    */
   museChats: new Store<MuseChatsState>('museChats', emptyMuseChatsState, sanitizeMuseChatsState),
-  /** eMails：收藏的文章与各自的标签（只存在本机，与邮箱、Medium 账号无关） */
+  /** 文章（原名 eMails，键名没有改）：收藏的邮件文章与 HN 条目、各自的标签（只存在本机，与邮箱、Medium、HN 账号无关） */
   emailSaved: new Store<EmailState>('emailSaved', emptyEmailState, sanitizeEmailState),
-  /** eMails：大模型给每篇文章打的分（按文章缓存：同一篇隔天再出现时不再花钱） */
+  /** 文章：大模型给每篇文章打的分（按文章缓存：同一篇隔天再出现时不再花钱） */
   emailScores: new Store<EmailScores>('emailScores', () => ({})),
-  /** eMails：每封邮件的总体结论（键是 verdictKey：文章和分数都对得上才显示） */
+  /** 文章：每封邮件、每页 HN 列表的总体结论（键是 verdictKey：文章和分数都对得上才显示） */
   emailVerdicts: new Store<EmailVerdicts>('emailVerdicts', () => ({})),
+  /** 文章：HN 标题的简体中文译名（按标题缓存：译过的不再花钱；DECISIONS §157） */
+  articleTitles: new Store<TitleZhs>('articleTitles', () => ({})),
   /** 小宇宙：哪些单集有字幕（字幕本身按单集分键存放，见 xyzTranscriptStore） */
   xyzTranscriptIndex: new Store<Record<string, number>>('xyzTranscriptIndex', () => ({})),
   /** 小宇宙：收藏的单集与节目、各自的标签（只存在本机，与小宇宙账号里的订阅、收藏无关） */

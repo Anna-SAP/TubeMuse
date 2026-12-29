@@ -76,11 +76,17 @@ export const TRACKED_SITES = ['https://www.youtube.com'] as const;
 export const XHS_PAGES: readonly string[] = ['https://www.xiaohongshu.com/', 'https://www.rednote.com/'];
 
 /**
- * Gmail 网页版（2026-11-04 新增，见 DECISIONS §44）：侧边栏 eMails 页读当前打开的邮件。
+ * Gmail 网页版（2026-11-04 新增，见 DECISIONS §44）：侧边栏「文章」页读当前打开的邮件。
  * 只用于内容脚本的 matches：扩展不向这个站点发任何请求，所以不在 ENDPOINTS（connect-src / host_permissions）里；
  * 也不用 Gmail API（OAuth 只申请 youtube.readonly）。
  */
 export const EMAIL_PAGES: readonly string[] = ['https://mail.google.com/'];
+
+/**
+ * Hacker News（2026-12-30 新增，见 DECISIONS §157）：侧边栏「文章」页读当前打开的条目列表。
+ * 只用于内容脚本的 matches：扩展不向这个站点发任何请求，也不用它的接口，所以不在 ENDPOINTS（connect-src / host_permissions）里。
+ */
+export const HN_PAGES: readonly string[] = ['https://news.ycombinator.com/'];
 
 /**
  * X 网页版（2026-11-06 新增，见 DECISIONS §52）：片段录制脚本注入的页面。twitter.com 已全部跳到 x.com（当天实测），不用单独匹配。

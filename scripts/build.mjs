@@ -56,7 +56,7 @@ if (!e2e && existsSync(configPath)) {
 // ── 读取网络出口（把 endpoints.ts 临时编译成 JS 再导入）──
 const endpointsFile = join(root, 'src', 'config', e2e ? 'endpoints.e2e.ts' : 'endpoints.ts');
 const compiled = await esbuild.build({ entryPoints: [endpointsFile], bundle: true, write: false, format: 'esm', platform: 'neutral' });
-const { ENDPOINTS, TRACKED_SITES, DOUBAN_IMAGE_ORIGINS, XYZ_IMAGE_ORIGINS, SUNO_IMAGE_ORIGINS, XHS_PAGES, EMAIL_PAGES, X_PAGES, KUBB_PAGES, IG_PAGES, DOUYIN_PAGES, BILI_PAGES, YOUKU_PAGES, QQ_PAGES, IQIYI_PAGES, MGTV_PAGES, XYZ_PAGES, SUNO_PAGES, QQ_MUSIC_PAGES, MUSE_PAGES } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`);
+const { ENDPOINTS, TRACKED_SITES, DOUBAN_IMAGE_ORIGINS, XYZ_IMAGE_ORIGINS, SUNO_IMAGE_ORIGINS, XHS_PAGES, EMAIL_PAGES, HN_PAGES, X_PAGES, KUBB_PAGES, IG_PAGES, DOUYIN_PAGES, BILI_PAGES, YOUKU_PAGES, QQ_PAGES, IQIYI_PAGES, MGTV_PAGES, XYZ_PAGES, SUNO_PAGES, QQ_MUSIC_PAGES, MUSE_PAGES } = await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`);
 /** @type {string[]} */
 // 换声的本机伴随服务（127.0.0.1，DECISIONS §103）只在 Chrome 版里：Firefox 版不带这个出口，也不注入换声脚本
 const origins = [...new Set(Object.entries(ENDPOINTS).filter(([name]) => !(firefox && name === 'voiceCompanion')).map(([, u]) => new URL(String(u)).origin))];
@@ -129,6 +129,7 @@ await esbuild.build({
     'content-xhs-bridge': join(root, 'src', 'content', 'xhs-bridge.ts'),
     'content-bili': join(root, 'src', 'content', 'bili.ts'),
     'content-email': join(root, 'src', 'content', 'email.ts'),
+    'content-hn': join(root, 'src', 'content', 'hn.ts'),
     'content-xyz': join(root, 'src', 'content', 'xyz.ts'),
     'content-dub': join(root, 'src', 'content', 'dub.ts'),
     'content-dub-subs': join(root, 'src', 'content', 'dub-subtitles.ts'),
@@ -239,7 +240,7 @@ const manifest = {
   // 小红书（DECISIONS §40）：页面内助手（world: MAIN）只读页面数据里的发布时间；另一个脚本在笔记卡片上显示时间、放收藏按钮。都不发网络请求
   // B 站（DECISIONS §92）：视频页"接下来播放"列表每条视频的播放量那一行后面写上发布时间（由后台向 B 站公开接口查，脚本自己不发请求），
   // 封面左上角放"收藏"按钮和弹窗；侧边栏「B站」页要当前视频时，读页面自己声明的标题、UP 主、发布时间。不点击 B 站的任何按钮
-  // eMails（DECISIONS §44）：只在侧边栏 eMails 页开着时回答"当前打开的邮件里有哪些文章"，不发网络请求，不写页面
+  // 文章（DECISIONS §44、§157）：只在侧边栏「文章」页开着时回答"当前打开的邮件里有哪些文章""这一页 Hacker News 有哪些条目"，不发网络请求，不写页面
   // 小宇宙（DECISIONS §72）：只认单集页；读这一集的信息、看 <audio> 的播放状态，向后台要音频段、送切好的句子，在页面上叠一层只读字幕。不发网络请求
   // 中文配音（DECISIONS §74）：你开启后，把后台从扩展 IndexedDB 交来的本地 .m4a 交给一个不放进页面的 <audio>，跟着视频播放、暂停、拖动；
   // 配音开着时原声降 20%–40%（你选的降幅）。不发网络请求，不往页面插元素
@@ -258,6 +259,7 @@ const manifest = {
     { matches: XHS_PAGES.map((/** @type {string} */ p) => match(`${p}*`)), js: ['content-xhs.js'], run_at: 'document_idle' },
     { matches: BILI_PAGES.map((/** @type {string} */ p) => match(`${p}*`)), js: ['content-bili.js'], run_at: 'document_idle' },
     { matches: EMAIL_PAGES.map((/** @type {string} */ p) => match(`${p}*`)), js: ['content-email.js'], run_at: 'document_idle' },
+    { matches: HN_PAGES.map((/** @type {string} */ p) => match(`${p}*`)), js: ['content-hn.js'], run_at: 'document_idle' },
     { matches: XYZ_PAGES.map((/** @type {string} */ p) => match(`${p}*`)), js: ['content-xyz.js'], run_at: 'document_idle' },
     { matches: [...TRACKED_SITES].map((o) => match(`${o}/*`)), js: ['content-dub.js'], run_at: 'document_idle' },
     { matches: [...TRACKED_SITES].map((o) => match(`${o}/*`)), js: ['content-dub-subs.js'], run_at: 'document_idle' },
@@ -657,7 +659,7 @@ if (xFetches.length !== 1 || !/^fetch\(url\.origin \+ url\.pathname, \{ method: 
 // 扩展后台和侧边栏不向 X 网站发任何请求（X 的数据只走官方 API：api.x.com；页面脚本里的那一处同源请求见上）：x.com / twitter.com 本身不进 connect-src / host_permissions / img-src
 if ([...origins, ...imgOrigins].some((o) => /^(x|twitter)\.com$/i.test(new URL(o).hostname))) fail('x.com 不应出现在网络出口里：扩展只向 X 的官方 API（api.x.com）发请求，网站本身只注入脚本（DECISIONS §118）。');
 
-// eMails（2026-11-04 新增，DECISIONS §44）：注入 Gmail 的脚本只读打开的这封邮件：不得发网络请求、不得写页面（一个元素都不加）、
+// 文章（原名 eMails，2026-11-04 新增，DECISIONS §44）：注入 Gmail 的脚本只读打开的这封邮件：不得发网络请求、不得写页面（一个元素都不加）、
 // 不得点击或模拟事件（不会替你归档、删除、标记）、不得碰 Cookie / 本地存储 / 扩展存储、不得读收件人与发件人地址、不得自己观察页面
 const email = readFileSync(join(outdir, 'content-email.js'), 'utf8');
 for (const bad of [
@@ -689,6 +691,35 @@ for (const bad of [
 ]) {
   if (bad.test(email)) fail(`邮件脚本里出现了不允许的操作（${bad}）：它只能在被问到时读打开的这封邮件。`);
 }
+
+// 文章：Hacker News（2026-12-30 新增，DECISIONS §157）：注入 HN 的脚本只在被问到时读当前条目列表上写着的字：不得发网络请求、
+// 不得写页面、不得点击或模拟事件（不会替你投票、隐藏、翻页）、不得碰 Cookie / 本地存储 / 扩展存储、不得自己观察页面、不得跳转
+const hnScript = readFileSync(join(outdir, 'content-hn.js'), 'utf8');
+for (const bad of [
+  /\bfetch\(/,
+  /XMLHttpRequest/,
+  /\bWebSocket\b/,
+  /sendBeacon/,
+  /\bEventSource\b/,
+  /\bimport\(/,
+  /innerHTML|outerHTML|insertAdjacent/,
+  /appendChild\(|\.append\(|\.prepend\(|insertBefore\(|replaceChildren\(|replaceWith\(|removeChild\(|\.remove\(\)/,
+  /createElement\(|attachShadow\(/,
+  /setAttribute\(|removeAttribute\(|toggleAttribute\(|classList\.(add|remove|toggle)\(/,
+  /\.(textContent|innerText|nodeValue|value|src|href)\s*=[^=]/,
+  /\.click\(\)|dispatchEvent\(|\.focus\(\)|\.submit\(\)/,
+  /document\.cookie|cookieStore/,
+  /localStorage|sessionStorage|indexedDB/,
+  /chrome\.storage/,
+  /sendMessage\(/,
+  /MutationObserver|setInterval|setTimeout/,
+  /\beval\(|new Function\(/,
+  /window\.open\(|location\.(assign|replace|reload)\(|location(\.href)?\s*=[^=]|history\.(pushState|replaceState|back|forward|go)\(/,
+]) {
+  if (bad.test(hnScript)) fail(`Hacker News 脚本里出现了不允许的操作（${bad}）：它只能在被问到时读当前这一页的条目。`);
+}
+// 扩展不向 Hacker News 发任何请求，也不用它的接口（hacker-news.firebaseio.com、hn.algolia.com）：这些域名都不进 connect-src / host_permissions / img-src
+if ([...origins, ...imgOrigins].some((o) => /(^|\.)ycombinator\.com$|hacker-news|(^|\.)algolia\.(com|net)$/i.test(new URL(o).hostname))) fail('Hacker News 的域名不应出现在网络出口里：扩展只读你打开着的那一页（DECISIONS §157）。');
 
 // 故事（2026-11-18 新增，DECISIONS §88）：读取函数在你点「读这个页面」时被放进当前标签页跑一次（executeScript），只读不写。
 // 单独打一遍包来查：不得发任何网络请求、不得往页面写任何东西（插元素、写 HTML、改文字、改属性、改样式）、不得点击或模拟事件、
