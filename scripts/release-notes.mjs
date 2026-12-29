@@ -48,7 +48,7 @@ export function releaseNotes(o) {
     o.clientId
       ? `- 安装包里带着 OAuth Client ID \`${o.clientId}\`。`
       : '- 安装包里**没有带 OAuth Client ID**：第一次装好后，在设置页「2. YouTube 账号」的 **OAuth Client ID** 框里填一次（和 Client Secret 一样只存在本机），再点"连接 YouTube"。',
-    '- **Firefox 安装时会列出数据收集声明**：搜索词、浏览活动、网站内容、个人通信——对应找片口令、观看记录、eMails 与自动字幕发给你选的大模型 / OpenAI / YouTube 的那些数据，见 README「隐私与数据」。',
+    '- **Firefox 安装时会列出数据收集声明**：搜索词、浏览活动、网站内容、个人通信——对应找片口令、观看记录、文章（邮件、Hacker News）与自动字幕发给你选的大模型 / OpenAI / YouTube 的那些数据，见 README「隐私与数据」。',
     o.firefoxSigning
       ? '- **更新**：Chrome 把新的 .zip 解压**覆盖到同一个文件夹**，再在 `chrome://extensions` 点 TubeMuse 卡片上的刷新按钮，本机数据保留；Firefox 安装新版本的 signed .xpi，原地升级。'
       : '- **更新**：Chrome 把新的 .zip 解压**覆盖到同一个文件夹**，再在 `chrome://extensions` 点 TubeMuse 卡片上的刷新按钮，本机数据保留；Firefox 临时载入的重新载入新的 .xpi，Developer Edition / Nightly 里从文件安装新的 .xpi 原地升级，本机数据保留。',

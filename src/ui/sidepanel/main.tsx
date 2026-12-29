@@ -262,7 +262,7 @@ function App({ initialZoom }: { initialZoom: number }) {
               ['suno', 'Suno'],
               ['qqMusic', 'QQ'],
               ['museChats', 'Muse'],
-              ['email', 'eMails'],
+              ['email', '文章'],
               ['subtitles', '字幕'],
               ['dub', '配音'],
               ['voiceSwap', '换声'],

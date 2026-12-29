@@ -1,5 +1,5 @@
 // @ts-check
-// eMails：在仿 Gmail 页面上列出文章、评估、收藏、总体结论，以及这一页的红线。
+// 文章（原名 eMails）：在仿 Gmail 页面上列出文章、评估、收藏、总体结论，以及这一页的红线。
 import { join } from 'node:path';
 import { check, MOCK, shots } from '../harness.mjs';
 
@@ -8,10 +8,10 @@ export async function emails(t) {
   const { context, options, requests, consoleErrors } = t;
   const panel = await t.openPanel();
 
-  // ───────────────────────── eMails ─────────────────────────
-  console.log('\n[eMails：不在 Gmail 时说明怎么开始；打开邮件才列出文章，换邮件网址不变也跟得上]');
+  // ───────────────────────── 文章 · 邮件 ─────────────────────────
+  console.log('\n[文章 · 邮件：不在 Gmail 时说明怎么开始；打开邮件才列出文章，换邮件网址不变也跟得上]');
   await panel.bringToFront();
-  await panel.getByRole('tab', { name: 'eMails' }).click();
+  await panel.getByRole('tab', { name: '文章' }).click();
   await panel.getByTestId('email-no-script').waitFor({ timeout: 5000 });
   check(((await panel.getByTestId('email-no-script').textContent()) ?? '').includes('当前标签页不是 Gmail'), '当前标签页不是 Gmail：说明怎么开始，并提示页面可能要刷新');
   const emailReqStart = requests.length;
@@ -40,7 +40,7 @@ export async function emails(t) {
   check(llmCount() === llmAtStart, '只是打开邮件：什么都没有发给大模型');
   check(((await panel.getByTestId('email-disclosure').textContent()) ?? '').includes('发给 Anthropic'), '说明点"评估"后发什么、发给谁，以及大模型没有读正文');
 
-  console.log('\n[eMails：评估 → 分数与理由，按分数排序、筛选]');
+  console.log('\n[文章 · 邮件：评估 → 分数与理由，按分数排序、筛选]');
   await panel.getByTestId('email-evaluate').click();
   await panel.getByTestId('email-score').nth(4).waitFor({ timeout: 8000 });
   await panel.getByTestId('email-result').waitFor({ timeout: 5000 });
@@ -64,7 +64,7 @@ export async function emails(t) {
   await bands.getByRole('button', { name: /全部/ }).click();
   await panel.screenshot({ path: join(shots, '30-emails-scored.png'), fullPage: true });
 
-  console.log('\n[eMails：一键收藏、打标签，收藏页筛选、移出可撤销]');
+  console.log('\n[文章 · 邮件：一键收藏、打标签，收藏页筛选、移出可撤销]');
   await panel.getByTestId('email-save').first().click();
   await panel.getByTestId('email-unsave').first().waitFor({ timeout: 5000 });
   const emailStored = () => panel.evaluate(async () => (await /** @type {any} */ (globalThis).chrome.storage.local.get('emailSaved')).emailSaved ?? { articles: {} });
@@ -84,7 +84,7 @@ export async function emails(t) {
   check(/** @type {any} */ (Object.values((await emailStored()).articles)[0])?.tags?.length === 2, '移出后撤销：标签还在');
   await panel.getByTestId('email-mode-mail').click();
 
-  console.log('\n[eMails：换邮件、普通邮件、被截断、读不到正文]');
+  console.log('\n[文章 · 邮件：换邮件、普通邮件、被截断、读不到正文]');
   await gmail.evaluate(() => /** @type {any} */ (globalThis).openMail('digest2'));
   await panel.getByTestId('email-found').filter({ hasText: '找到 2 篇文章' }).waitFor({ timeout: 8000 });
   check(gmail.url() === gmailUrl, '换邮件时网址没有变（分栏阅读），侧边栏照样跟上');
@@ -97,7 +97,7 @@ export async function emails(t) {
   check(llmCount() === llmAtStart + 4 && secondCall.body.includes('Benchmark') && !secondCall.body.includes('Postmortem'), '第二次只发新的那篇，评过的不再花钱');
   check(secondVerdict.body.includes('Benchmark') && secondVerdict.body.includes('Postmortem'), '总体结论覆盖这封邮件的全部文章，包括之前评过的');
 
-  console.log('\n[eMails：文章都评过、一篇精读都没有时的总体结论]');
+  console.log('\n[文章 · 邮件：文章都评过、一篇精读都没有时的总体结论]');
   await gmail.evaluate(() => /** @type {any} */ (globalThis).openMail('weak'));
   await panel.getByTestId('email-found').filter({ hasText: '找到 3 篇文章' }).waitFor({ timeout: 8000 });
   await panel.getByTestId('email-verdict').waitFor({ timeout: 5000 });
@@ -124,7 +124,7 @@ export async function emails(t) {
   await panel.getByTestId('email-unreadable').waitFor({ timeout: 8000 });
   check(((await panel.getByTestId('email-unreadable').textContent()) ?? '').includes('Gmail 可能改版了'), '读不到正文：说明可能是 Gmail 改版，不静默');
 
-  console.log('\n[eMails：红线]');
+  console.log('\n[文章 · 邮件：红线]');
   const gmailMutationsBefore = await gmail.evaluate(() => /** @type {any} */ (globalThis).__clicks);
   check(gmailMutationsBefore === 0, 'TubeMuse 没有点击 Gmail 页面上的任何东西');
   await gmail.evaluate(() => /** @type {any} */ (globalThis).openMail('digest'));
@@ -140,8 +140,8 @@ export async function emails(t) {
   );
   check(emailReqs.every((r) => !JSON.stringify(r).includes('e2e-private-mail-text')), '普通邮件的内容没有发到任何地方');
   await options.getByTestId('email-enabled').uncheck();
-  await panel.getByText('eMails 已在设置里关闭').waitFor({ timeout: 5000 });
-  check(true, '在设置里关掉 eMails：这一页说明已关闭，不再读邮件');
+  await panel.getByText('「文章」已在设置里关闭').waitFor({ timeout: 5000 });
+  check(true, '在设置里关掉「文章」：这一页说明已关闭，不再读邮件');
   await options.getByTestId('email-enabled').check();
   await gmail.close();
   await panel.bringToFront();

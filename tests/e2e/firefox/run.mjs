@@ -729,8 +729,8 @@ try {
   check((await b.exec(`return document.querySelectorAll('[data-tubemuse="xhs-save"]').length`)) > 0, '卡片上有"收藏"按钮');
   await closeTab(xhs);
 
-  console.log('\n[eMails：读当前打开的这封邮件，列出文章]');
-  await tapText('eMails', '[role=tab]');
+  console.log('\n[文章：读当前打开的这封邮件，列出文章]');
+  await tapText('文章', '[role=tab]');
   const gmail = await openActiveTab(`${MOCK}/gmail/mail`);
   await b.switchTo(gmail);
   await b.waitFor(`typeof window.openMail === 'function'`, { what: 'mock Gmail' });
@@ -739,6 +739,29 @@ try {
   await b.waitFor(`document.querySelector('[data-testid=email-found]')?.textContent.includes('找到 5 篇文章')`, { timeout: 15_000, what: '列出 5 篇文章' });
   check(true, '侧边栏列出当前邮件里的 5 篇文章');
   await closeTab(gmail);
+
+  console.log('\n[文章 · Hacker News（DECISIONS §157）：列出条目，点了才翻译、评估，收藏存在本机]');
+  const hnLlm = () => requests.filter((r) => r.path === '/anthropic/v1/messages').length;
+  const hnLlmAtStart = hnLlm();
+  const hn = await openActiveTab(`${MOCK}/hn/news`);
+  await b.switchTo(handles.panel);
+  await b.waitFor(`document.querySelector('[data-testid=hn-found]')?.textContent.includes('这一页 30 条')`, { timeout: 15_000, what: '列出 30 条' });
+  const hnFirst = String(await b.exec(`return document.querySelector('[data-testid=email-item]').textContent`));
+  check(['example.org', 'mbrandt', '1,280 点', '668 评论', '6 小时前'].every((s) => hnFirst.includes(s)), `来源、发帖人、点数、评论数、时间都读到：${hnFirst}`);
+  await sleep(2000);
+  check(hnLlm() === hnLlmAtStart, '只是打开列表页：一次大模型都没调');
+  await tap('[data-testid=email-evaluate]');
+  await b.waitFor(`!!document.querySelector('[data-testid=email-verdict-advice]')`, { timeout: 20_000, what: '总体结论与精读建议' });
+  check(hnLlm() === hnLlmAtStart + 4 && (await b.exec(`return document.querySelectorAll('[data-testid=email-score]').length`)) === 30, '点一次"翻译并评估"：译一次、分两批打分、写一次结论');
+  check((await b.exec(`return document.querySelectorAll('[data-testid=email-zh]').length`)) === 29, '原文和译名并列（假大模型故意漏一条）');
+  await tap('[data-testid=email-save]');
+  await b.waitFor(`!!document.querySelector('[data-testid=email-unsave]')`, { timeout: 10_000, what: '收藏好了' });
+  const hnSaved = await b.run(`return (await browser.storage.local.get('emailSaved')).emailSaved.articles['hn-48100001'];`);
+  check(hnSaved?.score === 9 && !!hnSaved?.titleZh, '收藏带着译名和分数');
+  await b.switchTo(hn);
+  check((await b.exec(`return window.__clicks + window.__mutations`)) === 0 && requests.filter((r) => r.path.startsWith('/hn/')).length === 1, 'HN 页面没有被改动、没有被点击，除了你打开它的那一次没有别的请求');
+  await b.switchTo(handles.panel);
+  await closeTab(hn);
 
   console.log('\n[Suno（DECISIONS §98）：页面脚本读播放条上的这首 → 侧边栏一键收藏，按歌曲 ID 记]');
   await tapText('Suno', '[role=tab]');
@@ -2083,7 +2106,7 @@ try {
   // 红线：除本机 mock 以外没有请求能出去（代理是死的）；这里核对 mock 只收到了预期的几类请求
   const paths = [...new Set(requests.map((r) => r.path.split('/').slice(0, 2).join('/')))];
   // /xpage 是故事读的仿 X 帖子页（页面本身，DECISIONS §88）；/suno、/sunoimg 是仿 Suno 页面和它的封面（页面自己和侧边栏的 <img> 载入，DECISIONS §98）；/qqmusic 是仿 QQ 音乐的页面本身（DECISIONS §111）；/mchat 是仿 Muse 的页面本身（DECISIONS §115）；/mgtv 是仿芒果TV的页面和它自己取的视频（DECISIONS §153）
-  check(paths.every((p) => ['/youtube', '/oauth', '/anthropic', '/openai', '/thumb', '/watch', '/media', '/api', '/mgtv', '/xhs', '/gmail', '/xpage', '/xyz', '/xyzimg', '/xyzmedia', '/suno', '/sunoimg', '/qqmusic', '/mchat', '/drive', '/upload', '/favicon.ico'].includes(p)), `mock 只收到预期的请求：${paths.join(' ')}`);
+  check(paths.every((p) => ['/youtube', '/oauth', '/anthropic', '/openai', '/thumb', '/watch', '/media', '/api', '/mgtv', '/xhs', '/gmail', '/hn', '/xpage', '/xyz', '/xyzimg', '/xyzmedia', '/suno', '/sunoimg', '/qqmusic', '/mchat', '/drive', '/upload', '/favicon.ico'].includes(p)), `mock 只收到预期的请求：${paths.join(' ')}`);
   // 扩展自己的报错（后台、页面、内容脚本）：Firefox 打到标准输出的 JavaScript 错误
   const extErrors = log.filter((l) => /JavaScript error|console\.error|Uncaught/.test(l) && (l.includes(UUID) || /content-[\w-]+\.js|TubeMuse/.test(l)));
   check(extErrors.length === 0, `扩展没有报错${extErrors.length ? `：\n    ${extErrors.slice(0, 10).join('\n    ')}` : ''}`);

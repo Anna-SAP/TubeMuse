@@ -36,7 +36,7 @@ export function HostAccessBanner() {
   return (
     <div class="notice notice-error" data-testid="host-access">
       <p>
-        Firefox 现在不让 TubeMuse 访问这些网站：<strong>{hosts.join('、')}</strong>。缺了它们，对应的功能用不了（官方 API 的请求会被浏览器挡下；YouTube、小红书、Gmail 等页面上的观看记录、字幕、片段录制、收藏不会运行）。
+        Firefox 现在不让 TubeMuse 访问这些网站：<strong>{hosts.join('、')}</strong>。缺了它们，对应的功能用不了（官方 API 的请求会被浏览器挡下；YouTube、小红书、Gmail、Hacker News 等页面上的观看记录、字幕、片段录制、收藏、读文章不会运行）。授权后把那个网站的标签页刷新一下。
       </p>
       <p class="small">
         <button

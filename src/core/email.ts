@@ -1,4 +1,5 @@
-// eMails（2026-11-04 新增，见 DECISIONS §44）：从文章汇总邮件里认出文章、评分结果、收藏与标签。
+// 「文章」页（2026-11-04 新增，原名 eMails，2026-12-30 改名，见 DECISIONS §44、§157）：从文章汇总邮件里认出文章、评分结果、收藏与标签。
+// Hacker News 的条目（core/hn.ts）用同一套评分、结论和收藏。内部的名字（email…）和存着的数据没有跟着改名。
 // 纯逻辑，邮件脚本、侧边栏、服务层共用。结构照 2026-11-04 读到的真实 Medium Daily Digest：
 //   作者链接（头像 + 名字）、"in"、刊物链接 → 配图链接（alt 是完整标题）→ 标题链接（<h2> 标题，会被截断加"…"；<h3> 摘要）
 //   → "Member-only content"图标、"8 min read"、Claps 图标 + 数字、Responses 图标 + 数字
@@ -7,10 +8,11 @@
 
 import { EMAIL } from '../config/defaults';
 import { cleanText, countTags, retag, tagKey, tagList, withTags, type TagCount } from './collection';
+import { sanitizeHnArticle } from './hn';
 import { hashString } from './text';
 
 export const EMAIL_MSG = {
-  /** 侧边栏 → 邮件脚本：读当前打开的邮件。脚本只回答这一种消息，不主动做任何事 */
+  /** 侧边栏 → 邮件脚本 / HN 脚本：读当前打开的邮件、当前的条目列表。两个脚本都只回答这一种消息，不主动做任何事 */
   getState: 'tubemuse:email:get-state',
   /** 脚本不主动推送（useActiveTabState 需要一个类型，这个类型从来不会有人发） */
   state: 'tubemuse:email:state',
@@ -64,7 +66,7 @@ export interface EmailNode {
 }
 
 export interface EmailArticle {
-  /** 规范链接的哈希：同一篇在不同邮件里是同一个 ID */
+  /** 规范链接的哈希：同一篇在不同邮件里是同一个 ID。HN 的条目是 hn-<条目编号> */
   id: string;
   title: string;
   url: string;
@@ -75,8 +77,20 @@ export interface EmailArticle {
   publication?: string;
   readMinutes?: number;
   claps?: number;
+  /** 回应数；HN 条目是评论数 */
   responses?: number;
   memberOnly?: boolean;
+  // 下面几项只有 HN 的条目有（DECISIONS §157）
+  /** 条目编号 */
+  hnId?: string;
+  /** HN 上的点数 */
+  points?: number;
+  /** 页面上写着的时间，原文："6 hours ago" */
+  age?: string;
+  /** 发布时刻 */
+  postedAt?: number;
+  /** 标题的简体中文译名（大模型译的） */
+  titleZh?: string;
 }
 
 /** 按钮文字、页脚之类：长得再像标题也不是文章 */
@@ -253,6 +267,7 @@ const isPositive = (x: unknown): x is number => typeof x === 'number' && Number.
 export function sanitizeArticle(raw: unknown): EmailArticle | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const r = raw as Record<string, unknown>;
+  if (r.hnId !== undefined) return sanitizeHnArticle(r);
   const canon = canonicalArticleUrl(r.url);
   const title = cleanText(r.title, EMAIL.titleMaxChars);
   if (!canon || !title) return undefined;
@@ -380,6 +395,8 @@ export interface EmailVerdict {
   summary: string;
   /** 只在"值得精读"是 0 篇时有：为什么一篇都没有 */
   whyNone?: string;
+  /** 精读建议：先看哪几篇、为什么（只有 HN 的条目列表有，DECISIONS §157） */
+  advice?: string;
   at: number;
   model: string;
 }
@@ -393,13 +410,14 @@ export function verdictKey(rows: readonly EmailRow[]): string {
   return hashString(parts.sort().join('|'));
 }
 
-/** 大模型的回答：总体结论要有；"值得精读"是 0 篇时必须说明原因，缺了算没写好（不拿别的话顶替） */
-export function parseVerdict(value: unknown, needWhy: boolean): { summary: string; whyNone?: string } | undefined {
-  const r = value as { summary?: unknown; whyNone?: unknown } | undefined;
+/** 大模型的回答：总体结论要有；"值得精读"是 0 篇时必须说明原因，HN 的列表必须有精读建议，缺了算没写好（不拿别的话顶替） */
+export function parseVerdict(value: unknown, needWhy: boolean, needAdvice = false): { summary: string; whyNone?: string; advice?: string } | undefined {
+  const r = value as { summary?: unknown; whyNone?: unknown; advice?: unknown } | undefined;
   const summary = cleanText(r?.summary, EMAIL.verdictMaxChars);
   const whyNone = cleanText(r?.whyNone, EMAIL.verdictMaxChars);
-  if (!summary || (needWhy && !whyNone)) return undefined;
-  return { summary, ...(needWhy ? { whyNone } : {}) };
+  const advice = cleanText(r?.advice, EMAIL.verdictMaxChars);
+  if (!summary || (needWhy && !whyNone) || (needAdvice && !advice)) return undefined;
+  return { summary, ...(needWhy ? { whyNone } : {}), ...(needAdvice ? { advice } : {}) };
 }
 
 // ── 收藏与标签（结构与小红书的笔记收藏一样：id / 标题 / 链接 / 作者 / 收藏时间 / 标签）──
@@ -483,12 +501,12 @@ export function emailTagCounts(state: EmailState): TagCount[] {
   return countTags(Object.values(state.articles));
 }
 
-/** 收藏列表：按标签、关键词（标题、作者、刊物、标签）筛选，最近收藏的在前 */
+/** 收藏列表：按标签、关键词（标题、译名、作者、刊物、标签）筛选，最近收藏的在前 */
 export function filterEmail(state: EmailState, f: { tag?: string; q?: string }): EmailSavedArticle[] {
   const q = f.q?.trim().toLocaleLowerCase() ?? '';
   const tag = f.tag ? tagKey(f.tag) : undefined;
   return Object.values(state.articles)
     .filter((a) => !tag || a.tags.some((t) => tagKey(t) === tag))
-    .filter((a) => !q || [a.title, a.author ?? '', a.publication ?? '', ...a.tags].some((s) => s.toLocaleLowerCase().includes(q)))
+    .filter((a) => !q || [a.title, a.titleZh ?? '', a.author ?? '', a.publication ?? '', ...a.tags].some((s) => s.toLocaleLowerCase().includes(q)))
     .sort((a, b) => b.savedAt - a.savedAt);
 }
