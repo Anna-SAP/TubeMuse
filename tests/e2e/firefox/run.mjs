@@ -1258,6 +1258,7 @@ try {
   check(cloudMine()[0].doc.cells['video/BV1xx411c7mD'][0].v === null && (await cloudHave()).length === 1, '在 Firefox 里删掉的，几秒后自动传上去、留着"删了"的记号');
   await b.switchTo(handles.panel);
   await tapText('文章', '[role=tab]');
+  await b.waitFor(`document.querySelector('[data-testid=email-mode-saved]')`, { what: '「文章」页画好' });
   await tap('[data-testid=email-mode-saved]');
   const cloudRow = `[...document.querySelectorAll('[data-testid=email-saved-item]')].find((e) => e.textContent.includes('Synced from Comet'))`;
   await b.waitFor(`!!(${cloudRow})`, { what: 'Comet 上收藏的文章出现在「文章」的收藏里' });
