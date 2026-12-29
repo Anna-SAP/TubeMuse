@@ -136,7 +136,7 @@ export async function cloudSync(t) {
   await now(b);
   await now(options);
   check((await until(same)) && V1 in (await videos(sw2)) && !(V2 in (await videos(sw))), `恢复后两边的改动都在：${Object.keys(await videos(sw)).join('、')}`);
-  check((await options.getByTestId('cloud-error').count()) === 0, '成功后失败原因收走');
+  check((await options.getByTestId('cloud-error').count()) === 0 && (await options.getByTestId('cloud-top-why').count()) === 0, '成功后失败原因收走，标题栏里的"没同步成"也收走');
 
   console.log('\n[跨浏览器同步：换了 Google 账号先停下，不把前一个账号的数据传过去]');
   driveMode.account = 'other';

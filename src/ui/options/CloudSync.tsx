@@ -31,6 +31,8 @@ export function CloudNow({ onError }: { onError: (e: AppError | undefined) => vo
     const timer = setTimeout(() => setDone(false), DONE_MS);
     return () => clearTimeout(timer);
   }, [done]);
+  // 后来又同步成了（自动的，或者在下面那一节里点的）：不再写着"没同步成"
+  useEffect(() => setFailed(false), [st?.lastOkAt]);
   if (!st?.enabled) return null;
   const running = busy || isRunning(st);
   const problem = st.other ? '同步停下了' : !running && (failed || st.error) ? '没同步成' : undefined;
