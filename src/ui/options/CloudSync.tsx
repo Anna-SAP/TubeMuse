@@ -6,12 +6,70 @@ import { useEffect, useState } from 'preact/hooks';
 import type { AppError } from '../../services/errors';
 import { formatDateTime } from '../../core/time';
 import { sendCloudOp, type CloudOp } from '../../services/cloud-sync-service';
-import { stores } from '../../services/repo';
+import { stores, type CloudSyncState } from '../../services/repo';
 import { appCtx, asAppError, requestYouTubeConnect, useStore } from '../shared/app';
 import { ErrorBox, Notice, Spinner } from '../shared/components';
 
 /** 正在同步的标记最多信这么久：后台中途被关掉时它不会自己清 */
 const RUNNING_MAX_MS = 180_000;
+const isRunning = (st: CloudSyncState): boolean => st.runningAt !== undefined && Date.now() - st.runningAt < RUNNING_MAX_MS;
+
+/** 做完以后按钮上写"已同步"写多久 */
+const DONE_MS = 2500;
+
+/**
+ * 标题栏里的「立即同步」（DECISIONS §155）：和下面那一节里的按钮发同一条消息、看同一份状态，标题栏吸顶，翻到哪儿都点得到。
+ * 没开启同步时不出现；没成功、或停下来等你选时，旁边写一句，点了到那一节看原因。
+ */
+export function CloudNow({ onError }: { onError: (e: AppError | undefined) => void }) {
+  const st = useStore(stores.cloudSync);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [done, setDone] = useState(false);
+  useEffect(() => {
+    if (!done) return;
+    const timer = setTimeout(() => setDone(false), DONE_MS);
+    return () => clearTimeout(timer);
+  }, [done]);
+  // 后来又同步成了（自动的，或者在下面那一节里点的）：不再写着"没同步成"
+  useEffect(() => setFailed(false), [st?.lastOkAt]);
+  if (!st?.enabled) return null;
+  const running = busy || isRunning(st);
+  const problem = st.other ? '同步停下了' : !running && (failed || st.error) ? '没同步成' : undefined;
+  const sync = async (): Promise<void> => {
+    setBusy(true);
+    setDone(false);
+    setFailed(false);
+    onError(undefined);
+    try {
+      await sendCloudOp({ op: 'sync' });
+      setDone(true);
+    } catch (e) {
+      setFailed(true);
+      onError(await asAppError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  /** 后台没应答的，原因写在页顶；别的都在「跨浏览器同步」那一节里 */
+  const why = (): void => {
+    const section = document.getElementById('cloud');
+    const bar = document.querySelector<HTMLElement>('.options > .top');
+    window.scrollTo({ top: failed && !st.error ? 0 : window.scrollY + (section?.getBoundingClientRect().top ?? 0) - (bar?.offsetHeight ?? 0) - 8 });
+  };
+  return (
+    <div class="top-sync">
+      {problem && (
+        <button class="btn link small warn-text" title="点一下，看原因和怎么办" data-testid="cloud-top-why" onClick={why}>
+          {problem}
+        </button>
+      )}
+      <button class="btn" disabled={running || !!st.other} data-testid="cloud-now-top" onClick={() => void sync()}>
+        {running ? '正在同步…' : done && !problem ? '已同步' : '立即同步'}
+      </button>
+    </div>
+  );
+}
 
 export function CloudSync() {
   const st = useStore(stores.cloudSync);
@@ -39,7 +97,7 @@ export function CloudSync() {
     }
   };
   const send = (op: CloudOp): Promise<void> => act(() => sendCloudOp(op));
-  const running = busy || (st.runningAt !== undefined && Date.now() - st.runningAt < RUNNING_MAX_MS);
+  const running = busy || isRunning(st);
   const who = (a: { email: string; name: string } | undefined): string => (a ? a.email || a.name || '（Google 没有给出邮箱）' : '');
   const clashes = Object.values(notes ?? {}).flatMap((n) => n?.clashes ?? []);
   const hidden = Object.values(notes ?? {}).reduce((n, x) => n + (x?.hidden ?? 0), 0);

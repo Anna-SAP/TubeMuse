@@ -11,7 +11,7 @@ import { downloadLanguagePack, type LocalAvailability } from '../../services/loc
 import { taskModel, taskTypicalUsd } from '../../services/llm-factory';
 import { stores, type Settings } from '../../services/repo';
 import { appCtx, useStore } from '../shared/app';
-import { XGlossary } from './XGlossary';
+import { GlossaryHome } from './OptionsPage';
 
 type XContextSettings = Settings['xContext'];
 
@@ -74,7 +74,7 @@ export function XHoverTranslate({ settings: all, update }: { settings: Settings;
       )}
       <label class="inline">
         <input type="checkbox" data-testid="xtranslate-highlight" checked={settings.highlightTerms} disabled={off} onChange={(e) => update({ highlightTerms: e.currentTarget.checked })} />
-        高亮术语（译文里按下面的术语表换上的译法加浅黄底色；没换成的不加，照旧在浮层下面写明；「存为 PNG」存下来的图也跟着这个开关）
+        高亮术语（译文里按术语表换上的译法加浅黄底色；没换成的不加，照旧在浮层下面写明；「存为 PNG」存下来的图也跟着这个开关）
       </label>
       <label class="inline">
         <input type="checkbox" data-testid="xtranslate-slang" checked={settings.slangHint} disabled={off} onChange={(e) => update({ slangHint: e.currentTarget.checked })} />
@@ -84,7 +84,7 @@ export function XHoverTranslate({ settings: all, update }: { settings: Settings;
         看三样：原文里有没有常见英语俚语（约 {X_SLANG_SEEDS.length} 个，banger、slaps、goes hard 之类；fire、mid 这种平常有本义的词，前后文像俚语才算）；普通词是不是原样没译、或被按发音译成了生造的词；很短的帖子译得是不是离谱。宁可漏掉也不乱报，已经在术语表里的词不提醒。判定在本机，不发请求。
         每个可疑词有两个按钮：「查 UD」在新标签页打开 Urban Dictionary 的词条，网址里只有这个词；「解释」把这条帖子和页面上读得到的上下文（和「解读」同一份）发给解读用的大模型（现在是上面写着的那个），花费记在"AI $"里，受每日预算约束，浮层里写明这次花了多少。都只在你点的时候才发生。解释里的推荐译法点「存进术语表」才会存。
       </p>
-      <XGlossary to={settings.translateTo} />
+      <GlossaryHome to={settings.translateTo} />
     </div>
   );
 }

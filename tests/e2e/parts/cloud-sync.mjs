@@ -62,10 +62,12 @@ export async function cloudSync(t) {
   await write(sw2, { ...video(V1, '学习'), ...video(V3) });
   const asked = requests.filter((r) => r.path === '/oauth/authorize').length;
   await options.bringToFront();
+  check((await options.getByTestId('cloud-now-top').count()) === 0, '没开启同步时，标题栏里没有「立即同步」（DECISIONS §155）');
   // 置顶只在这个浏览器里（DECISIONS §154）：下面来回同步之后，那一边还是默认的
   await options.getByTestId('pin-email').click();
   await options.locator('[data-testid="pin-email"][aria-pressed="true"]').waitFor({ timeout: 3000 });
   await options.getByTestId('cloud-enable').click();
+  const topNow = options.getByTestId('cloud-now-top');
   check(await synced(options), `开启后显示"已同步"：${await options.getByTestId('cloud-status').textContent()}`);
   const auth = requests.filter((r) => r.path === '/oauth/authorize').slice(asked);
   check(auth.length === 1 && auth[0]?.query.scope === `${YT_SCOPE} ${DRIVE_SCOPE}` && !('include_granted_scopes' in (auth[0]?.query ?? {})), `开启时才多申请一项 drive.appdata：${auth[0]?.query.scope}`);
@@ -82,6 +84,23 @@ export async function cloudSync(t) {
 
   console.log('\n[跨浏览器同步：改了自动传；删除传得过去、不会被另一边带回来]');
   let from = drive().length;
+  // 翻到页尾再点标题栏里的「立即同步」：在标题那一行、点得到、真的同步了一次
+  await options.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  const row = await options.evaluate(() => {
+    const y = (/** @type {string} */ s) => {
+      const r = /** @type {HTMLElement} */ (document.querySelector(s)).getBoundingClientRect();
+      return (r.top + r.bottom) / 2;
+    };
+    return { title: y('.options > .top .brand'), button: y('[data-testid="cloud-now-top"]'), wide: document.documentElement.scrollWidth - innerWidth };
+  });
+  const lastOk = () => sw.evaluate(async () => /** @type {any} */ ((await /** @type {any} */ (globalThis).chrome.storage.local.get('cloudSync')).cloudSync).lastOkAt);
+  const okBefore = await lastOk();
+  await topNow.click();
+  check((await until(async () => (await lastOk()) > okBefore)) && drive().length > from && Math.abs(row.title - row.button) < 6 && row.wide <= 0, `标题栏里的「立即同步」和「TubeMuse 设置」同一行，页尾也点得到，同步了一次（${drive().length - from} 个请求）`);
+  check(await until(async () => (await topNow.textContent()) === '已同步') && (await until(async () => (await topNow.textContent()) === '立即同步')), '做完写一下"已同步"，再变回来');
+  await options.evaluate(() => window.scrollTo(0, 0));
+  await options.screenshot({ path: join(shots, 'cloud-top.png') });
+  from = drive().length;
   await write(sw, { ...(await videos(sw)), ...video(V4, '自动传的') });
   check(await until(async () => wrote(from) > 0), '存了一条，不用点任何按钮，几秒后自动传上去');
   await now(b);
@@ -96,13 +115,17 @@ export async function cloudSync(t) {
   check(!(V1 in (await videos(sw2))), '再来回同步也没有活过来');
 
   const pinsOf = async (/** @type {Worker} */ w) => /** @type {any} */ (await w.evaluate(() => /** @type {any} */ (globalThis).chrome.storage.local.get('optionPins'))).optionPins;
-  check((await pinsOf(sw))?.at(-1) === 'email' && (await pinsOf(sw2)) === undefined && !requests.some((r) => r.body.includes('optionPins')), '设置页的置顶没有跟着同步走');
+  check((await pinsOf(sw))?.ids.at(-1) === 'email' && (await pinsOf(sw2)) === undefined && !requests.some((r) => r.body.includes('optionPins')), '设置页的置顶没有跟着同步走');
 
   console.log('\n[跨浏览器同步：没连上时各改各的，恢复后都在；失败说得清原因]');
   driveMode.api = 'off';
   await write(sw, { ...(await videos(sw)), ...video(V1, '又收回来') });
   await now(options);
   const failed = (await options.getByTestId('cloud-error').textContent()) ?? '';
+  await options.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await options.getByTestId('cloud-top-why').click();
+  const cause = await options.evaluate(() => ({ bar: document.querySelector('.options > .top')?.getBoundingClientRect().bottom ?? NaN, top: document.getElementById('cloud')?.getBoundingClientRect().top ?? NaN }));
+  check((await options.getByTestId('cloud-top-why').textContent()) === '没同步成' && cause.top >= cause.bar && cause.top < cause.bar + 30, `没成功时标题栏里写"没同步成"，点它就到写着原因的那一节（${Math.round(cause.top)} / ${Math.round(cause.bar)}）`);
   check(failed.includes('还没有启用 Google Drive API') && failed.includes('启用'), `Drive API 没启用时写明去哪里启用：${failed.slice(0, 80)}…`);
   check(V1 in (await videos(sw)), '同步不成时本机照样存得上');
   const { [V2]: _gone2, ...left2 } = await videos(sw2);
@@ -113,7 +136,7 @@ export async function cloudSync(t) {
   await now(b);
   await now(options);
   check((await until(same)) && V1 in (await videos(sw2)) && !(V2 in (await videos(sw))), `恢复后两边的改动都在：${Object.keys(await videos(sw)).join('、')}`);
-  check((await options.getByTestId('cloud-error').count()) === 0, '成功后失败原因收走');
+  check((await options.getByTestId('cloud-error').count()) === 0 && (await options.getByTestId('cloud-top-why').count()) === 0, '成功后失败原因收走，标题栏里的"没同步成"也收走');
 
   console.log('\n[跨浏览器同步：换了 Google 账号先停下，不把前一个账号的数据传过去]');
   driveMode.account = 'other';

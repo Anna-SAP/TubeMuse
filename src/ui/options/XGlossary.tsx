@@ -4,6 +4,7 @@
 // 格子里正在打、还没存的字，表怎么重画都留着；这时那个词在别处删掉了，那一行也先留着（DECISIONS §152）。
 // 从浮层的「现有术语」过来时（网址 # 后面是 x-glossary-open，见 DECISIONS §141），打开就停在这里，光标在"原文词"格子里。
 
+import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { X_GLOSSARY } from '../../config/defaults';
 import { X_GLOSSARY_MSG, buildGlossaryFile, effectiveTerms, importGlossary, removeTerm, restoreSeeds, setTerm, termKey, touchedSeeds, type XGlossaryState, type XTerm } from '../../core/x-glossary';
@@ -98,7 +99,8 @@ function landOn(title: HTMLElement): () => void {
   return stop;
 }
 
-export function XGlossary({ to }: { to: string }) {
+/** pin：标题旁的图钉。它能单独移到页面最上面（DECISIONS §155），挪的办法在 OptionsPage.tsx */
+export function XGlossary({ to, pin }: { to: string; pin?: ComponentChildren }) {
   const state = useStore(stores.xGlossary);
   const sync = useStore(stores.xGlossarySync);
   const cloud = useStore(stores.cloudSync);
@@ -240,16 +242,19 @@ export function XGlossary({ to }: { to: string }) {
 
   return (
     <div data-testid="xglossary">
-      <h4 ref={titleRef}>
-        术语表{' '}
-        <span class="muted small" data-testid="xglossary-count">
-          共 {terms.length} 条
-        </span>
-      </h4>
+      <div class="section-head">
+        <h4 ref={titleRef}>
+          术语表{' '}
+          <span class="muted small" data-testid="xglossary-count">
+            共 {terms.length} 条
+          </span>
+        </h4>
+        {pin}
+      </div>
       <p class="muted small" data-testid="xglossary-note">
         帖子里出现左边的词，译文就用右边的译法；译法填得和原文一样，就是保留原文不译。整词匹配，不分大小写，英文复数也认（填 agent，agents 也算，management 不算）；几个词叠在一起时长的优先。填 US 这样的词会连 us 一起套上，要留意。链接、@提及、话题标签里的字不碰。译完核对不过时，那一行用普通译文，浮层里会写明哪个词没换成。只用在悬停翻译上，「解读」和「作者背景」不受影响。
         {to !== X_GLOSSARY.seedTo && `预置术语是简体中文的译法，译成${lang}时不用；`}
-        这里列的是译成<strong>{lang}</strong>时用的，换了"译成"就是另一张表。
+        这里列的是译成<strong>{lang}</strong>时用的，换了第 25 节的"译成"就是另一张表。
       </p>
       <div class="row wrap">
         <input class="input" aria-label="原文词" placeholder="原文词，例如 LLM" maxLength={X_GLOSSARY.maxTermChars} data-testid="xglossary-source" ref={sourceRef} value={source} onInput={(e) => setSource(e.currentTarget.value)} />
