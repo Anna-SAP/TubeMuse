@@ -508,6 +508,11 @@ export async function sendCloudOp(op: CloudOp): Promise<void> {
   throw new AppError(r.error.kind, r.error.message, r.error.hint);
 }
 
+/** 正在同步的标记最多信这么久：后台中途被关掉时它不会自己清 */
+const RUNNING_MAX_MS = 180_000;
+/** 是不是正在同步：设置页第 26 节和侧边栏顶上的按钮用同一个判断 */
+export const isCloudRunning = (s: CloudSyncState): boolean => s.runningAt !== undefined && Date.now() - s.runningAt < RUNNING_MAX_MS;
+
 /** 侧边栏要不要提醒你：只在需要你动手时 */
 export function cloudNeedsYou(s: CloudSyncState): { message: string; hint?: string } | undefined {
   if (!s.enabled) return undefined;

@@ -1196,19 +1196,31 @@ try {
   });
   const cloudBefore = await b.run(`return (await browser.storage.local.get('bili')).bili ?? null;`);
   await b.run(`await browser.storage.local.set({ bili: { videos: { [args[0].bvid]: args[0] } } });`, [cloudVideo('BV1GJ411x7h7')]);
-  check(!(await b.exec(`return !!document.querySelector('[data-testid=cloud-now-top]');`)), '没开启同步时，标题栏里没有「立即同步」（DECISIONS §155）');
+  check((await b.exec(`return document.querySelectorAll('.options > .top button').length;`)) === 0, '设置页标题栏里没有「立即同步」了（DECISIONS §156）');
+  await b.switchTo(handles.panel);
+  await b.waitFor(`document.querySelector('[data-testid=today]')`, { what: '侧边栏页面画好' });
+  check(!(await b.exec(`return !!document.querySelector('[data-testid=sync-now]');`)), '没开启同步时，侧边栏顶上没有「立即同步」和时间');
+  await b.switchTo(handles.options);
   await tap('[data-testid=cloud-enable]');
   await b.waitFor(`document.querySelector('[data-testid=cloud-status]').textContent === '已同步'`, { timeout: 30_000, what: '同步状态变成"已同步"' });
   const cloudHave = () => b.run(`return Object.keys((await browser.storage.local.get('bili')).bili.videos).sort();`);
   const cloudUi = await b.exec(`const q = (id) => document.querySelector('[data-testid=' + id + ']')?.textContent ?? ''; return { account: q('cloud-account'), ok: q('cloud-last-ok'), browsers: q('cloud-browsers') };`);
   check(JSON.stringify(await cloudHave()) === JSON.stringify(['BV1GJ411x7h7', 'BV1xx411c7mD']), 'Comet 传上去的收到了，自己的也在');
   check(cloudUi.account === 'anna@example.com' && !cloudUi.ok.includes('还没有') && cloudUi.browsers.includes('Comet'), `写明账号、最近成功时间、一起同步的浏览器：${JSON.stringify(cloudUi)}`);
-  // 标题栏里的「立即同步」：和「TubeMuse 设置」同一行，点了真的同步一次
-  const topRow = await b.exec(`const mid = (css) => { const r = document.querySelector(css).getBoundingClientRect(); return (r.top + r.bottom) / 2; }; return Math.abs(mid('.options > .top .brand') - mid('[data-testid=cloud-now-top]'));`);
-  check(topRow < 6, `标题栏里的「立即同步」和标题同一行：差 ${topRow} 像素`);
-  await tap('[data-testid=cloud-now-top]');
-  await b.waitFor(`document.querySelector('[data-testid=cloud-now-top]').textContent === '已同步'`, { timeout: 30_000, what: '标题栏的按钮写一下"已同步"' });
-  await b.waitFor(`document.querySelector('[data-testid=cloud-now-top]').textContent === '立即同步'`, { what: '过一会儿变回"立即同步"' });
+  // 侧边栏顶上的「立即同步」和最后同步时间（DECISIONS §156）：点了真的同步一次，时间不用重开就变
+  const okAt = () => b.run(`return (await browser.storage.local.get('cloudSync')).cloudSync.lastOkAt;`);
+  const okOld = (await okAt()) - 86_400_000;
+  await b.run(`const { cloudSync } = await browser.storage.local.get('cloudSync'); await browser.storage.local.set({ cloudSync: { ...cloudSync, lastOkAt: args[0] } });`, [okOld]);
+  await b.switchTo(handles.panel);
+  const atSide = `const d = new Date(arguments[0]); const two = (n) => String(n).padStart(2, '0'); const want = d.getFullYear() + '/' + two(d.getMonth() + 1) + '/' + two(d.getDate()) + ' ' + two(d.getHours()) + ':' + two(d.getMinutes()); return document.querySelector('[data-testid=sync-now-at]')?.textContent === want && want;`;
+  const sideOld = await b.waitFor(atSide, { args: [okOld], what: '侧边栏顶上写着存下的最后同步时间' });
+  await tap('[data-testid=sync-now-btn]');
+  await b.waitFor(`document.querySelector('[data-testid=sync-now-btn]').textContent === '已同步'`, { timeout: 30_000, what: '侧边栏顶上的按钮写一下"已同步"' });
+  const okNew = await okAt();
+  const sideNew = await b.waitFor(atSide, { args: [okNew], what: '侧边栏顶上的时间跟着变' });
+  check(okNew > okOld && sideNew !== sideOld, `侧边栏顶上的「立即同步」：同步了一次，时间从 ${sideOld} 变成 ${sideNew}，没有重开`);
+  await b.waitFor(`document.querySelector('[data-testid=sync-now-btn]').textContent === '立即同步'`, { what: '过一会儿变回"立即同步"' });
+  await b.switchTo(handles.options);
   const cloudMine = () => driveFiles('anna').filter((f) => f.name.startsWith('tubemuse-sync.bili.') && !f.name.includes('comet1')).map((f) => JSON.parse(f.text));
   check(cloudMine().length === 1 && cloudMine()[0].label === 'Firefox' && !!cloudMine()[0].doc.cells['video/BV1GJ411x7h7'], '自己的那份传成了单独一个文件，署名 Firefox');
   await b.run(`await browser.storage.local.set({ bili: { videos: { [args[0].bvid]: args[0] } } });`, [cloudVideo('BV1GJ411x7h7')]);
@@ -2024,6 +2036,14 @@ try {
   await setSidebarWidth(760);
   const wide = await waitInSidebar((v, bar) => !!v && v.width > 700 && bar.clipped === false && v.line === null);
   check(wide.bar.clipped === false && wide.v?.line === null, `侧边栏宽（${wide.v?.width}px）、标题栏放得下时：页面里不重复显示`);
+  // 真的侧边栏里、日期在标题栏里时：页面第一行只有「立即同步」和时间，靠右（DECISIONS §156）。只改状态，不发请求
+  const cloudWas = await b.run(`return (await browser.storage.local.get('cloudSync')).cloudSync ?? null;`);
+  await b.run(`await browser.storage.local.set({ cloudSync: { enabled: true, account: { id: 'anna', email: 'anna@example.com', name: '' }, dev: 'sidetest', runningAt: Date.now() } });`);
+  const sideRow = () => b.exec(`const v = browser.extension.getViews({ type: 'sidebar' })[0]; const el = v?.document.querySelector('[data-testid=sync-now]'); if (!el) return null; const r = el.getBoundingClientRect(); return { text: el.textContent, top: r.top, right: v.document.documentElement.clientWidth - r.right, day: !!v.document.querySelector('[data-testid=today]'), above: r.bottom <= v.document.querySelector('.brand').getBoundingClientRect().top };`);
+  let row = await sideRow();
+  for (const end = Date.now() + 8000; !row && Date.now() < end; row = await sideRow()) await sleep(200);
+  check(row?.text === '尚未同步正在同步…' && row.top < 12 && row.right < 14 && !row.day && row.above, `真的侧边栏里：标题栏正下方第一行、最右边，还没成功过写"尚未同步"（${JSON.stringify(row)}）`);
+  await b.run(`if (args[0]) await browser.storage.local.set({ cloudSync: args[0] }); else await browser.storage.local.remove('cloudSync');`, [cloudWas]);
   check((await text('[data-testid=today]')) === titleLine, '把侧边栏页面当普通标签页打开时（不在侧边栏里）：日期显示在页面顶部');
   // 侧边栏关上后页面改不回标题（Firefox 不处理卸载时发出的调用）：后台在零点的闹钟和例行检查时改回去
   const alarmAt = await b.run(`return (await browser.alarms.get('tubemuse-today-title'))?.scheduledTime ?? 0;`);
