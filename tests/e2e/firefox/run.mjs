@@ -1343,6 +1343,8 @@ try {
     await b.exec(`return { after: document.getElementById('xcontext').previousElementSibling.id, draft: document.querySelector('[data-testid=xglossary-source]').value, list: document.querySelector('.xglossary-list').scrollTop };`)
   );
   check(pinKept.after === 'musechats' && pinKept.draft === '打到一半' && pinKept.list === 60, `取消：第 25 节回到第 24 节后面，术语表里没存的字、滚到哪儿都还在（${JSON.stringify(pinKept)}）`);
+  // 后台标签页里空格键按不动按钮，先切到前台（和上面术语表里按 Tab 一样）
+  await b.switchTo(handles.options, true);
   await pinSpot('suno');
   await b.type('[data-testid=pin-suno]', ' ', false);
   await pinsAre(['cloud', 'bili', 'suno', 'llm']);
