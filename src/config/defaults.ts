@@ -1343,6 +1343,9 @@ export interface XSeedTerm {
   not?: { before?: RegExp; after?: RegExp };
 }
 
+/** 设置页的置顶（DECISIONS §154）：没选过时置顶「26. 跨浏览器同步」和术语表所在的「25. X 上下文解读」，写的是各节的锚点 id */
+export const OPTION_PINS = { defaults: ['cloud', 'xcontext'] } as const;
+
 /** 悬停翻译的术语表（DECISIONS §135） */
 export const X_GLOSSARY = {
   /** 预置的 AI 圈术语是简体中文的译法，只在"译成简体中文"时用 */

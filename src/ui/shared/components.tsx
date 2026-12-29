@@ -8,6 +8,17 @@ import { AppError } from '../../services/errors';
 import { attemptView } from '../../services/auth-service';
 import type { AuthAttempt } from '../../services/repo';
 
+/** 图钉：固定导航栏、设置页的置顶共用。on 时填实，样式里再立直（.pin-btn） */
+export function PinIcon({ on }: { on: boolean }) {
+  return (
+    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M8 3h8" />
+      <path d="M10 3v6l-3 4h10l-3-4V3" fill={on ? 'currentColor' : 'none'} />
+      <path d="M12 13v8" />
+    </svg>
+  );
+}
+
 export function ErrorBox({ error, onClose }: { error: AppError; onClose?: () => void }) {
   return (
     <div class="notice notice-error" role="alert">

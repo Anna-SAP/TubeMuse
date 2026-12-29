@@ -62,6 +62,9 @@ export async function cloudSync(t) {
   await write(sw2, { ...video(V1, '学习'), ...video(V3) });
   const asked = requests.filter((r) => r.path === '/oauth/authorize').length;
   await options.bringToFront();
+  // 置顶只在这个浏览器里（DECISIONS §154）：下面来回同步之后，那一边还是默认的
+  await options.getByTestId('pin-email').click();
+  await options.locator('[data-testid="pin-email"][aria-pressed="true"]').waitFor({ timeout: 3000 });
   await options.getByTestId('cloud-enable').click();
   check(await synced(options), `开启后显示"已同步"：${await options.getByTestId('cloud-status').textContent()}`);
   const auth = requests.filter((r) => r.path === '/oauth/authorize').slice(asked);
@@ -91,6 +94,9 @@ export async function cloudSync(t) {
   await now(options);
   await now(b);
   check(!(V1 in (await videos(sw2))), '再来回同步也没有活过来');
+
+  const pinsOf = async (/** @type {Worker} */ w) => /** @type {any} */ (await w.evaluate(() => /** @type {any} */ (globalThis).chrome.storage.local.get('optionPins'))).optionPins;
+  check((await pinsOf(sw))?.at(-1) === 'email' && (await pinsOf(sw2)) === undefined && !requests.some((r) => r.body.includes('optionPins')), '设置页的置顶没有跟着同步走');
 
   console.log('\n[跨浏览器同步：没连上时各改各的，恢复后都在；失败说得清原因]');
   driveMode.api = 'off';

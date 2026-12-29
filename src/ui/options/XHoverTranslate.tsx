@@ -113,7 +113,7 @@ function ByLlm({ settings, off, update }: { settings: Settings; off: boolean; up
       </p>
       {on && keyless && (
         <p class="warn-text small" data-testid="xtranslate-llm-key">
-          还没有填 {name} API Key：在上面"1. 大模型"填好才译得出来。
+          还没有填 {name} API Key：在"1. 大模型"填好才译得出来。
         </p>
       )}
     </>

@@ -5,7 +5,7 @@ import { stores } from '../../services/repo';
 import type { AppError } from '../../services/errors';
 import { attemptView } from '../../services/auth-service';
 import { appCtx, asAppError, requestYouTubeConnect, useQuota, useStore, useLlmSpend, useSubtitleSpend, useXSpend } from '../shared/app';
-import { AuthAttemptNote, ErrorBox, Notice, QuotaMeter, QuotaWarning } from '../shared/components';
+import { AuthAttemptNote, ErrorBox, Notice, PinIcon, QuotaMeter, QuotaWarning } from '../shared/components';
 import { ChangesView } from './ChangesView';
 import { FindView } from './FindView';
 import { ProfileView } from './ProfileView';
@@ -184,16 +184,6 @@ function useStoryRequest(onRequest: (r: StoryRequest) => void) {
     chrome.storage.onChanged.addListener(onChanged);
     return () => chrome.storage.onChanged.removeListener(onChanged);
   }, []);
-}
-
-function PinIcon({ on }: { on: boolean }) {
-  return (
-    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M8 3h8" />
-      <path d="M10 3v6l-3 4h10l-3-4V3" fill={on ? 'currentColor' : 'none'} />
-      <path d="M12 13v8" />
-    </svg>
-  );
 }
 
 function App({ initialZoom }: { initialZoom: number }) {
