@@ -1319,6 +1319,51 @@ try {
   check(((await text('#voice')) ?? '').includes('只在本机进行') && !((await text('#voice')) ?? '').includes('云端语音服务'), '"语音"一节写明 Firefox 只在本机识别');
   check(((await text('#egress')) ?? '').includes('extensions.allizom.org') && !((await text('#egress')) ?? '').includes('chromiumapp.org'), '网络说明里的授权回跳域名是 extensions.allizom.org');
 
+  console.log('\n[设置页的置顶（DECISIONS §154）：默认两节、挪动时不丢东西、刷新后还在]');
+  const pinOrder = () => b.exec(`return [...document.querySelectorAll('.options > section')].map((s) => s.id);`);
+  const pinsAre = (/** @type {string[]} */ ids) =>
+    b.waitFor(`return [...document.querySelectorAll('.options > section')].slice(0, arguments[0].length).map((s) => s.id).join() === arguments[0].join();`, { args: [ids], timeout: 5000, what: `从上到下先是 ${ids.join('、')}` });
+  /** 把一节滚到离顶 300 像素，记下它和下面那一节 */
+  const pinSpot = (/** @type {string} */ id) =>
+    b.exec(`const el = document.getElementById(arguments[0]); scrollBy(0, el.getBoundingClientRect().top - 300); return { top: el.getBoundingClientRect().top, next: el.nextElementSibling.id };`, [id]);
+  const pinTop = (/** @type {string} */ id) => b.exec(`return document.getElementById(arguments[0]).getBoundingClientRect().top;`, [id]);
+  const pinStart = /** @type {string[]} */ (await pinOrder());
+  check(pinStart.slice(0, 3).join() === 'cloud,xcontext,llm' && new Set(pinStart).size === pinStart.length && pinStart.length >= 27, `没选过：跨浏览器同步、术语表那一节在最上面，每节一份（共 ${pinStart.length} 节）`);
+  await b.screenshot(join(shots, 'option-pins.png'));
+  await b.exec(`const i = document.querySelector('[data-testid=xglossary-source]'); i.value = '打到一半'; i.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('.xglossary-list').scrollTop = 60; return true;`);
+  const pinWas = /** @type {{ top: number; next: string }} */ (await pinSpot('bili'));
+  await b.click('[data-testid=pin-bili]');
+  await pinsAre(['cloud', 'xcontext', 'bili', 'llm']);
+  const pinJump = Math.abs(Number(await pinTop(pinWas.next)) - pinWas.top);
+  check(pinJump < 2, `点图钉：排在已经置顶的后面；下一节接在原来的地方，页面不跳（差 ${pinJump.toFixed(1)} 像素）`);
+  await pinSpot('xcontext');
+  await b.click('[data-testid=pin-xcontext]');
+  await pinsAre(['cloud', 'bili', 'llm']);
+  const pinKept = /** @type {{ after: string; draft: string; list: number }} */ (
+    await b.exec(`return { after: document.getElementById('xcontext').previousElementSibling.id, draft: document.querySelector('[data-testid=xglossary-source]').value, list: document.querySelector('.xglossary-list').scrollTop };`)
+  );
+  check(pinKept.after === 'musechats' && pinKept.draft === '打到一半' && pinKept.list === 60, `取消：第 25 节回到第 24 节后面，术语表里没存的字、滚到哪儿都还在（${JSON.stringify(pinKept)}）`);
+  // 后台标签页里空格键按不动按钮，先切到前台（和上面术语表里按 Tab 一样）
+  await b.switchTo(handles.options, true);
+  await pinSpot('suno');
+  await b.type('[data-testid=pin-suno]', ' ', false);
+  await pinsAre(['cloud', 'bili', 'suno', 'llm']);
+  const pinKey = /** @type {{ on: string; seen: boolean }} */ (
+    await b.exec(`const a = document.activeElement; const r = a.getBoundingClientRect(); return { on: a.dataset.testid, seen: r.top >= document.querySelector('.options > .top').getBoundingClientRect().bottom && r.bottom <= innerHeight };`)
+  );
+  check(pinKey.on === 'pin-suno' && pinKey.seen, `键盘按的：光标还在这个图钉上，看得见（${JSON.stringify(pinKey)}）`);
+  await b.goto(`${EXT}/options.html`);
+  await pinsAre(['cloud', 'bili', 'suno', 'llm']);
+  for (const id of ['cloud', 'bili', 'suno']) {
+    await pinSpot(id);
+    await b.click(`[data-testid=pin-${id}]`);
+    await b.waitFor(`document.querySelector('[data-testid=pin-${id}]').getAttribute('aria-pressed') === 'false'`, { what: `取消 ${id}` });
+  }
+  await b.goto(`${EXT}/options.html`);
+  await b.waitFor(`document.querySelector('#egress')`, { what: '设置页' });
+  const pinNone = /** @type {string[]} */ (await pinOrder());
+  check(pinNone[0] === 'llm' && pinNone.slice(-3).join() === 'xcontext,cloud,egress', '刷新后置顶还在；全部取消再刷新，默认的两节没有自己回来');
+
   console.log('\n[自动字幕：浏览器识别——本机模型没准备好时停下说明，不假装在听]');
   await b.switchTo(handles.panel);
   await tapText('字幕', '[role=tab]');

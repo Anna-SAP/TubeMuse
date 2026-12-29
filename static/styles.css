@@ -1026,6 +1026,19 @@ textarea.input {
 .options .top {
   margin-bottom: 4px;
 }
+/* 每一节的标题和旁边的图钉；图钉比字高，用负外边距抵掉，标题那一行和以前一样高 */
+.section-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 0 8px;
+}
+.section-head h2 {
+  margin: 0;
+}
+.section-head .pin-btn {
+  margin: -2px 0;
+}
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));

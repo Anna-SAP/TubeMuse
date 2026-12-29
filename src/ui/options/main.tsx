@@ -2,7 +2,6 @@
 
 import { requestedOrigins } from '../shared/host-access';
 import { render } from 'preact';
-import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { BROWSER_SPEECH_LANGS, DEFAULT_SETTINGS, DRIVE_APPDATA_SCOPE, GOOGLE_OAUTH, GOOGLE_OAUTH_SCOPE, LLM_TASKS, MULTI_CC, MULTI_CC_LANGS, SUBTITLE_LANGS, WEB_SEARCH_USD_PER_CALL, XHS, XYZ_FOLLOW, X_CONTEXT, X_SLANG, type BrowserSpeechLang, type LlmTask, type LlmTier, type SubtitleLang } from '../../config/defaults';
 import { ORIGINAL } from '../../core/multi-captions';
@@ -28,17 +27,9 @@ import { appCtx, asAppError, requestYouTubeConnect, useLlmSpend, useQuota, useSt
 import { AuthAttemptNote, ErrorBox, Notice, QuotaMeter } from '../shared/components';
 import { HostAccessBanner } from '../shared/host-access';
 import { CloudSync } from './CloudSync';
+import { OptionsPage, Section } from './OptionsPage';
 import { XContextDiag } from './XContextDiag';
 import { XHoverTranslate } from './XHoverTranslate';
-
-function Section({ title, children, id }: { title: string; children: ComponentChildren; id?: string }) {
-  return (
-    <section class="panel" id={id}>
-      <h2>{title}</h2>
-      {children}
-    </section>
-  );
-}
 
 function NumField({ label, value, min, max, step = 1, onChange, hint }: { label: string; value: number; min: number; max: number; step?: number; onChange: (v: number) => void; hint?: string }) {
   return (
@@ -263,7 +254,7 @@ function App() {
   const provider = settings.llm.provider;
 
   return (
-    <div class="options">
+    <OptionsPage>
       <header class="top">
         <div class="brand">
           <img src="icons/icon-32.png" alt="" width={20} height={20} /> TubeMuse 设置
@@ -664,9 +655,9 @@ function App() {
         </label>
       </Section>
 
-      <SubtitleSection settings={settings} hasOpenAiKey={!!secrets.openaiApiKey} update={updateSettings} />
+      <SubtitleSection id="subtitles" settings={settings} hasOpenAiKey={!!secrets.openaiApiKey} update={updateSettings} />
 
-      <MultiCaptionSection settings={settings} update={updateSettings} />
+      <MultiCaptionSection id="multicc" settings={settings} update={updateSettings} />
 
       <Section title="14. 片段录制" id="clips">
         <p class="muted small">
@@ -976,7 +967,7 @@ function App() {
           徽章旁边有一个「解读」按钮：只有你点某一条时，才把那一条的正文、作者，和页面上读得到的引用原帖、回复对象、同一作者相邻的帖子发给大模型（花费记在"AI $"里，受每日预算约束），在那条帖子下面显示三项：在回应什么、梗或背景是什么（术语和机制讲清楚）、作者立场是什么（分主张、证据、未经核实的部分）。页面上没有的上下文会注明缺了什么。不随滚动自动解读，不批量解读。解读结果只留在那个标签页里，刷新就没了；想留着就点结果最下面的「存为 PNG」，连同原帖、作者背景和译好的译文存成一张图。
         </p>
         <p class="muted small" data-testid="xcontext-model">
-          解读现在用的模型：<code>{taskModel(settings, 'xContext').model}</code>（在上面"1. 大模型"的"X 帖子解读"那一项里改，可以换成 claude-sonnet-5-6 或 claude-haiku-5-5）。第一次点「解读」思考强度 {X_CONTEXT.effort.first}；结果下面的「重新解读」是深挖：同一个模型、思考强度升到 {X_CONTEXT.effort.deep}，慢一些、贵一些。都不联网核实，结果下面会注明。悬停翻译里疑似俚语的「解释」也用它（思考强度 {X_SLANG.effort}）。
+          解读现在用的模型：<code>{taskModel(settings, 'xContext').model}</code>（在"1. 大模型"的"X 帖子解读"那一项里改，可以换成 claude-sonnet-5-6 或 claude-haiku-5-5）。第一次点「解读」思考强度 {X_CONTEXT.effort.first}；结果下面的「重新解读」是深挖：同一个模型、思考强度升到 {X_CONTEXT.effort.deep}，慢一些、贵一些。都不联网核实，结果下面会注明。悬停翻译里疑似俚语的「解释」也用它（思考强度 {X_SLANG.effort}）。
         </p>
         <p class="muted small">
           页面上的脚本除了下面的"悬停预览原帖"那一种，不发任何网络请求；不点击 X 的任何按钮（不点赞、不关注、不发帖、不点"显示更多"、不展开串帖），不滚动页面，不碰登录状态。帖子链接、互动数据、图片和视频不发给大模型；前三项的解读结果只留在那个标签页的内存里，刷新就没了，不存本机。
@@ -1019,7 +1010,7 @@ function App() {
           ，搜到的网页内容按输入计费），发出去的只有作者的显示名和 @用户名——帖子的正文、链接、互动数据和你的账号都不发。搜到的、引用的网页里没有一条对得上这个 @用户名，或者整次回答里没有一处可以核对的引用时，写"公开资料不足，无法确认其身份与口碑"，不猜；下面附一行诊断（搜了几次和搜索词、返回几个网页、带了几处引用、卡在哪一道），旁边有"重查作者背景"。前三项仍然不联网，两处的小字分开标注。
         </p>
         <p class="muted small" data-testid="xcontext-author-model">
-          作者背景现在用的模型：<code>{taskModel(settings, 'xAuthor').model}</code>（在上面"1. 大模型"的"X 作者背景"那一项里改）。新查一位作者通常约 ${taskTypicalUsd(settings, 'xAuthor').toFixed(3)}（多数账号搜两次；搜满 {X_CONTEXT.author.maxSearches} 次时更贵，实际花费写在每次结果下面），调用前按最坏情况（搜满 {X_CONTEXT.author.maxSearches}{' '}
+          作者背景现在用的模型：<code>{taskModel(settings, 'xAuthor').model}</code>（在"1. 大模型"的"X 作者背景"那一项里改）。新查一位作者通常约 ${taskTypicalUsd(settings, 'xAuthor').toFixed(3)}（多数账号搜两次；搜满 {X_CONTEXT.author.maxSearches} 次时更贵，实际花费写在每次结果下面），调用前按最坏情况（搜满 {X_CONTEXT.author.maxSearches}{' '}
           次、输出写满）预扣，预算不够时这一项不查并说明，前三项照常。
         </p>
         <label class="inline">
@@ -1152,7 +1143,7 @@ function App() {
           注入 youtube.com、小红书网页版、X 网页版、酷播（www.kubb.tv）、Instagram 网页版、抖音网页版、B 站网页版（www.bilibili.com）、优酷网页版（v.youku.com）、腾讯视频网页版（v.qq.com）、爱奇艺网页版（www.iqiyi.com）与芒果TV网页版（www.mgtv.com）的片段录制脚本只在你开始录制后才录：把这个视频的画面画到一块不放进页面的画布上（开启字幕烧录时叠加当时显示的字幕，只限 YouTube），声音取自这个视频的音轨，在本机编码；保存时由浏览器存进下载文件夹。它不改动页面、不点击页面上的任何东西、本身不发任何网络请求，读取的页面信息只有播放器状态、页面标题（用来起文件名）和开启烧录时显示的字幕文字；按时间段截取时会把这个视频跳到起点并播放。在 X 和 Instagram 的首页信息流上，为了知道录哪个，它会一直看页面上各个视频在不在播、有没有声音，并且只读正在播放、开着声音的那个视频所在那一条帖子的链接、作者名和正文（用来显示、起文件名、记下回到帖子的链接），别的帖子不读。在抖音精选页打开的视频上，它另读这一条视频的作者昵称和描述（用来显示和起文件名；页面标题在划到下一条时不更新，不能用），别的视频不读。在 B 站上它只认页面的主播放器，读的只有播放器状态、页面标题和网址：UP 主、简介、评论、弹幕和推荐列表都不读（推荐列表由下面另一个脚本读）。在优酷上它只认播放页的播放器，读的是播放器状态、页面标题和网址，另看播放器的广告层里有没有广告在放（用来在广告时自动暂停，不读广告内容）：简介、评论和弹幕都不读。在腾讯视频上也一样：只认播放页的播放器，读的是播放器状态、页面标题和网址，另看播放器的广告层里有没有广告的视频在放（不读广告内容）：简介、评论和弹幕都不读。在爱奇艺上：只认播放页的播放器，读的是播放器状态、页面标题和网址，外加页面自己声明的关键词（只用来给标题补上这一集的名字：电视剧的页面标题只有剧名、没有集数），另看播放器的广告层里有没有广告的倒计时（不读广告内容）：简介、评论和弹幕都不读。在芒果TV上：只认播放页的播放器，读的是播放器状态、页面标题和网址，另看播放器的广告层里有没有广告的视频在放（不读广告内容）：简介、评论和弹幕都不读。
         </p>
       </Section>
-    </div>
+    </OptionsPage>
   );
 }
 
@@ -1415,7 +1406,7 @@ function LocalTranslateSetup({ settings }: { settings: Settings }) {
   );
 }
 
-function SubtitleSection({ settings, hasOpenAiKey, update }: { settings: Settings; hasOpenAiKey: boolean; update: (fn: (s: Settings) => Settings) => void }) {
+function SubtitleSection({ id, settings, hasOpenAiKey, update }: { id: string; settings: Settings; hasOpenAiKey: boolean; update: (fn: (s: Settings) => Settings) => void }) {
   const s = settings.subtitles;
   const set = (patch: Partial<Settings['subtitles']>) => update((x) => ({ ...x, subtitles: { ...x.subtitles, ...patch } }));
   const { provider, model } = subtitleTranslationModel(settings);
@@ -1427,7 +1418,7 @@ function SubtitleSection({ settings, hasOpenAiKey, update }: { settings: Setting
   const speechLangs = Object.entries(BROWSER_SPEECH_LANGS) as [BrowserSpeechLang, string][];
   const langOptions = Object.entries(SUBTITLE_LANGS) as [SubtitleLang, string][];
   return (
-    <Section title="12. 自动字幕" id="subtitles">
+    <Section title="12. 自动字幕" id={id}>
       <p class="muted small">
         为没有原生字幕的 YouTube 视频生成双语字幕：播放时把这个视频的声音转成文字（音频不保存），再把每句译成第二语言，叠加显示在播放器里。字幕按视频时间存在本机，回看或拖回去时就是对齐的，也不会再花钱。
       </p>
@@ -1450,7 +1441,7 @@ function SubtitleSection({ settings, hasOpenAiKey, update }: { settings: Setting
         <input type="radio" name="asr-engine" checked={openai} onChange={() => set({ asrEngine: 'openai' })} />
         OpenAI 转写（{s.asrModel}，约 ${asrPrice(s.asrModel).perMinute}/分钟；需要 OpenAI Key 与预付额度；字幕比说话晚几秒）
       </label>
-      {openai && !hasOpenAiKey && <p class="warn-text small">需要 OpenAI API Key（在上面「1. 大模型」填写）：Anthropic 没有语音转文字接口。找片等其他功能可以继续用 Anthropic。</p>}
+      {openai && !hasOpenAiKey && <p class="warn-text small">需要 OpenAI API Key（在「1. 大模型」填写）：Anthropic 没有语音转文字接口。找片等其他功能可以继续用 Anthropic。</p>}
       {!openai && (
         <>
           <label class="field">
@@ -1569,7 +1560,7 @@ function ccLangName(code: string): string {
   }
 }
 
-function MultiCaptionSection({ settings, update }: { settings: Settings; update: (fn: (s: Settings) => Settings) => void }) {
+function MultiCaptionSection({ id, settings, update }: { id: string; settings: Settings; update: (fn: (s: Settings) => Settings) => void }) {
   const s = settings.multiCaptions;
   const set = (patch: Partial<Settings['multiCaptions']>) => update((x) => ({ ...x, multiCaptions: { ...x.multiCaptions, ...patch } }));
   const langs = s.langs;
@@ -1580,7 +1571,7 @@ function MultiCaptionSection({ settings, update }: { settings: Settings; update:
   };
   const addable = Object.keys(MULTI_CC_LANGS).filter((c) => !langs.includes(c));
   return (
-    <Section title="13. 多语字幕" id="multicc">
+    <Section title="13. 多语字幕" id={id}>
       <p class="muted small">
         把视频自带的几种 YouTube 字幕（CC）同时叠在播放器里，一种语言一行，各按自己的时间轴对准播放进度；全屏、剧场模式自动放大。显示期间暂时关掉 YouTube 原生字幕，关闭时恢复。免费，不经过大模型。
       </p>

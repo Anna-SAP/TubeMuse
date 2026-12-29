@@ -3,6 +3,7 @@
 // 它前面还要有别的部分：这里比较的是"点之前存储里的设置"，全新的浏览器里设置还没写进过存储，
 // 第一个勾选框会报"复原不了"（tests/unit/ci-shards.test.ts 守着这两条）。
 import { check } from '../harness.mjs';
+import { KEPT_PINS, sectionIds } from './option-pins.mjs';
 
 /** @param {import('../harness.mjs').Harness} t */
 export async function settings(t) {
@@ -91,6 +92,8 @@ export async function settings(t) {
     await opts2.goto(`chrome-extension://${extId}/options.html`);
     await opts2.getByTestId('auth-status').filter({ hasText: '自动续期已开启' }).waitFor({ timeout: 10000 });
     check(true, '重启后设置页显示"已连接，自动续期已开启"（访问令牌过期也算：有刷新令牌）');
+    const top = (await sectionIds(opts2)).slice(0, KEPT_PINS.length + 1);
+    check(top.join() === [...KEPT_PINS, 'llm'].join(), `重启后，设置页的置顶（DECISIONS §154）和先后都还在：${top.join('、')}`);
     const panel2 = await context.newPage();
     panel2.on('pageerror', (e) => consoleErrors.push(`sidepanel(restart) pageerror: ${e.message}`));
     await panel2.goto(`chrome-extension://${extId}/sidepanel.html`);
