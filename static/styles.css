@@ -1033,8 +1033,31 @@ textarea.input {
   gap: 4px;
   margin: 0 0 8px;
 }
-.section-head h2 {
+.section-head h2,
+.section-head h4 {
   margin: 0;
+}
+/* 术语表：平时在第 25 节里，和上面隔开一段；单独置顶时自己是一节，标题和别的节一样大。
+   它原来的地方空着时写明去了哪儿——用样式写，挪走的那一刻就在，页面不会再动一下 */
+.xglossary-home {
+  margin-top: 16px;
+}
+.xglossary-home:empty::before {
+  content: '术语表已单独置顶，在页面上方。';
+  font-size: 12px;
+  color: var(--muted);
+}
+.options > .panel > .xglossary h4 {
+  font-size: 14px;
+}
+/* 标题栏里的「立即同步」：字换来换去时宽度不变，旁边的配额条不跟着抖 */
+.top-sync {
+  flex: none;
+  display: flex;
+  align-items: center;
+}
+.top-sync .btn:not(.link) {
+  min-width: 6.6em;
 }
 .section-head .pin-btn {
   margin: -2px 0;

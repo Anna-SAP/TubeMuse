@@ -1196,12 +1196,19 @@ try {
   });
   const cloudBefore = await b.run(`return (await browser.storage.local.get('bili')).bili ?? null;`);
   await b.run(`await browser.storage.local.set({ bili: { videos: { [args[0].bvid]: args[0] } } });`, [cloudVideo('BV1GJ411x7h7')]);
+  check(!(await b.exec(`return !!document.querySelector('[data-testid=cloud-now-top]');`)), '没开启同步时，标题栏里没有「立即同步」（DECISIONS §155）');
   await tap('[data-testid=cloud-enable]');
   await b.waitFor(`document.querySelector('[data-testid=cloud-status]').textContent === '已同步'`, { timeout: 30_000, what: '同步状态变成"已同步"' });
   const cloudHave = () => b.run(`return Object.keys((await browser.storage.local.get('bili')).bili.videos).sort();`);
   const cloudUi = await b.exec(`const q = (id) => document.querySelector('[data-testid=' + id + ']')?.textContent ?? ''; return { account: q('cloud-account'), ok: q('cloud-last-ok'), browsers: q('cloud-browsers') };`);
   check(JSON.stringify(await cloudHave()) === JSON.stringify(['BV1GJ411x7h7', 'BV1xx411c7mD']), 'Comet 传上去的收到了，自己的也在');
   check(cloudUi.account === 'anna@example.com' && !cloudUi.ok.includes('还没有') && cloudUi.browsers.includes('Comet'), `写明账号、最近成功时间、一起同步的浏览器：${JSON.stringify(cloudUi)}`);
+  // 标题栏里的「立即同步」：和「TubeMuse 设置」同一行，点了真的同步一次
+  const topRow = await b.exec(`const mid = (css) => { const r = document.querySelector(css).getBoundingClientRect(); return (r.top + r.bottom) / 2; }; return Math.abs(mid('.options > .top .brand') - mid('[data-testid=cloud-now-top]'));`);
+  check(topRow < 6, `标题栏里的「立即同步」和标题同一行：差 ${topRow} 像素`);
+  await tap('[data-testid=cloud-now-top]');
+  await b.waitFor(`document.querySelector('[data-testid=cloud-now-top]').textContent === '已同步'`, { timeout: 30_000, what: '标题栏的按钮写一下"已同步"' });
+  await b.waitFor(`document.querySelector('[data-testid=cloud-now-top]').textContent === '立即同步'`, { what: '过一会儿变回"立即同步"' });
   const cloudMine = () => driveFiles('anna').filter((f) => f.name.startsWith('tubemuse-sync.bili.') && !f.name.includes('comet1')).map((f) => JSON.parse(f.text));
   check(cloudMine().length === 1 && cloudMine()[0].label === 'Firefox' && !!cloudMine()[0].doc.cells['video/BV1GJ411x7h7'], '自己的那份传成了单独一个文件，署名 Firefox');
   await b.run(`await browser.storage.local.set({ bili: { videos: { [args[0].bvid]: args[0] } } });`, [cloudVideo('BV1GJ411x7h7')]);
@@ -1319,7 +1326,7 @@ try {
   check(((await text('#voice')) ?? '').includes('只在本机进行') && !((await text('#voice')) ?? '').includes('云端语音服务'), '"语音"一节写明 Firefox 只在本机识别');
   check(((await text('#egress')) ?? '').includes('extensions.allizom.org') && !((await text('#egress')) ?? '').includes('chromiumapp.org'), '网络说明里的授权回跳域名是 extensions.allizom.org');
 
-  console.log('\n[设置页的置顶（DECISIONS §154）：默认两节、挪动时不丢东西、刷新后还在]');
+  console.log('\n[设置页的置顶（DECISIONS §154、§155）：默认两节、挪动时不丢东西、刷新后还在]');
   const pinOrder = () => b.exec(`return [...document.querySelectorAll('.options > section')].map((s) => s.id);`);
   const pinsAre = (/** @type {string[]} */ ids) =>
     b.waitFor(`return [...document.querySelectorAll('.options > section')].slice(0, arguments[0].length).map((s) => s.id).join() === arguments[0].join();`, { args: [ids], timeout: 5000, what: `从上到下先是 ${ids.join('、')}` });
@@ -1328,21 +1335,21 @@ try {
     b.exec(`const el = document.getElementById(arguments[0]); scrollBy(0, el.getBoundingClientRect().top - 300); return { top: el.getBoundingClientRect().top, next: el.nextElementSibling.id };`, [id]);
   const pinTop = (/** @type {string} */ id) => b.exec(`return document.getElementById(arguments[0]).getBoundingClientRect().top;`, [id]);
   const pinStart = /** @type {string[]} */ (await pinOrder());
-  check(pinStart.slice(0, 3).join() === 'cloud,xcontext,llm' && new Set(pinStart).size === pinStart.length && pinStart.length >= 27, `没选过：跨浏览器同步、术语表那一节在最上面，每节一份（共 ${pinStart.length} 节）`);
+  check(pinStart.slice(0, 3).join() === 'cloud,xglossary,llm' && new Set(pinStart).size === pinStart.length && pinStart.length >= 27, `没选过：跨浏览器同步、术语表在最上面，每节一份（共 ${pinStart.length} 节）`);
   await b.screenshot(join(shots, 'option-pins.png'));
   await b.exec(`const i = document.querySelector('[data-testid=xglossary-source]'); i.value = '打到一半'; i.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('.xglossary-list').scrollTop = 60; return true;`);
   const pinWas = /** @type {{ top: number; next: string }} */ (await pinSpot('bili'));
   await b.click('[data-testid=pin-bili]');
-  await pinsAre(['cloud', 'xcontext', 'bili', 'llm']);
+  await pinsAre(['cloud', 'xglossary', 'bili', 'llm']);
   const pinJump = Math.abs(Number(await pinTop(pinWas.next)) - pinWas.top);
   check(pinJump < 2, `点图钉：排在已经置顶的后面；下一节接在原来的地方，页面不跳（差 ${pinJump.toFixed(1)} 像素）`);
-  await pinSpot('xcontext');
-  await b.click('[data-testid=pin-xcontext]');
+  await pinSpot('xglossary');
+  await b.click('[data-testid=pin-xglossary]');
   await pinsAre(['cloud', 'bili', 'llm']);
   const pinKept = /** @type {{ after: string; draft: string; list: number }} */ (
-    await b.exec(`return { after: document.getElementById('xcontext').previousElementSibling.id, draft: document.querySelector('[data-testid=xglossary-source]').value, list: document.querySelector('.xglossary-list').scrollTop };`)
+    await b.exec(`return { after: document.querySelector('[data-testid=xglossary]').closest('.options > section').id, draft: document.querySelector('[data-testid=xglossary-source]').value, list: document.querySelector('.xglossary-list').scrollTop };`)
   );
-  check(pinKept.after === 'musechats' && pinKept.draft === '打到一半' && pinKept.list === 60, `取消：第 25 节回到第 24 节后面，术语表里没存的字、滚到哪儿都还在（${JSON.stringify(pinKept)}）`);
+  check(pinKept.after === 'xcontext' && pinKept.draft === '打到一半' && pinKept.list === 60, `取消：术语表回到第 25 节里，没存的字、滚到哪儿都还在（${JSON.stringify(pinKept)}）`);
   // 后台标签页里空格键按不动按钮，先切到前台（和上面术语表里按 Tab 一样）
   await b.switchTo(handles.options, true);
   await pinSpot('suno');

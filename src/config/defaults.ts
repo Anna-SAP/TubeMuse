@@ -1343,8 +1343,8 @@ export interface XSeedTerm {
   not?: { before?: RegExp; after?: RegExp };
 }
 
-/** 设置页的置顶（DECISIONS §154）：没选过时置顶「26. 跨浏览器同步」和术语表所在的「25. X 上下文解读」，写的是各节的锚点 id */
-export const OPTION_PINS = { defaults: ['cloud', 'xcontext'] } as const;
+/** 设置页的置顶（DECISIONS §154、§155）：写的是各节的锚点 id；术语表平时在第 25 节里面，能单独置顶，也有自己的 id。没选过时置顶「26. 跨浏览器同步」和术语表 */
+export const OPTION_PINS = { glossary: 'xglossary', glossaryHome: 'xcontext', defaults: ['cloud', 'xglossary'] } as const;
 
 /** 悬停翻译的术语表（DECISIONS §135） */
 export const X_GLOSSARY = {

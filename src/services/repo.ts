@@ -5,7 +5,7 @@ import { emptyXAuthorState, sanitizeXAuthorState, type XAuthorState } from '../c
 import { DEFAULT_FACTOR_WEIGHTS, DEFAULT_SETTINGS, DOUBAN, X_DEFAULTS_VERSION } from '../config/defaults';
 import { EMPTY_LEDGER, type QuotaLedger } from '../core/quota';
 import type { SearchCache } from '../core/cache';
-import { sanitizeOptionPins } from '../core/option-pins';
+import { sanitizeOptionPins, type OptionPins } from '../core/option-pins';
 import type { XLedger } from '../core/x-budget';
 import { EMPTY_LLM_LEDGER, type LlmLedger } from '../core/spend';
 import type { DiscoveryState, DoubanState, HotspotDraft, HotspotState, Intent, SubtitleIndex, SubtitleTrack } from '../core/types';
@@ -200,7 +200,7 @@ export const emptyProfile = (): Profile => ({ subscriptions: [], likedVideos: []
 export const stores = {
   settings: new Store<Settings>('settings', () => mergeSettings(undefined), mergeSettings),
   /** 设置页哪几节置顶（DECISIONS §154），按置顶的先后存各节的锚点 id。只在本机，不进跨浏览器同步 */
-  optionPins: new Store<string[]>('optionPins', () => sanitizeOptionPins(undefined), sanitizeOptionPins),
+  optionPins: new Store<OptionPins>('optionPins', () => sanitizeOptionPins(undefined), sanitizeOptionPins),
   secrets: new Store<Secrets>('secrets', () => ({})),
   profile: new Store<Profile>('profile', emptyProfile, (v) => ({ ...emptyProfile(), ...((v as object) ?? {}) })),
   clusters: new Store<ClusterState>('clusters', () => ({ clusters: [] })),
