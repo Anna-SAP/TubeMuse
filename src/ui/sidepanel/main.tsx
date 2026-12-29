@@ -33,6 +33,7 @@ import { runScheduledJobs } from '../../services/summary-service';
 import { normalizeZoom } from '../../core/zoom';
 import { cssZoomOf } from '../shared/css-zoom';
 import { applyZoom, useZoom, ZoomControl } from './zoom';
+import { CloudNow } from './CloudNow';
 import { TodayBar } from './today';
 
 type Tab = 'find' | 'discover' | 'story' | 'douban' | 'xhs' | 'bili' | 'xyz' | 'suno' | 'qqMusic' | 'museChats' | 'email' | 'subtitles' | 'dub' | 'voiceSwap' | 'clips' | 'records' | 'profile' | 'changes';
@@ -199,6 +200,7 @@ function App({ initialZoom }: { initialZoom: number }) {
   const zoom = useZoom(settings?.ui.zoom, initialZoom);
   const pin = usePinnedNav(pinned, zoom.zoom);
   const muse = useMuseAsk();
+  const [syncError, setSyncError] = useState<AppError>();
   const togglePin = () => void stores.settings.update(appCtx().kv, appCtx().locker, (s) => ({ ...s, ui: { ...s.ui, pinNav: !s.ui.pinNav } }));
   const go = (id: Tab) => {
     pin.toContentTop();
@@ -215,7 +217,10 @@ function App({ initialZoom }: { initialZoom: number }) {
   return (
     <div class="app">
       <header class="top" ref={pin.header}>
-        <TodayBar />
+        <div class="top-line">
+          <TodayBar />
+          <CloudNow onError={setSyncError} />
+        </div>
         <div class="brand-col">
           <div class="brand">
             <img src="icons/icon-32.png" alt="" width={18} height={18} />
@@ -233,6 +238,7 @@ function App({ initialZoom }: { initialZoom: number }) {
       <HostAccessBanner />
       <SetupBanner />
       <CloudBanner />
+      {syncError && <ErrorBox error={syncError} onClose={() => setSyncError(undefined)} />}
       <ReminderBanner
         onUseUtterance={(text) => {
           setPrefill({ text, n: Date.now() });

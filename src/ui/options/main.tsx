@@ -26,7 +26,7 @@ import type { LlmProvider } from '../../services/llm';
 import { appCtx, asAppError, requestYouTubeConnect, useLlmSpend, useQuota, useStore } from '../shared/app';
 import { AuthAttemptNote, ErrorBox, Notice, QuotaMeter } from '../shared/components';
 import { HostAccessBanner } from '../shared/host-access';
-import { CloudNow, CloudSync } from './CloudSync';
+import { CloudSync } from './CloudSync';
 import { OptionsPage, Section } from './OptionsPage';
 import { XContextDiag } from './XContextDiag';
 import { XHoverTranslate } from './XHoverTranslate';
@@ -260,7 +260,6 @@ function App() {
           <img src="icons/icon-32.png" alt="" width={20} height={20} /> TubeMuse 设置
         </div>
         <QuotaMeter snap={quota} />
-        <CloudNow onError={setError} />
       </header>
       <HostAccessBanner />
       {error && <ErrorBox error={error} onClose={() => setError(undefined)} />}

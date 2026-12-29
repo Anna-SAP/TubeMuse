@@ -45,8 +45,9 @@ export async function today(t) {
   const place = await page.evaluate(() => {
     const el = /** @type {HTMLElement} */ (document.querySelector('[data-testid=today]'));
     const header = /** @type {HTMLElement} */ (document.querySelector('header.top'));
-    const others = [...header.children].filter((c) => c !== el).map((c) => c.getBoundingClientRect().top);
-    return { firstInHeader: header.firstElementChild === el, ownRow: others.every((top) => top >= el.getBoundingClientRect().bottom - 0.5), top: el.getBoundingClientRect().top, hint: el.title };
+    // 日期和「立即同步」在同一行（DECISIONS §156）；这里没开启同步，只有日期
+    const others = [...header.children].filter((c) => !c.contains(el)).map((c) => c.getBoundingClientRect().top);
+    return { firstInHeader: header.firstElementChild?.firstElementChild === el && header.firstElementChild.childElementCount === 1, ownRow: others.every((top) => top >= el.getBoundingClientRect().bottom - 0.5), top: el.getBoundingClientRect().top, hint: el.title };
   });
   check(place.firstInHeader && place.ownRow && place.top < 12, `日期在页面最顶部：吸顶头部的第一行，独占一行（距顶 ${Math.round(place.top)}px）`);
   check(place.hint.includes('今天是节气日：大雪') && place.hint.includes('下一个节气：冬至（12月22日）'), `鼠标停上去有节气的补充说明：${place.hint}`);

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { CLOUD_SYNC } from '../../src/config/defaults';
 import { ENDPOINTS } from '../../src/config/endpoints';
-import { chooseAccount, cloudNeedsYou, disableCloudSync, dueOnOpen, enableCloudSync, handleCloudOp, noteLocalChanges, runCloudSync, settle } from '../../src/services/cloud-sync-service';
+import { chooseAccount, cloudNeedsYou, disableCloudSync, dueOnOpen, enableCloudSync, handleCloudOp, isCloudRunning, noteLocalChanges, runCloudSync, settle } from '../../src/services/cloud-sync-service';
 import type { AppContext } from '../../src/services/context';
 import { clearAll, exportAll } from '../../src/services/data-service';
 import { driveError } from '../../src/services/drive';
@@ -414,6 +414,12 @@ describe('换 Google 账号', () => {
 });
 
 describe('失败与重试', () => {
+  it('"正在同步"的记号只信三分钟：后台中途被关掉时，按钮不会一直灰着', () => {
+    expect(isCloudRunning({ enabled: true })).toBe(false);
+    expect(isCloudRunning({ enabled: true, runningAt: Date.now() - 1000 })).toBe(true);
+    expect(isCloudRunning({ enabled: true, runningAt: Date.now() - 181_000 })).toBe(false);
+  });
+
   it('错误说人话，需要你动手的给出按钮', () => {
     const e = (status: number, reason?: string) => driveError(status, reason ? { error: { errors: [{ reason }] } } : {});
     expect(e(403, 'accessNotConfigured')).toMatchObject({ fix: 'enable_api' });

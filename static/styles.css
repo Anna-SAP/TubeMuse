@@ -106,7 +106,7 @@ code {
   top: 0;
   z-index: 5;
   display: flex;
-  /* 当日日期那一行独占头部的第一行（见下）；配额条能缩（min-width: 0），其余几样不会因此被挤到下一行 */
+  /* 日期和「立即同步」那一行独占头部的第一行（见下）；配额条能缩（min-width: 0），其余几样不会因此被挤到下一行 */
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
@@ -115,10 +115,50 @@ code {
   border-bottom: 1px solid var(--border);
 }
 /* ── 当日日期（DECISIONS §102）：吸顶头部里的第一行，和标题栏一样一直看得见；Firefox 上浏览器标题栏里放得下时不显示 ── */
-.today {
+/* 第一行：左边是日期（Firefox 的标题栏放得下日期时没有），右边是「立即同步」（没开启跨浏览器同步时没有，DECISIONS §156）；都没有时不占地方。
+   放不下就把「立即同步」挪到日期下面一行，日期不让位 */
+.top-line {
   flex: 0 0 100%;
-  /* 头部各行之间的间距是 8px，日期和下面那一行靠近一点 */
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 10px;
+  /* 头部各行之间的间距是 8px，这一行和下面那一行靠近一点 */
   margin: -2px 0 -4px;
+}
+.top-line:empty {
+  display: none;
+}
+.sync-now {
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 2px 6px;
+  font-size: 11px;
+  line-height: 16px;
+}
+.sync-now time,
+.sync-now .muted {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.sync-now .btn {
+  font-size: 11px;
+  line-height: 16px;
+  padding: 0 6px;
+}
+/* 字换来换去时宽度不变，左边的时间不跟着动 */
+.sync-now .btn:not(.link) {
+  min-width: 6.4em;
+}
+.sync-now .btn.link {
+  padding: 0;
+  color: var(--warn);
+}
+.today {
   font-size: 12px;
   line-height: 1.4;
   color: var(--muted);
@@ -1049,15 +1089,6 @@ textarea.input {
 }
 .options > .panel > .xglossary h4 {
   font-size: 14px;
-}
-/* 标题栏里的「立即同步」：字换来换去时宽度不变，旁边的配额条不跟着抖 */
-.top-sync {
-  flex: none;
-  display: flex;
-  align-items: center;
-}
-.top-sync .btn:not(.link) {
-  min-width: 6.6em;
 }
 .section-head .pin-btn {
   margin: -2px 0;
