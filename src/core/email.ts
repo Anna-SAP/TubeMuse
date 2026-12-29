@@ -8,7 +8,7 @@
 
 import { EMAIL } from '../config/defaults';
 import { cleanText, countTags, retag, tagKey, tagList, withTags, type TagCount } from './collection';
-import { sanitizeHnArticle } from './hn';
+import { sanitizeHnArticle, titleKey, type TitleZhs } from './hn';
 import { hashString } from './text';
 
 export const EMAIL_MSG = {
@@ -475,6 +475,24 @@ export function applyEmailOp(state: EmailState, op: EmailOp, now: number): { sta
     case 'restore':
       return { state: { articles: { ...state.articles, [op.item.id]: op.item } } };
   }
+}
+
+/**
+ * 收藏里缺的译名、分数照现有的缓存补上（先收藏、后来才翻译或评估的）。缓存只在这个浏览器里，收藏自己带着，同步到别的浏览器才看得到（DECISIONS §158）。
+ * 只补缺的，已经有的不动：收藏时的分数照旧是收藏时的。没有可补的原样返回
+ */
+export function completeSaved(state: EmailState, titles: TitleZhs, scores: EmailScores): EmailState {
+  let changed = false;
+  const articles = Object.fromEntries(
+    Object.entries(state.articles).map(([id, a]) => {
+      const zh = a.hnId && !a.titleZh ? titles[titleKey(a.title)]?.zh : undefined;
+      const score = a.score === undefined ? scores[id] : undefined;
+      if (!zh && !score) return [id, a];
+      changed = true;
+      return [id, { ...a, ...(zh ? { titleZh: zh } : {}), ...(score ? { score: score.score, reason: score.reason } : {}) }];
+    }),
+  );
+  return changed ? { articles } : state;
 }
 
 function sanitizeSaved(raw: unknown): EmailSavedArticle | undefined {

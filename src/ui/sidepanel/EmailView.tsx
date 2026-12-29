@@ -1,8 +1,8 @@
 // 「文章」页（原名 eMails，2026-12-30 改名，DECISIONS §157）：列出 Gmail 里当前打开的文章汇总邮件中的文章，或当前打开的 Hacker News 列表里的条目，
 // 评 0–10 分、给总体结论、按分数筛选，一键收藏并打标签；HN 的标题另配简体中文译名。
-// 这一页开着时才向页面脚本要内容；只有点"翻译标题"、"评估"或"生成总体结论"才发给大模型。收藏只存在本机，链接在新标签页打开（不把正在看的页面换掉）。
+// 这一页开着时才向页面脚本要内容；只有点"翻译标题"、"评估"或"生成总体结论"才发给大模型。收藏存在本机（开着跨浏览器同步时跟着同步，DECISIONS §158），链接在新标签页打开（不把正在看的页面换掉）。
 
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { EMAIL } from '../../config/defaults';
 import {
   EMAIL_MSG,
@@ -28,7 +28,7 @@ import {
 import { formatCount } from '../../core/format';
 import { hnAge, titleKey, withTitles, type HnTabState } from '../../core/hn';
 import { hashString } from '../../core/text';
-import { applyEmail, concludeArticles, estimateEmailUsd, estimateTitlesUsd, scoreArticles, translateTitles, type ArticleSource, type EmailScoreResult, type TitlesResult } from '../../services/email-service';
+import { applyEmail, completeSavedArticles, concludeArticles, estimateEmailUsd, estimateTitlesUsd, scoreArticles, translateTitles, type ArticleSource, type EmailScoreResult, type TitlesResult } from '../../services/email-service';
 import type { AppError } from '../../services/errors';
 import { stores } from '../../services/repo';
 import { appCtx, asAppError, useStore } from '../shared/app';
@@ -450,6 +450,7 @@ function SavedItem({ item, onTag, onRemove }: { item: EmailSavedArticle; onTag: 
         <TitleLink a={item} />
       </div>
       <div class="muted small xhs-meta">
+        <span data-testid="email-saved-source">{item.hnId ? 'Hacker News' : 'Gmail 邮件'}</span>
         {metaParts(item, true).map((p) => (
           <span>{p}</span>
         ))}
@@ -470,13 +471,16 @@ export function EmailView() {
   const settings = useStore(stores.settings);
   const saved = useStore(stores.emailSaved);
   const titles = useStore(stores.articleTitles);
+  const cloud = useStore(stores.cloudSync);
   const [mode, setMode] = useState<'mail' | 'saved'>('mail');
   const [tag, setTag] = useState<string>();
   const [q, setQ] = useState('');
   const [manage, setManage] = useState(false);
   const [removed, setRemoved] = useState<EmailSavedArticle>();
   const [error, setError] = useState<string>();
-  if (!settings || !saved || !titles) return null;
+  // 以前先收藏、后来才翻译或评估的：把译名和分数补进收藏
+  useEffect(() => void completeSavedArticles(appCtx()).catch(() => undefined), []);
+  if (!settings || !saved || !titles || !cloud) return null;
   if (!settings.email.enabled) return <Notice kind="warn">「文章」已在设置里关闭（设置页"16. 文章"）。关闭时不读邮件和 Hacker News 页面，已有收藏保留。</Notice>;
   const total = Object.keys(saved.articles).length;
   const tags = emailTagCounts(saved);
@@ -499,7 +503,7 @@ export function EmailView() {
   };
   return (
     <div class="xhs" data-testid="email-view">
-      <p class="muted small">在 Gmail 里打开文章汇总邮件（比如 Medium Daily Digest），这里列出里面的文章、给每篇打 0–10 分，帮你挑出值得精读的、跳过低质内容。打开 Hacker News 的列表页也一样，标题另配中文译名。这一页开着时才读这两种页面，收藏只存在本机。</p>
+      <p class="muted small">在 Gmail 里打开文章汇总邮件（比如 Medium Daily Digest），这里列出里面的文章、给每篇打 0–10 分，帮你挑出值得精读的、跳过低质内容。打开 Hacker News 的列表页也一样，标题另配中文译名。这一页开着时才读这两种页面，<span data-testid="email-where">{cloud.enabled ? '收藏存在本机，并随跨浏览器同步另存一份在你自己的 Google Drive' : '收藏只存在本机'}</span>。</p>
       <div class="seg" role="group" aria-label="文章内容">
         {(
           [

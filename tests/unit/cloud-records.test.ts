@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { CLOUD_SYNC, DEFAULT_FACTOR_WEIGHTS, DOUBAN, XYZ, XYZ_FOLLOW } from '../../src/config/defaults';
 import { docText, emptyDoc, mergeDocs, type CloudDoc } from '../../src/core/cloud-merge';
 import { capture, clashes, CLOUD_COLLECTIONS, CLOUD_KEYS, collectionOf, fillAbsent, project, settleClash, type CloudCollectionId, type CloudParts } from '../../src/core/cloud-records';
+import { sanitizeArticle, sanitizeEmailState } from '../../src/core/email';
 import { defaultRankingModel } from '../../src/services/repo';
 import { canonicalJson } from '../../src/core/text';
 import type { SearchSession, VideoCandidate } from '../../src/core/types';
@@ -198,7 +199,7 @@ describe('收听记录与学到的偏好：各记各的，加起来', () => {
 
 describe('不带走的', () => {
   it('同步的键只有这些：没有 Key、令牌、设置、观看记录、Muse、账本、缓存', () => {
-    expect([...CLOUD_KEYS].sort()).toEqual(['adjustments', 'bili', 'corrections', 'douban', 'qqMusic', 'rankingModel', 'ratings', 'searchSessions', 'suno', 'xGlossary', 'xhs', 'xyzFollows', 'xyzListens', 'xyzSaved', 'xyzSnapshots'].sort());
+    expect([...CLOUD_KEYS].sort()).toEqual(['adjustments', 'bili', 'corrections', 'douban', 'emailSaved', 'qqMusic', 'rankingModel', 'ratings', 'searchSessions', 'suno', 'xGlossary', 'xhs', 'xyzFollows', 'xyzListens', 'xyzSaved', 'xyzSnapshots'].sort());
   });
 
   it('快照里的字幕文字、豆瓣评论、博主最新笔记、节目最近几集、收听会话记号都不进文档', () => {
@@ -234,6 +235,73 @@ describe('不带走的', () => {
     sync(10, a, b);
     expect(b.parts.searchSessions![0]!.candidates).toHaveLength(CLOUD_SYNC.sessionCandidates);
     expect(a.parts.searchSessions![0]!.candidates).toHaveLength(80);
+  });
+});
+
+describe('「文章」的收藏（DECISIONS §158）', () => {
+  const HN = { id: 'hn-48100001', hnId: '48100001', title: 'A 19-year-old bug', titleZh: '一个 19 年的 bug', url: 'https://blog.example.org/bug', site: 'example.org', author: 'mbrandt', points: 1280, responses: 668, age: '6 hours ago', postedAt: 1_776_312_399_000, score: 9, reason: '一手排查' };
+  const MAIL = { ...sanitizeArticle({ title: 'Postgres at scale', url: 'https://medium.com/@w/postgres-1', author: 'W', publication: 'P', readMinutes: 8, excerpt: '邮件里读来的摘要' })!, score: 7, reason: '有数据' };
+  const state = (...items: object[]): CloudParts => ({ emailSaved: sanitizeEmailState({ articles: Object.fromEntries(items.map((a) => [(a as { id: string }).id, a])) }) });
+  const has = (b: Browser) => b.parts.emailSaved!.articles;
+
+  it('另一边看得到原文标题、译名、评分、理由、来源、链接和标签；邮件摘要不带走，本机的还在', () => {
+    const a = new Browser('A', 'articles', state({ ...HN, savedAt: 100, tags: ['系统'] }, { ...MAIL, savedAt: 200, tags: [] }));
+    const b = new Browser('B', 'articles', state());
+    sync(1000, a, b);
+    expect(has(b)[HN.id]).toEqual({ ...HN, savedAt: 100, tags: ['系统'] });
+    const { excerpt, ...rest } = MAIL;
+    expect(has(b)[MAIL.id]).toEqual({ ...rest, savedAt: 200, tags: [] });
+    expect(docText(a.doc)).not.toContain(excerpt);
+    expect(has(a)[MAIL.id]!.excerpt).toBe(excerpt);
+    // 另一边改了标签再传回来，摘要也不会丢
+    has(b)[MAIL.id]!.tags = ['数据库'];
+    sync(2000, a, b);
+    expect(has(a)[MAIL.id]).toMatchObject({ excerpt, tags: ['数据库'] });
+  });
+
+  it('两边都收过同一条：标签并起来、收藏时间取早的、缺的译名补上；分数和理由用同一边的，不拼', () => {
+    const { titleZh, reason: _r, ...bare } = HN;
+    const a = new Browser('A', 'articles', state({ ...bare, score: 4, savedAt: 300, tags: ['甲'] }));
+    const b = new Browser('B', 'articles', state({ ...HN, savedAt: 100, tags: ['乙'] }));
+    sync(1000, a, b);
+    expect(has(a)[HN.id]).toMatchObject({ savedAt: 100, titleZh, score: 4 });
+    expect(has(a)[HN.id]!.reason).toBeUndefined();
+    expect([...has(a)[HN.id]!.tags].sort()).toEqual(['乙', '甲'].sort());
+    expect(list(a)).toEqual([]);
+    const c = new Browser('C', 'articles', state({ ...bare, score: undefined, savedAt: 900, tags: [] }));
+    const d = new Browser('D', 'articles', state({ ...HN, savedAt: 100, tags: [] }));
+    sync(1000, c, d);
+    expect(has(c)[HN.id]).toMatchObject({ score: 9, reason: '一手排查' });
+  });
+
+  it('移出收藏传得过去、离线的另一边带不回来；同时在另一边改了标签的，列出来能恢复', () => {
+    const a = new Browser('A', 'articles', state({ ...HN, savedAt: 100, tags: ['系统'] }, { ...MAIL, savedAt: 200, tags: [] }));
+    const b = new Browser('B', 'articles', state());
+    sync(1000, a, b);
+    delete has(b)[MAIL.id];
+    sync(2000, a, b);
+    expect(Object.keys(has(a))).toEqual([HN.id]);
+    delete has(a)[HN.id];
+    a.note(3000);
+    has(b)[HN.id]!.tags = ['系统', '还要看'];
+    b.note(3001);
+    sync(4000, a, b);
+    expect(has(b)[HN.id]).toBeUndefined();
+    const [clash] = list(a);
+    expect(clash).toMatchObject({ collection: 'articles', label: '文章', title: HN.title });
+    settleClash(a.doc, clash!.key, clash!.sides[1]!.id, 'A', 5000);
+    a.parts = { ...a.parts, ...project(collectionOf('articles')!, a.doc, a.parts).parts };
+    sync(6000, a, b);
+    expect(has(b)[HN.id]).toMatchObject({ titleZh: HN.titleZh, score: 9 });
+    expect([...has(b)[HN.id]!.tags].sort()).toEqual(['系统', '还要看'].sort());
+  });
+
+  it('云端来的内容照样过校验：不是 http 的链接、对不上的编号不进收藏', () => {
+    const a = new Browser('A', 'articles', { emailSaved: { articles: { x: { ...HN, id: 'x', hnId: 'x', savedAt: 1, tags: [] }, y: { ...MAIL, id: 'y', url: 'javascript:alert(1)', savedAt: 1, tags: [] } } } } as unknown as CloudParts);
+    a.note(10);
+    const b = new Browser('B', 'articles', state());
+    b.pull([a], 20);
+    expect(has(b)).toEqual({});
   });
 });
 

@@ -1,6 +1,6 @@
 // @ts-check
 // 跨浏览器同步（DECISIONS §146）：两个真的浏览器（两个用户目录）连同一个（假的）Google 账号，存储、后台、授权、Drive 请求都是真的跑。
-// 首次合并、改动自动传过去、删除不复活、离线后各自的都在、换账号时停下、API 没启用时说清楚、断开后不再发请求。
+// 首次合并、改动自动传过去、删除不复活、「文章」的收藏在另一个浏览器里看得到（§158）、离线后各自的都在、换账号时停下、API 没启用时说清楚、断开后不再发请求。
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -56,6 +56,10 @@ export async function cloudSync(t) {
   };
   // 前面几部分在这个浏览器里存过的 B 站收藏先记下，最后还原
   const before = await videos(sw);
+  /** 「文章」的收藏（DECISIONS §158） */
+  const articles = async (/** @type {Worker} */ w) => /** @type {Record<string, any>} */ ((await w.evaluate(() => /** @type {any} */ (globalThis).chrome.storage.local.get('emailSaved'))).emailSaved?.articles ?? {});
+  const writeArticles = (/** @type {Worker} */ w, /** @type {Record<string, any>} */ v) => w.evaluate((x) => /** @type {any} */ (globalThis).chrome.storage.local.set({ emailSaved: { articles: x } }), v);
+  const articlesBefore = await articles(sw);
 
   console.log('\n[跨浏览器同步：开启 → 增量申请 Drive 应用数据 → 两边现有的合在一起]');
   await write(sw, { ...video(V1, '音乐'), ...video(V2) });
@@ -69,6 +73,9 @@ export async function cloudSync(t) {
   const sideAt = panel.getByTestId('sync-now-at');
   check((await panel.getByTestId('sync-now').count()) === 0, '没开启同步时，侧边栏顶上没有「立即同步」和时间');
   check((await options.locator('.options > .top button').count()) === 0, '设置页标题栏里没有按钮了');
+  await panel.getByRole('tab', { name: '文章' }).click();
+  const where = panel.getByTestId('email-where');
+  check((await where.textContent()) === '收藏只存在本机', `没开启同步时，「文章」页照旧写：${await where.textContent()}`);
   // 置顶只在这个浏览器里（DECISIONS §154）：下面来回同步之后，那一边还是默认的
   await options.getByTestId('pin-email').click();
   await options.locator('[data-testid="pin-email"][aria-pressed="true"]').waitFor({ timeout: 3000 });
@@ -140,6 +147,43 @@ export async function cloudSync(t) {
   const pinsOf = async (/** @type {Worker} */ w) => /** @type {any} */ (await w.evaluate(() => /** @type {any} */ (globalThis).chrome.storage.local.get('optionPins'))).optionPins;
   check((await pinsOf(sw))?.ids.at(-1) === 'email' && (await pinsOf(sw2)) === undefined && !requests.some((r) => r.body.includes('optionPins')), '设置页的置顶没有跟着同步走');
 
+  console.log('\n[跨浏览器同步：「文章」的收藏（DECISIONS §158）——在一边收藏、加标签、移出，另一边的收藏列表跟着变]');
+  check(((await where.textContent()) ?? '').includes('另存一份在你自己的 Google Drive'), `开着同步时，「文章」页写明：${await where.textContent()}`);
+  check(((await options.getByTestId('cloud-sync').textContent()) ?? '').includes('文章的收藏'), '设置页第 26 节的范围里有文章的收藏');
+  const hnArticle = { id: 'hn-48100001', hnId: '48100001', title: 'A 19-year-old scheduler bug', titleZh: '一个潜伏 19 年的调度器 bug', url: 'https://blog.example.org/leap-second-scheduler', site: 'example.org', author: 'mbrandt', points: 1280, responses: 668, score: 9, reason: '当事人写的排查过程', savedAt: Date.now(), tags: ['系统'] };
+  const page2 = await other.newPage();
+  page2.on('pageerror', (e) => consoleErrors.push(`sidepanel(B) pageerror: ${e.message}`));
+  await page2.goto(`chrome-extension://${extId}/sidepanel.html`);
+  await page2.getByRole('tab', { name: '文章' }).click();
+  await page2.getByTestId('email-mode-saved').click();
+  const row = page2.getByTestId('email-saved-item').filter({ hasText: hnArticle.title });
+  check((await row.count()) === 0, '另一个浏览器里本来没有这一条');
+  from = drive().length;
+  await writeArticles(sw, { ...(await articles(sw)), [hnArticle.id]: hnArticle });
+  check(await until(async () => wrote(from) > 0), '收藏了一篇，几秒后自动传上去');
+  await now(b);
+  await page2.bringToFront();
+  await row.waitFor({ timeout: 10_000 });
+  const shown = (await row.textContent()) ?? '';
+  check([hnArticle.titleZh, '9', hnArticle.reason, 'Hacker News', 'example.org', '1,280 点', '#系统'].every((s) => shown.includes(s)), `另一个浏览器的收藏列表里有它，译名、分数、理由、来源、标签都在，不用重开侧边栏：${shown}`);
+  check((await row.locator('a.xhs-title').getAttribute('href')) === hnArticle.url, '点标题打开的是原文');
+  await page2.screenshot({ path: join(shots, 'cloud-articles.png') });
+  const { [hnArticle.id]: mine, ...others } = await articles(sw2);
+  await writeArticles(sw2, { ...others, [hnArticle.id]: { ...mine, tags: ['系统', '还要看'] } });
+  await now(b);
+  await now(options);
+  check((await articles(sw))[hnArticle.id]?.tags.join() === '系统,还要看', '在另一边加的标签传回来了');
+  await page2.bringToFront();
+  await row.getByTestId('email-remove').click();
+  await until(async () => !(hnArticle.id in (await articles(sw2))));
+  await now(b);
+  await now(options);
+  check(!(hnArticle.id in (await articles(sw))), '在另一边移出收藏，这边也没了');
+  await now(options);
+  await now(b);
+  check(!(hnArticle.id in (await articles(sw2))) && JSON.stringify(Object.keys(await articles(sw)).sort()) === JSON.stringify(Object.keys(articlesBefore).sort()), '再来回同步也没有活过来，原来收藏的都还在');
+  await page2.close();
+
   console.log('\n[跨浏览器同步：没连上时各改各的，恢复后都在；失败说得清原因]');
   driveMode.api = 'off';
   await write(sw, { ...(await videos(sw)), ...video(V1, '又收回来') });
@@ -193,6 +237,7 @@ export async function cloudSync(t) {
   await options.waitForTimeout(500);
   from = drive().length;
   await write(sw, before);
+  await writeArticles(sw, articlesBefore);
   await options.waitForTimeout(5000);
   check(drive().length === from && driveFiles('anna').length > 0 && Object.keys(await videos(sw2)).length === 3, '断开后改动不再传；云端和另一个浏览器里的都还在');
   await panel.reload();

@@ -2,7 +2,7 @@
 // 翻译、评分和总体结论只在你点按钮时运行，在侧边栏里直接调大模型；发送的内容见 core/prompts.ts 的 buildEmail…Prompt、buildHn…Prompt。
 
 import { EMAIL, HN, LLM_TASKS } from '../config/defaults';
-import { applyEmailOp, digestStats, keepLatest, parseScores, parseVerdict, rankArticles, verdictKey, type EmailArticle, type EmailOp } from '../core/email';
+import { applyEmailOp, completeSaved, digestStats, keepLatest, parseScores, parseVerdict, rankArticles, verdictKey, type EmailArticle, type EmailOp } from '../core/email';
 import { parseTitles, titleKey, withTitles } from '../core/hn';
 import {
   EMAIL_SCORE_SCHEMA,
@@ -106,6 +106,7 @@ export async function translateTitles(ctx: AppContext, articles: readonly EmailA
         for (const [title, zh] of got) next[titleKey(title)] = { zh, at, model: llm.model };
         return keepLatest(next, HN.maxTitles);
       });
+      await completeSavedArticles(ctx);
       result.done += got.size;
       result.missing += batch.length - got.size;
       result.usd += translationCostUsd(llm.model, usage.inputTokens, usage.outputTokens);
@@ -157,6 +158,7 @@ export async function scoreArticles(ctx: AppContext, articles: readonly EmailArt
         for (const [id, r] of got) next[id] = { ...r, at, model: llm.model };
         return keepLatest(next, EMAIL.maxScores);
       });
+      await completeSavedArticles(ctx);
       result.scored += got.size;
       result.missing += batch.length - got.size;
       result.usd += translationCostUsd(llm.model, usage.inputTokens, usage.outputTokens);
@@ -185,6 +187,15 @@ export async function concludeArticles(ctx: AppContext, articles: readonly Email
     const result: EmailScoreResult = { asked: 0, scored: 0, missing: 0, cached, usd: 0, estimatedPrice: !llmPrice(llm.model).known, model: llm.model, verdict: 'skipped' };
     await writeVerdict(ctx, articles, result, source);
     return result;
+  });
+}
+
+/** 先收藏、后来才翻译或评估的：把译名、分数补进收藏（只补缺的）。没有可补的就不写，免得白白惊动跨浏览器同步 */
+export async function completeSavedArticles(ctx: AppContext): Promise<void> {
+  await ctx.locker.withLock(stores.emailSaved.key, async () => {
+    const state = await stores.emailSaved.read(ctx.kv);
+    const next = completeSaved(state, await stores.articleTitles.read(ctx.kv), await stores.emailScores.read(ctx.kv));
+    if (next !== state) await stores.emailSaved.write(ctx.kv, next);
   });
 }
 
