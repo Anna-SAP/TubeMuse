@@ -1063,10 +1063,10 @@ export interface ClipCaptureCaught {
   lateMs: number;
 }
 
-/** 图的一块（base64）。rgba：没压缩的像素（大画面、录制中），由侧边栏编成 PNG；png：已经在页面里编好的 PNG */
+/** 图的一块（base64）。rgb：没压缩的像素（Chrome），由侧边栏编成 PNG；png：已经在页面里编好的 PNG（Firefox） */
 export interface ClipCapturePart {
   type: 'part';
-  format: 'rgba' | 'png';
+  format: 'rgb' | 'png';
   index: number;
   parts: number;
   data: string;
@@ -1078,6 +1078,17 @@ export type ClipCaptureReply = ClipCaptureCaught | ClipCapturePart | { type: 'fa
 export function captureLateMs(at: unknown, now: number, playing: boolean): number {
   if (!playing || typeof at !== 'number' || !Number.isFinite(at)) return 0;
   return Math.max(0, Math.round(now - at));
+}
+
+/** 视频画面没有透明的地方：RGBA 去掉 A，要传的少四分之一 */
+export function dropAlpha(rgba: Uint8ClampedArray): Uint8Array {
+  const out = new Uint8Array((rgba.length / 4) * 3);
+  for (let i = 0, o = 0; i < rgba.length; i += 4) {
+    out[o++] = rgba[i]!;
+    out[o++] = rgba[i + 1]!;
+    out[o++] = rgba[i + 2]!;
+  }
+  return out;
 }
 
 /** 字节切成几块（runtime 消息只能传 JSON，单条上限 64 MB），每块转成 base64 时才占内存 */

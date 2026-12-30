@@ -1,9 +1,9 @@
 // Capture 的侧边栏这一头（DECISIONS §159）：连上录制脚本截一帧、像素在 Worker 里编成 PNG、下载按浏览器的限流排队。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { bytesToBase64, type ClipCaptureCaught, type ClipCapturePart } from '../../src/core/clips';
+import { bytesToBase64, captureParts, dropAlpha, type ClipCaptureCaught, type ClipCapturePart } from '../../src/core/clips';
 import { CLIPS } from '../../src/config/defaults';
 import { DownloadGate } from '../../src/ui/shared/download';
-import type { RawFrame } from '../../src/ui/shared/png-encode';
+import { rgbaFromParts, type RawFrame } from '../../src/ui/shared/png-encode';
 import { CAPTURE_LOST, CAPTURE_STUCK, PngEncoder, grabFrame } from '../../src/ui/sidepanel/capture';
 
 /** 假的连接：记下发出去的，由测试扮演页面那一头 */
@@ -21,7 +21,7 @@ function fakePort() {
   return { port: port as unknown as chrome.runtime.Port, disconnect: port.disconnect, sent, say: (m: unknown) => got.forEach((f) => f(m)), drop: () => gone.forEach((f) => f()) };
 }
 const caught: ClipCaptureCaught = { type: 'caught', videoId: 'abc123DEF45', title: '标题', time: 12.5, width: 2, height: 1, lateMs: 0 };
-const part = (index: number, parts: number, data: string, format: ClipCapturePart['format'] = 'rgba'): ClipCapturePart => ({ type: 'part', format, index, parts, data });
+const part = (index: number, parts: number, data: string, format: ClipCapturePart['format'] = 'rgb'): ClipCapturePart => ({ type: 'part', format, index, parts, data });
 const png = new Blob(['png'], { type: 'image/png' });
 
 beforeEach(() => {
@@ -124,6 +124,23 @@ describe('截一帧', () => {
     t.say(caught);
     t.say(part(0, 1, 'AAAA'));
     expect(t.enc).not.toHaveBeenCalled();
+  });
+});
+
+describe('像素去掉透明通道再传，到了补回来', () => {
+  const rgba = Uint8ClampedArray.from({ length: 5 * 3 * 4 }, (_, i) => (i % 4 === 3 ? 255 : (i * 13) % 251));
+  it('不管从哪里切开，拼回来一个点都不差', () => {
+    const rgb = dropAlpha(rgba);
+    expect(rgb.length).toBe(45);
+    for (const size of [1, 2, 4, 7, 44, 45, 100]) {
+      const parts = [...captureParts(rgb, 'rgb', size)].map((p) => p.data);
+      expect([...rgbaFromParts({ parts, width: 5, height: 3 })]).toEqual([...rgba]);
+    }
+  });
+  it('多了少了都不拼出一张错位的图', () => {
+    const parts = [...captureParts(dropAlpha(rgba), 'rgb')].map((p) => p.data);
+    expect(() => rgbaFromParts({ parts, width: 5, height: 4 })).toThrow('没有送全');
+    expect(() => rgbaFromParts({ parts, width: 5, height: 2 })).toThrow('比画面多');
   });
 });
 

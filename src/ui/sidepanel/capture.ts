@@ -1,7 +1,7 @@
 // Capture 的侧边栏这一头：连上录制脚本、截下一帧、送回来的是像素时编成 PNG（不含界面和保存，见 DECISIONS §159）。
 import { CLIP_CAPTURE_PORT, base64ToBytes, type ClipCaptureCaught, type ClipCapturePart, type ClipCaptureReply, type ClipCaptureRequest } from '../../core/clips';
 import { CLIPS } from '../../config/defaults';
-import { encodeRgbaPng, type RawFrame } from '../shared/png-encode';
+import { encodeRgbPng, type RawFrame } from '../shared/png-encode';
 import type { EncodeJob, EncodeResult } from './capture-worker';
 
 /** 说得清原因的失败：message 直接给你看 */
@@ -23,7 +23,7 @@ export class PngEncoder {
 
   constructor(
     private readonly create: () => WorkerLike = () => new Worker('capture-worker.js') as WorkerLike,
-    private readonly here: (f: RawFrame) => Promise<Blob> = encodeRgbaPng,
+    private readonly here: (f: RawFrame) => Promise<Blob> = encodeRgbPng,
   ) {}
 
   /** 先把 Worker 起好：第一次截图不用等它 */

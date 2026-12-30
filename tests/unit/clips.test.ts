@@ -204,11 +204,11 @@ describe('Capture 截图', () => {
   });
   it('一帧切成几块，按顺序拼回来一个字节不差；放得下时只有一块', () => {
     const bytes = Uint8Array.from({ length: 1000 }, (_, i) => i % 256);
-    const parts = [...captureParts(bytes, 'rgba', 300)];
-    expect(parts.map((p) => [p.index, p.parts, p.format])).toEqual([[0, 4, 'rgba'], [1, 4, 'rgba'], [2, 4, 'rgba'], [3, 4, 'rgba']]);
+    const parts = [...captureParts(bytes, 'rgb', 300)];
+    expect(parts.map((p) => [p.index, p.parts, p.format])).toEqual([[0, 4, 'rgb'], [1, 4, 'rgb'], [2, 4, 'rgb'], [3, 4, 'rgb']]);
     expect(parts.flatMap((p) => [...base64ToBytes(p.data)])).toEqual([...bytes]);
     // 没压缩的 4K 一帧也是一块：页面忙时不用多等一轮
-    expect(3840 * 2160 * 4).toBeLessThanOrEqual(CLIPS.captureChunkBytes);
+    expect(3840 * 2160 * 3).toBeLessThanOrEqual(CLIPS.captureChunkBytes);
     expect([...captureParts(bytes, 'png')]).toHaveLength(1);
   });
   it('比按下去晚了多少：在放时按时钟算，暂停着是 0，时钟对不上时不写负数', () => {
