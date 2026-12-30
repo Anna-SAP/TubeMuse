@@ -4447,3 +4447,26 @@ Web Speech API。检测 `SpeechRecognition.available({processLocally:true})`：�
   - 真实的下载限流用原始 CDP 单独测（一次性脚本，不进仓库），结果见上面"连点不会被浏览器拦下载"。
   - **没能验证的**：装好的新版在用户自己的 Comet 和 Firefox 上；真实的显卡解码视频上从头到尾的耗时；真实剪贴板变慢的情形。
 - **日后如何替换**：取帧在 `src/content/clipper.ts` 的 `captureFrame`，侧边栏这一头在 `src/ui/sidepanel/capture.ts`，编码在 `src/ui/shared/png-encode.ts`。
+
+## 160. Suno：在歌曲页上一键把 Styles 全文存成"歌名 Style.txt"（2026-12-31，用户要求；按钮文案和位置、文件名和内容、什么时候点哪个"… More"、哪些情形不下载、只读主区、不联网不加权限、照歌词下载的结构走，都是用户定的；下面写"主程定"的由主程定）
+
+- **需求**：「⬇ 下载 Style（.txt）」和「下载歌词」并列，只在歌曲页上出现；点的时候才读一次主区"Styles"那一栏的全文，原样存成 `<歌名> Style.txt`。截断着、读不到全文时才点 Styles 自己末尾的"… More"，绝不点歌词的。读不全就不存。
+- **外部事实（2026-12-31 实测，用户截图里那一首和"More by"里的另外几首；先用云端浏览器看，再在用户电脑的 Chrome 里新开一个标签页读原始结构，没登录操作、没播放）**
+  - `<section><div><h3>Styles</h3><button aria-label="Copy styles to clipboard"></button></div><div><div><div><a href="/style/…">一段</a>, <a>一段</a>…</div></div> <button aria-expanded="false">... <span>More</span></button></div></section>`。逗号隔开的每一段是一个链接，逗号和空格是链接之间的文字，所以按文字节点拼起来就是原文。§113 里歌词栏的结构没变。
+  - **收着时放的不是全文的前半截，而是另一份概括**：截图那首显示"synthwave, ballad"，全文是"Dark synthwave ballad, 92 BPM slow pulse; high, …"。存错了从文字上看不出来，所以有没有收着只能看按钮。
+  - 没有概括的歌（"With Your Blue Cup"）一打开就是全文，没有"… More"。
+  - "排除"的风格也显示在这一栏里，前面带 U+2011 连字符（"‑upbeat pop"）。
+  - 站内换歌：网址、歌名、Styles 同一刻换好（点了之后约 0.8–0.9 秒），每 20 毫秒看一眼，没看到过张冠李戴的一刻。
+- **做法**
+  - **页面脚本**（`src/content/suno.ts`）：新消息 `tubemuse:suno:get-style`。认栏、点击、读取各写一份（`mainStyles` / `expandMainStyles` / `readStyle`），**歌词那几个函数一个字没动**。`mainStyles` 从"Styles"标题往上一层层找后面有字的那一块；走到装着别的标题（"Lyrics""Comments"）的那一层就停下、说认不出，所以碰不到歌词的"… More"。能点的只有一种按钮：这一栏里唯一的、字对得上"… More"、标着 `aria-expanded="false"`、不是菜单的那个。有"More"字样却对不上这些条件的，算收着、不点、照实说；正文以省略号结尾又没有"Less"的也算。
+  - 点完每 50 毫秒看一眼，最多 2 秒；读到之后隔 300 毫秒再读一遍，还是同一首、两遍一样才交出去；等的时候网址换了就说"页面还在变"。收着时读到的半截根本不交给侧边栏。
+  - **校验**（`src/core/suno-style.ts`，纯逻辑）：当不可信输入。只去掉看不见的（控制字符、零宽字符、首尾空白），换行统一成 `\n`，不换行空格变普通空格，别的不动。"不像一段 Style"（主程定）：超过 1 万字、没有字母或文字、整段只是页面上的字（More、Copy styles…）、有单独一行的歌词段落标记（`[Verse 1]`）。正文末尾还带着"… More"的按没展开处理。
+  - **文件名**：`safeFileTitle`，和歌词同一条规则；没有歌名时 `Suno <ID 前 8 位> Style.txt`。
+  - **界面**：同一块里、歌词按钮右边；这一块的标题从"这一页的歌词"改成"这一页的歌词和 Style"（主程定）。成功时写文件名、字符数、有没有替你展开。读到一半换了歌时，那一块会跟着换成新的歌，"页面还在变，没有下载"这句话留到新的那一块里，不然就等于什么都没说。
+  - **构建时检查**（`scripts/build.mjs`）：`content-suno.js` 从只许一处 `.click()` 改成只许两处，并且各归各的——`expandMainLyrics` 只点 `mainLyrics` 认出来的按钮、只在 `readLyrics` 里用；`expandMainStyles` 只点 `mainStyles` 认出来的、只在 `readStyle` 里用；混用就构建失败。别的禁止项一条没松。
+  - 设置页"网络出口"那一段原来写着不读歌词、不点任何按钮，§113 之后就不准了，这次一起改成现状。
+- **放弃了的**：① 和歌词共用一个"认栏 + 点击"的函数——少几十行，但改一边会动到另一边，用户明确说了歌词那条不要改坏；② 点 Suno 自己的"Copy styles"再读剪贴板——要多点一个按钮，还会盖掉用户的剪贴板；③ 详情栏里有这一首时从那里取——用户说只读主区；④ 去掉"排除"的那几项或把 U+2011 换成普通连字符——用户要原样。
+- **不变的**：网络出口、权限、manifest、注入范围、存储、歌词下载的行为和文件。
+- **验证**：单测 `tests/unit/suno-style.test.ts`；`suno-lyrics.test.ts` 一个字没改。e2e `parts/suno.mjs`（仿页面的 Styles 栏照上面实测的结构重写）：原样存下、已展开不点、本来就是全文不点、详情栏开着另一首不取、正在变、点了不展开、按钮认不出、"… More"不是按钮、没有 Styles 栏、认不出正文、内容像歌词、读到一半换歌；歌词和 Styles 的"… More"分开计数，互相一次都没点到。Firefox e2e 同样走一遍成功和没展开两种。读取函数还在真实的歌曲页上跑过（在用户的 Chrome 里，把同一段代码放进页面执行，不是装好的扩展）：只点了 Styles 的"… More"一下，歌词还收着，0.4 秒读到全文，再读一次不点。
+- **没能验证的**：装好的新版在用户自己的 Comet 和 Firefox 上；真实页面右边的详情栏里 Styles 长什么样（反正不读）；失败的几种情形只在仿页面上造得出来。
+- **日后如何替换**：Suno 改版时看 `src/content/suno.ts` 的 `mainStyles()`，e2e 的仿页面 `stylesColumn()` 照新结构改。

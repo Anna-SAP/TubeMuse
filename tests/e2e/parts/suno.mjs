@@ -2,6 +2,7 @@
 // Suno（DECISIONS §98）：侧边栏「Suno」页认出播放条上的这首、一键收藏（同名的版本按歌曲 ID 分开）、标签、"在 Suno 播放"，以及这一页的红线。
 // 「下载歌词」（DECISIONS §113）：歌曲页上把这一页的歌词存成"歌名 lyrics.txt"；折叠着、详情栏里又没有这一首时替你点歌词末尾的"… More"（只点这一个），
 // 展不开、认不出按钮就照实说；详情栏里是别的歌时不取它的。
+// 「下载 Style」（DECISIONS §160）：旁边另一个按钮，把 Styles 栏的全文原样存成"歌名 Style.txt"；只点 Styles 自己的"… More"，读不全、不像的都照实说、不存。
 // 页面是照 2026-12-05、2026-12-18 实测结构写的仿 Suno（tests/e2e/suno-pages.mjs）：播放条先换歌、音频后到；歌曲页一打开播放条上就是这首。
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -280,6 +281,110 @@ export async function suno(t) {
   await instPage.close();
   await songPage.evaluate(() => /** @type {any} */ (window).__details(false));
 
+  console.log('\n[Suno：下载 Style——旁边另一个按钮，把 Styles 栏的全文原样存成"歌名 Style.txt"；只点 Styles 自己的"… More"，读不全、不像的照实说、不存]');
+  await songPage.bringToFront();
+  const blockOf = (/** @type {string} */ id) => panel.locator(`[data-testid="suno-lyrics"][data-id="${id}"]`);
+  await blockOf(A.id).waitFor({ timeout: 8000 });
+  const inPage = (/** @type {string} */ js) => songPage.evaluate(js);
+  const styleClicks = () => /** @type {Promise<number>} */ (inPage('window.__styleMoreClicks'));
+  const styleState = () => songPage.locator('.styles button[aria-expanded]').getAttribute('aria-expanded');
+  check((await styleClicks()) === 0 && (await styleState()) === 'false', '上面下载了那么多次歌词：Styles 自己的"… More"一次都没点过，Styles 还收着');
+  const [lyricsBtn, styleBtn] = [await panel.getByTestId('suno-lyrics-download').boundingBox(), await panel.getByTestId('suno-style-download').boundingBox()];
+  check(
+    ((await panel.getByTestId('suno-style-download').textContent()) ?? '') === '⬇ 下载 Style（.txt）' && !!lyricsBtn && !!styleBtn && Math.abs(lyricsBtn.y - styleBtn.y) < 2 && styleBtn.x >= lyricsBtn.x + lyricsBtn.width,
+    '「⬇ 下载 Style（.txt）」在同一块里、歌词按钮的右边',
+  );
+  /** @type {import('playwright').Download[]} */
+  const styleFiles = [];
+  const onStyleFile = (/** @type {import('playwright').Download} */ d) => styleFiles.push(d);
+  panel.on('download', onStyleFile);
+  /** 点「下载 Style」，等它说完：成功或原因 */
+  const styleClick = async () => {
+    await panel.getByTestId('suno-style-download').click();
+    await panel.waitForFunction(() => document.querySelector('[data-testid="suno-style-done"], [data-testid="suno-style-error"]'), null, { timeout: 6000 });
+    const err = panel.getByTestId('suno-style-error');
+    return (await err.count()) ? { ok: false, text: (await err.textContent()) ?? '' } : { ok: true, text: (await panel.getByTestId('suno-style-done').textContent()) ?? '' };
+  };
+  const styleDownload = async () => {
+    const [d] = await Promise.all([panel.waitForEvent('download'), styleClick()]);
+    return { name: d.suggestedFilename(), body: readFileSync(/** @type {string} */ (await d.path()), 'utf8'), done: (await panel.getByTestId('suno-style-done').textContent()) ?? '' };
+  };
+  /** 不该下载的情形：说了什么、多点了几下 Styles 的"… More"、多存了几个文件 */
+  const styleRefused = async () => {
+    const [clicks, files] = [await styleClicks(), styleFiles.length];
+    const r = await styleClick();
+    await panel.waitForTimeout(150);
+    return { ...r, clicks: (await styleClicks()) - clicks, files: styleFiles.length - files };
+  };
+
+  // 歌词也收着：两个"… More"都在页面上，只能点 Styles 的那个
+  await inPage('window.__setExpanded(false)');
+  const lyricsMore0 = await moreClicks();
+  const st1 = await styleDownload();
+  check(
+    st1.name === `${A.title} Style.txt` && st1.body === `${A.style}\n` && st1.done.includes('替你点了') && (await styleClicks()) === 1 && (await styleState()) === 'true',
+    `Styles 收着（页面上只有概括"${A.tags}"）：替你点一下它自己的"… More"，存成"${st1.name}"，和原文一字不差（词序、逗号、分号、大小写、带连字符的"排除"项），没有标题和按钮的字，末尾一个换行；不点"Less"收回去`,
+  );
+  check((await moreClicks()) === lyricsMore0 && (await lyricsState()) === 'false', '歌词的"… More"没点，歌词还收着');
+  const st2 = await styleDownload();
+  check(st2.body === st1.body && !st2.done.includes('替你点了') && (await styleClicks()) === 1, 'Styles 已经展开：直接读，一下都不点');
+  await inPage('window.__setStyleOpen(false); window.__details(true);');
+  const st3 = await styleDownload();
+  check(st3.name === `${A.title} Style.txt` && st3.body === st1.body && (await styleClicks()) === 2, '右边详情栏开着另一首歌：不取它的，仍展开主区这一首的 Styles');
+  await inPage('window.__details(false)');
+  await panel.screenshot({ path: join(shots, '71-suno-style.png'), fullPage: true });
+
+  await inPage('window.__flickerStyle(1500)');
+  const sr1 = await styleRefused();
+  check(!sr1.ok && sr1.text.includes('页面还在变') && sr1.files === 0 && sr1.clicks === 0, `Styles 正在变（两遍不一样）：不存（${sr1.text}）`);
+  await panel.waitForTimeout(1600);
+  await inPage('window.__setStyleOpen(false); window.__stuckStyle(true);');
+  const sr2 = await styleRefused();
+  check(!sr2.ok && sr2.text.includes('替你点了 Styles') && sr2.text.includes('秒内没展开') && sr2.text.includes('不存半截') && sr2.files === 0 && sr2.clicks === 1, `点了没展开：只点一下，不存（${sr2.text}）`);
+  await inPage("window.__stuckStyle(false); window.__styleMode('odd');");
+  const sr3 = await styleRefused();
+  check(!sr3.ok && sr3.text.includes('没认出') && sr3.text.includes('没有替你点') && sr3.files === 0 && sr3.clicks === 0, `按钮上的字认不出：不点，不存（${sr3.text}）`);
+  await inPage("window.__styleMode('plain')");
+  const sr4 = await styleRefused();
+  check(!sr4.ok && sr4.text.includes('没认出') && sr4.text.includes('不存半截') && sr4.files === 0 && sr4.clicks === 0, `"… More"不再是按钮、混进了正文：看得出是截断的，不存（${sr4.text.slice(0, 40)}…）`);
+  await inPage("window.__styleMode('missing')");
+  const sr5 = await styleRefused();
+  check(!sr5.ok && sr5.text.includes('没有 Styles 那一栏') && sr5.files === 0, `页面上没有 Styles 栏：不存，也没去碰歌词（${sr5.text}）`);
+  await inPage("window.__styleMode('empty')");
+  const sr6 = await styleRefused();
+  check(!sr6.ok && sr6.text.includes('认不出里面的正文') && sr6.files === 0, `有标题、认不出正文：不存（${sr6.text}）`);
+  await inPage("window.__styleMode('lyrics')");
+  const sr7 = await styleRefused();
+  check(!sr7.ok && sr7.text.includes('不像一段 Style') && sr7.files === 0, `读到的不像一段 Style：不存（${sr7.text}）`);
+  await inPage("window.__styleMode('')");
+
+  // 站内换到没有概括的那首：一打开就是全文，没有"… More"
+  await songPage.evaluate((id) => /** @type {any} */ (window).__spaTo(id), B.id);
+  await blockOf(B.id).waitFor({ timeout: 8000 });
+  check((await panel.getByTestId('suno-style-error').count()) === 0, '换到另一首：上一首的提示不留着');
+  const clicksB = await styleClicks();
+  const st4 = await styleDownload();
+  check(st4.name === `${B.title} Style.txt` && st4.body === `${B.style}\n` && !st4.done.includes('替你点了') && (await styleClicks()) === clicksB, 'Styles 本来就是全文（没有"… More"）：直接存，一下都不点');
+
+  // 读到一半页面换成另一首
+  await songPage.evaluate((id) => /** @type {any} */ (window).__spaTo(id), A.id);
+  await blockOf(A.id).waitFor({ timeout: 8000 });
+  await songPage.evaluate((id) => /** @type {any} */ (window).__moveOnStyle(id), C.id);
+  const filesBeforeMove = styleFiles.length;
+  await panel.getByTestId('suno-style-download').click();
+  await blockOf(C.id).getByTestId('suno-style-error').filter({ hasText: '页面还在变' }).waitFor({ timeout: 8000 });
+  check(styleFiles.length === filesBeforeMove, '读到一半站内换了歌：不存；侧边栏换到新的那首后，"页面还在变"的说明还在');
+  const st5 = await styleDownload();
+  check(st5.name === `${C.title} Style.txt` && st5.body === `${C.style}\n`, '停下来再点：存的是现在这一首的 Style');
+  check(
+    (await moreClicks()) === lyricsMore0 &&
+      (await inPage('window.__nativeClicks - window.__moreClicks - window.__styleMoreClicks')) === 0 &&
+      styleFiles.length === 5 &&
+      styleFiles.every((d) => d.suggestedFilename().endsWith(' Style.txt')),
+    '下载 Style 全程没点过歌词的"… More"，除 Styles 自己的"… More"外什么都没点；失败的那几次一个文件都没存',
+  );
+  panel.off('download', onStyleFile);
+
   console.log('\n[Suno：音频还没载入时就收藏（没有时长）→ 放起来、读到时长后自动补上，标签和收藏时间不动]');
   await page.bringToFront();
   await page.evaluate((id) => {
@@ -305,8 +410,8 @@ export async function suno(t) {
   console.log('\n[Suno：红线——不点 Suno 的任何东西、不往页面加东西、不向 Suno 发请求、不下载]');
   check(
     (await page.evaluate(() => /** @type {any} */ (window).__nativeClicks)) === 0 &&
-      (await songPage.evaluate(() => /** @type {any} */ (window).__nativeClicks - /** @type {any} */ (window).__moreClicks)) === 0,
-    '没有点 Suno 页面上的任何东西（不点赞、不收藏、不下载）；只有下载歌词时点过歌词末尾的"… More"',
+      (await songPage.evaluate(() => /** @type {any} */ (window).__nativeClicks - /** @type {any} */ (window).__moreClicks - /** @type {any} */ (window).__styleMoreClicks)) === 0,
+    '没有点 Suno 页面上的任何东西（不点赞、不收藏、不下载）；只有下载歌词时点过歌词末尾的"… More"、下载 Style 时点过 Styles 末尾的"… More"',
   );
   check(
     (await page.evaluate(() => document.querySelectorAll('*').length)) === elementsBefore &&

@@ -17,6 +17,8 @@ export const SUNO_MSG = {
   state: 'tubemuse:suno:state',
   /** 侧边栏 → 页面脚本：读一次这个歌曲页的歌名和歌词（只在点「下载歌词」时；2026-12-18 新增，见 DECISIONS §113） */
   getLyrics: 'tubemuse:suno:get-lyrics',
+  /** 侧边栏 → 页面脚本：读一次这个歌曲页的歌名和 Styles 栏全文（只在点「下载 Style」时；2026-12-31 新增，见 DECISIONS §160） */
+  getStyle: 'tubemuse:suno:get-style',
 } as const;
 
 // ── 歌曲 ID 与链接 ──

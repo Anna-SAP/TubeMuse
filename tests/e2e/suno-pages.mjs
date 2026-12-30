@@ -14,8 +14,15 @@
 // - 右边的歌曲详情栏 <aside aria-label="Song details">（播放条右边的 ⓘ 打开）显示的是播放条上的那首（可能不是这一页的歌）：
 //   里面有指向 /song/<ID> 的链接、<h3> 歌名，歌词是全文——段落标记是单独的 <h4>，后面跟着 <button aria-label="Copy lyrics to clipboard">；
 // - 站内换歌时网址、歌名、歌词一起换。
+// 「下载 Style」（DECISIONS §160）用到的 Styles 栏，照 2026-12-31 实测的真实页面：
+// - <section><div><h3>Styles</h3><button aria-label="Copy styles to clipboard"></button></div><div><div><div><a href="/style/…">一段</a>, <a>一段</a></div></div>
+//   <button aria-expanded="false">... <span>More</span></button></div></section>：逗号和空格是链接之间的文字；
+// - 收着时放的不是全文的前半截，而是另一份概括（"synthwave, ballad"），点"… More"后换成全文（按钮变成 aria-expanded="true" 的"Less"）；
+//   没有概括的歌一打开就是全文，没有按钮；"排除"的风格也在全文里，前面带一个连字符（U+2011）；
+// - 详情栏里的 Styles 是假设的（没实测）：放一份别的字，确认绝不取它。
 // "音频"是一段有声音的 WAV（时长按比例缩短）。页面记下自己元素上的点击次数（__nativeClicks），其中点在歌词栏"… More"上的另记一份
-// （__moreClicks），用来确认 TubeMuse 只在下载歌词时点那一个按钮（DECISIONS §113），别的一概不点。
+// （__moreClicks），点在 Styles 栏"… More"上的也另记一份（__styleMoreClicks），用来确认 TubeMuse 只在下载歌词时点歌词的那一个（DECISIONS §113）、
+// 只在下载 Style 时点 Styles 的那一个（§160），别的一概不点。
 
 /** 歌词（原文，弯引号原样；末尾的 [Outro] 下面没有词，和真实页面一样） */
 const LYRICS_A =
@@ -24,14 +31,20 @@ const LYRICS_A =
 const LYRICS_B = '[Verse 1]\nSame title, other take\nThe garage beat is slower here\n\n[Chorus]\nCountdown, countdown';
 const LYRICS_C = '[Intro]\nError four-oh-four, the page is gone\n\n[Chorus]\nPage not found, page not found';
 
+/** Styles 全文：词序、逗号、分号、大小写都要原样；"排除"的带 U+2011 */
+const STYLE_A = "Melancholic UK garage, 130 BPM; swung 2-step, close-mic'd Female alto, with tape hiss; Rhodes, sub-bass, ‑EDM drop, ‑happy";
+const STYLE_B = 'UK garage, slower take, dusty drums';
+const STYLE_C = 'doo-wop, 404 blues, barbershop harmonies';
+const STYLE_D = 'Rain loop, ambient, no vocals';
+
 /** 同名的两个版本（真实时长 5:44、6:04，这里缩成 34 秒、36 秒）和另一首；第四首是纯音乐（歌曲页上没有歌词那一栏，不进播放条和列表） */
 export const SUNO_SONGS = [
-  { id: '3f2a1b9c-0d4e-4f5a-8b6c-7d8e9f0a1b2c', title: 'Countdown 26 - Melancholic UK garage', author: 'Anna Su', handle: 'annasu82', seconds: 34, lyrics: LYRICS_A },
-  { id: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', title: 'Countdown 26 - Melancholic UK garage', author: 'Anna Su', handle: 'annasu82', seconds: 36, lyrics: LYRICS_B },
-  { id: '226e9571-0e3b-49fd-9432-3eb2f4d66597', title: 'Page Not Found', author: 'dweb', handle: 'dwebsuno', seconds: 16, lyrics: LYRICS_C },
+  { id: '3f2a1b9c-0d4e-4f5a-8b6c-7d8e9f0a1b2c', title: 'Countdown 26 - Melancholic UK garage', author: 'Anna Su', handle: 'annasu82', seconds: 34, lyrics: LYRICS_A, style: STYLE_A, tags: 'uk garage, melancholic' },
+  { id: 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d', title: 'Countdown 26 - Melancholic UK garage', author: 'Anna Su', handle: 'annasu82', seconds: 36, lyrics: LYRICS_B, style: STYLE_B, tags: '' },
+  { id: '226e9571-0e3b-49fd-9432-3eb2f4d66597', title: 'Page Not Found', author: 'dweb', handle: 'dwebsuno', seconds: 16, lyrics: LYRICS_C, style: STYLE_C, tags: 'doo-wop' },
 ];
 /** 纯音乐：只有歌曲页 */
-export const SUNO_INSTRUMENTAL = { id: '9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d', title: 'Rain Loop (Instrumental)', author: 'Anna Su', handle: 'annasu82', seconds: 12, lyrics: '' };
+export const SUNO_INSTRUMENTAL = { id: '9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d', title: 'Rain Loop (Instrumental)', author: 'Anna Su', handle: 'annasu82', seconds: 12, lyrics: '', style: STYLE_D, tags: 'ambient' };
 
 /** 歌词栏折叠着时露出的前几行（真实页面上大约是第一段） */
 const LYRICS_PREVIEW_LINES = 7;
@@ -62,15 +75,32 @@ const LIST =
   ).join('') +
   `</div>`;
 
+/** 一段 Styles 文字：逗号隔开的每一段是一个链接，逗号和空格是链接之间的文字 */
+const styleLinks = (/** @type {string} */ t) => t.split(', ').map((x) => `<a title="${esc(x)}" href="/suno/style/${encodeURIComponent(x)}">${esc(x)}</a>`).join(', ');
+
+/**
+ * "Styles"一栏。mode：'' 照真实页面；'odd' 按钮上的字认不出（Suno 改版）；'plain' "… More"不再是按钮；'missing' 没有这一栏；
+ * 'empty' 有标题没正文；'lyrics' 这一栏里放的是歌词
+ */
+function stylesColumn(/** @type {{ style: string; tags: string; lyrics: string }} */ s, /** @type {boolean} */ open, /** @type {string} */ mode) {
+  if (mode === 'missing') return '';
+  const head = `<div class="head"><h3>Styles</h3><button type="button" aria-label="Copy styles to clipboard"><span aria-hidden="true"></span>⧉</button></div>`;
+  if (mode === 'empty') return `<section class="styles">${head}<div></div></section>`;
+  if (mode === 'lyrics') return `<section class="styles">${head}<div style="white-space: pre-wrap">${esc(s.lyrics)}</div></section>`;
+  const full = open || !s.tags;
+  const more = mode === 'plain' ? `<span>... More</span>` : `<button type="button" aria-expanded="${open}"><span aria-hidden="true"></span><span>${open ? 'Less' : mode === 'odd' ? '▾' : '... <span>More</span>'}</span></button>`;
+  return `<section class="styles">${head}<div><div><div>${styleLinks(full ? s.style : s.tags)}</div></div>${s.tags ? ` ${more}` : ''}</div></section>`;
+}
+
 /** 歌曲页主区：歌名、"Lyrics"一栏（折叠 / 展开）、"Styles"一栏（也有自己的"… More"） */
-function songMain(/** @type {{ title: string; lyrics: string }} */ s, /** @type {boolean} */ expanded, /** @type {string} */ preview, /** @type {string} */ moreLabel) {
+function songMain(/** @type {{ title: string; lyrics: string; style: string; tags: string }} */ s, /** @type {boolean} */ expanded, /** @type {string} */ preview, /** @type {string} */ moreLabel, /** @type {boolean} */ styleOpen, /** @type {string} */ styleMode) {
   const lyrics = s.lyrics
     ? `<section class="lyrics"><div class="head"><h3>Lyrics</h3></div><p style="white-space: pre-wrap">${esc(expanded ? s.lyrics : preview)}<!-- --> ` +
       `<button type="button" aria-expanded="${expanded}"><span aria-hidden="true"></span><span>${expanded ? 'Less' : moreLabel}</span></button></p></section>`
     : '';
   return (
     `<div class="song-page"><header><img alt="" width="96" height="96"><div><h1>${esc(s.title)}</h1><button aria-label="Edit title">✎</button></div></header>` +
-    `${lyrics}<section class="styles"><div class="head"><h3>Styles</h3><button aria-label="Copy styles">⧉</button></div><p>UK garage, melancholic ... <button type="button" aria-expanded="false">More</button></p></section></div>`
+    `${lyrics}${stylesColumn(s, styleOpen, styleMode)}<section class="comments"><h3>Comments</h3><p>No comments yet!</p></section></div>`
   );
 }
 
@@ -83,20 +113,30 @@ function details(/** @type {{ id: string; title: string; lyrics: string }} */ s)
   return (
     `<aside aria-label="Song details"><button aria-label="Close">×</button><a href="/suno/song/${s.id}?show_comments=true">💬 0</a><h3>${esc(s.title)}</h3>` +
     `<div class="details-lyrics"><div>${body}</div><button title="Copy lyrics to clipboard" aria-label="Copy lyrics to clipboard">⧉</button></div>` +
-    `<a href="/suno/song/${s.id}">Open song</a></aside>`
+    `<section><h4>Styles</h4><p>details-panel style of ${esc(s.title)}</p></section><a href="/suno/song/${s.id}">Open song</a></aside>`
   );
 }
 
 const SCRIPT =
   `window.__nativeClicks = 0; document.addEventListener('click', () => window.__nativeClicks++, true);` +
   `const SONGS = ${JSON.stringify([...SUNO_SONGS, SUNO_INSTRUMENTAL])};` +
-  `const songMain = ${songMain.toString()}; const details = ${details.toString()}; const PREVIEW = ${LYRICS_PREVIEW_LINES};` +
-  `let pageSong; let expanded = false; let detailsOpen = false; let stuckMore = false; let oddMore = false;` +
+  `const styleLinks = ${styleLinks.toString()}; const stylesColumn = ${stylesColumn.toString()}; const songMain = ${songMain.toString()}; const details = ${details.toString()}; const PREVIEW = ${LYRICS_PREVIEW_LINES};` +
+  `let pageSong; let expanded = false; let detailsOpen = false; let stuckMore = false; let oddMore = false; let styleOpen = false; let stuckStyle = false; let styleMode = '';` +
   `const preview = (s) => s.lyrics.split('\\n').slice(0, PREVIEW).join('\\n');` +
-  `function renderMain() { const m = document.getElementById('main-slot'); if (m) m.innerHTML = pageSong ? songMain(pageSong, expanded, preview(pageSong), oddMore ? '▾' : '... <span>More</span>') : ''; }` +
+  `function renderMain() { const m = document.getElementById('main-slot'); if (m) m.innerHTML = pageSong ? songMain(pageSong, expanded, preview(pageSong), oddMore ? '▾' : '... <span>More</span>', styleOpen, styleMode) : ''; }` +
   // 歌词栏的"… More"：点了以后页面重画一下才展开（像 React 那样隔一会儿）；__stuckMore(true) 时点了也不展开
   `window.__moreClicks = 0; document.addEventListener('click', (e) => { const b = e.target instanceof Element ? e.target.closest('.lyrics button') : null;` +
   ` if (!b || b.getAttribute('aria-expanded') !== 'false') return; window.__moreClicks++; if (!stuckMore) setTimeout(() => { expanded = true; renderMain(); }, 40); });` +
+  // Styles 栏自己的"… More"：同上；__stuckStyle(true) 时点了也不展开；__moveOnStyle(id) 时点了以后页面换成另一首
+  `window.__styleMoreClicks = 0; let moveTo; document.addEventListener('click', (e) => { const b = e.target instanceof Element ? e.target.closest('.styles button[aria-expanded]') : null;` +
+  ` if (!b || b.getAttribute('aria-expanded') !== 'false') return; window.__styleMoreClicks++;` +
+  ` if (moveTo) { const id = moveTo; moveTo = undefined; setTimeout(() => window.__spaTo(id), 30); } else if (!stuckStyle) setTimeout(() => { styleOpen = true; renderMain(); }, 40); });` +
+  `window.__setStyleOpen = (on) => { styleOpen = on; renderMain(); };` +
+  `window.__stuckStyle = (on) => { stuckStyle = on; }; window.__styleMode = (m) => { styleMode = m; renderMain(); }; window.__moveOnStyle = (id) => { moveTo = id; };` +
+  // Styles 栏一直在变：每 50 毫秒换一次字，持续 ms 毫秒
+  `window.__flickerStyle = (ms) => { const a = document.querySelector('.styles a'); const base = a.textContent; let n = 0; const t = setInterval(() => { a.textContent = base + (++n); }, 50); setTimeout(() => { clearInterval(t); a.textContent = base; }, ms); };` +
+  // 站内换歌：网址、歌名、歌词、Styles 一起换，换过去的都收着
+  `window.__spaTo = (id) => { history.pushState(null, '', '/suno/song/' + id); expanded = false; styleOpen = false; window.__songPage(id); };` +
   `function renderDetails() { document.getElementById('details-slot').innerHTML = detailsOpen && current ? details(current) : ''; }` +
   // 用户自己在页面上展开 / 收起歌词（测试里用页面自己的函数，不算 TubeMuse 的点击）
   `window.__setExpanded = (on) => { expanded = on; renderMain(); };` +
