@@ -38,7 +38,7 @@
 //    电视剧的页面标题只有剧名）和播放器广告层里"有没有广告的倒计时"（只看在不在）：简介、评论、弹幕都不读。
 //    芒果TV：播放器状态、页面标题和网址，外加播放器广告层里"有没有广告的 <video> 在放"（只看在不在）：简介、评论、弹幕都不读。
 // 5. Capture 截图（用户 2026-11-06 要求，见 DECISIONS §50、§52）：只在你点按钮时，把这一帧按视频的真实尺寸
-//    画到不放进页面的画布上，在本机编成 PNG，由侧边栏取走后交给浏览器保存（这里不保存：从这个页面连续下载，
+//    画到不放进页面的画布上，送回侧边栏，在本机编成 PNG 交给浏览器保存（见 DECISIONS §159；这里不保存：从这个页面连续下载，
 //    第二次起会被 Chrome 拦下）。不录声音、不带字幕和播放器控件，广告时不截。
 // 6. 「问 muse」（用户 2026-11-11 要求，见 DECISIONS §60）：只在你点侧边栏顶部的「问 muse」时，把当前这条视频 / 帖子的
 //    链接、标题、作者、正文（或描述）和这一刻的播放位置读一次，交给侧边栏拼成一段文字（咨询包），由你自己粘贴到 Muse。
@@ -61,13 +61,16 @@ import { MULTICC_LINE_COLORS } from '../core/multi-captions';
 import { MUSE_MSG, museItem, museUnavailable, type MuseSnapshot } from '../core/muse';
 import { parseXhsUrl, xhsPath } from '../core/xhs';
 import {
+  CLIP_CAPTURE_PORT,
   CLIP_MSG,
   CLIP_STOP_LABELS,
   CLIP_WAIT_LABELS,
   atVideoEnd,
-  bytesToBase64,
+  captureLateMs,
+  captureParts,
   checkCapture,
   checkClipStart,
+  dropAlpha,
   checkJump,
   checkPlayback,
   clipJumpTarget,
@@ -120,6 +123,7 @@ import {
   type BurnBox,
   type BurnLine,
   type ClipCaptureReply,
+  type ClipCaptureRequest,
   type ClipFormat,
   type ClipJumpReply,
   type ClipMode,
@@ -244,8 +248,6 @@ interface ReadyClip extends ReadyClipInfo {
 
 let rec: Recording | undefined;
 let ready: ReadyClip | undefined;
-/** 截好、等侧边栏取走的一帧 */
-let shot: { id: string; bytes: Uint8Array; holdTimer: ReturnType<typeof setTimeout> } | undefined;
 let lastError: { message: string; hint?: string } | undefined;
 let lastState = '';
 let timer: ReturnType<typeof setInterval> | undefined;
@@ -1211,7 +1213,7 @@ function stopRecording(reason: ClipStopReason): void {
  * 取消这一段（用户 2026-12-13 要求，见 DECISIONS §108）：录制中、暂停着（你按的暂停、广告、缓冲等自动暂停）都能取消。
  * 录到的内容直接丢掉——不生成片段、不保存、不下载、不记一笔；录音机、画布、取来的音视频流、声音处理（含混进来的配音）
  * 和录到的数据全部释放，状态回到开始录制之前（工具栏的 REC 随下面这次推送清掉）。
- * 开始之前就有的东西不动：上一段录好、还没释放的片段，Capture 截好的图，视频本身（按时间段截取时跳到的起点不跳回去）。
+ * 开始之前就有的东西不动：上一段录好、还没释放的片段，视频本身（按时间段截取时跳到的起点不跳回去）。
  */
 function cancelRecording(): void {
   const r = rec;
@@ -1324,14 +1326,19 @@ function saveReady(): void {
 
 // ── Capture 截图 ──
 
-function releaseShot(): void {
-  if (shot) clearTimeout(shot.holdTimer);
-  shot = undefined;
-}
+const PNG_DATA_URL = 'data:image/png;base64,';
 
-/** 截下当前这一帧：按视频的真实尺寸（不是播放器在页面上显示的尺寸）画到不放进页面的画布上，编成 PNG 等侧边栏取走 */
-async function captureFrame(): Promise<ClipCaptureReply> {
-  releaseShot();
+/**
+ * 截下当前这一帧，经侧边栏连上来的那条连接送回去（DECISIONS §159）：按视频的真实尺寸（不是播放器在页面上显示的尺寸）画到不放进页面的画布上。
+ *
+ * Chrome 上不能用 canvas.toBlob()：它在页面主线程上编 PNG，而且只用"空闲"的时间一行一行地编。页面忙（刚打开、正在加载评论）就一直轮不到，
+ * 要等 1 秒没开始才强制开始、开始了 5.7 秒没编完才强制编完，这就是"截图中"卡很久的原因。所以这里只取像素，由侧边栏在它自己的 Worker 里编。
+ * 从画下这一帧到把像素送出去都在同一次处理里做完，中间不让页面的别的任务插进来。
+ * Firefox 的 toBlob() 在后台线程编，本来就不慢，只是编完要等页面主线程有空才拿得到。不超过 1080p 上下、没在录时用 toDataURL() 当场编好，
+ * 省掉这一等；更大的画面和录制中照旧用 toBlob()，不让页面和正在录的片段卡那一下。
+ */
+async function captureFrame(port: chrome.runtime.Port, at: unknown): Promise<void> {
+  const post = (m: ClipCaptureReply) => port.postMessage(m);
   const video = videoEl();
   const { videoId } = currentIds();
   const problem = checkCapture({
@@ -1345,35 +1352,58 @@ async function captureFrame(): Promise<ClipCaptureReply> {
     drm: !!video && drmProtected(video),
     ready: !!video && video.readyState >= 2 && !video.seeking && video.videoWidth > 0 && video.videoHeight > 0,
   });
-  if (problem || !video || !videoId) return { ok: false, message: problem ?? '没找到播放器里的视频' };
-  if (!framesReadable(video)) return { ok: false, message: SITE === 'x' ? `${UNREADABLE}（${X_GIF_NOTE}）` : UNREADABLE };
+  if (problem || !video || !videoId) return post({ type: 'failed', message: problem ?? '没找到播放器里的视频' });
   const width = video.videoWidth;
   const height = video.videoHeight;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   const g = canvas.getContext('2d', { alpha: false });
-  if (!g) return { ok: false, message: '浏览器没能创建画布，无法截图' };
+  if (!g) return post({ type: 'failed', message: '浏览器没能创建画布，无法截图' });
   // 同一拍里读时间、取画面：文件名里的时间就是这一帧
   const time = video.currentTime;
-  const title = pageTitle();
+  const lateMs = captureLateMs(at, Date.now(), !video.paused && !video.ended);
   g.drawImage(video, 0, 0, width, height);
+  let pixels: Uint8Array | undefined;
+  try {
+    // 来自别的网站、又没放行的视频：画得上去，读不出来（浏览器在这里抛错）。Firefox 用不着整张，只读一个点
+    const { data } = g.getImageData(0, 0, IS_FIREFOX ? 1 : width, IS_FIREFOX ? 1 : height);
+    if (!IS_FIREFOX) pixels = dropAlpha(data);
+  } catch (e) {
+    return post({ type: 'failed', message: (e as { name?: string } | undefined)?.name === 'SecurityError' ? (SITE === 'x' ? `${UNREADABLE}（${X_GIF_NOTE}）` : UNREADABLE) : `浏览器没能读出 ${width}×${height} 的画面` });
+  }
+  const title = pageTitle();
+  // 先说截到了，再送图：侧边栏马上就能显示，你马上就能点下一张
+  post({ type: 'caught', videoId, ...(title ? { title } : {}), time, width, height, lateMs });
+  if (pixels) {
+    // 画布占的内存（显存）马上还回去，不等垃圾回收：可能正在连点
+    canvas.width = canvas.height = 0;
+    for (const part of captureParts(pixels, 'rgb')) post(part);
+    return;
+  }
+  if (!rec && width * height <= CLIPS.captureInPageMaxPixels) {
+    const url = canvas.toDataURL('image/png');
+    if (url.startsWith(PNG_DATA_URL)) return post({ type: 'part', format: 'png', index: 0, parts: 1, data: url.slice(PNG_DATA_URL.length) });
+  }
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
-  if (!blob) return { ok: false, message: `浏览器没能把 ${width}×${height} 的画面编成 PNG` };
-  const bytes = ownBytes(await blob.arrayBuffer());
-  const id = randomId();
-  shot = { id, bytes, holdTimer: setTimeout(() => shot?.id === id && releaseShot(), CLIPS.captureHoldMs) };
-  return { ok: true, id, videoId, ...(title ? { title } : {}), time, width, height, bytes: bytes.length, chunks: Math.ceil(bytes.length / CLIPS.captureChunkBytes) };
+  if (!blob) return post({ type: 'failed', message: `浏览器没能把 ${width}×${height} 的画面编成 PNG` });
+  for (const part of captureParts(ownBytes(await blob.arrayBuffer()), 'png')) post(part);
 }
 
-/** 取走截图的一块（base64）；对不上这一帧时返回 undefined。最后一块取走后立即释放 */
-function shotChunk(id: unknown, index: unknown): string | undefined {
-  if (!shot || shot.id !== id || typeof index !== 'number' || !Number.isInteger(index) || index < 0) return undefined;
-  const size = CLIPS.captureChunkBytes;
-  const part = bytesToBase64(shot.bytes.subarray(index * size, (index + 1) * size));
-  if ((index + 1) * size >= shot.bytes.length) releaseShot();
-  return part;
-}
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== CLIP_CAPTURE_PORT || port.sender?.id !== chrome.runtime.id) return;
+  port.onMessage.addListener((raw: unknown) => {
+    const msg = raw as Partial<ClipCaptureRequest> | undefined;
+    if (msg?.type !== 'grab') return;
+    captureFrame(port, msg.at).catch((e: unknown) => {
+      try {
+        port.postMessage({ type: 'failed', message: `没能截图：${e instanceof Error ? e.message : String(e)}` } satisfies ClipCaptureReply);
+      } catch {
+        // 侧边栏已经断开（关掉了，或者这一张不要了）：没有人在等，图跟着释放
+      }
+    });
+  });
+});
 
 // ── 快进 / 后退（用户 2026-12-17 要求，见 DECISIONS §110）──
 
@@ -1640,7 +1670,6 @@ function broadcast(): void {
 function teardown(): void {
   if (timer) clearInterval(timer);
   timer = undefined;
-  releaseShot();
   if (rec) {
     try {
       cleanup(rec);
@@ -1673,7 +1702,7 @@ function num(v: unknown): number | undefined {
 
 chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id) return false;
-  const msg = raw as { type?: string; mode?: unknown; start?: unknown; end?: unknown; precise?: unknown; id?: unknown; index?: unknown; by?: unknown; play?: unknown } | undefined;
+  const msg = raw as { type?: string; mode?: unknown; start?: unknown; end?: unknown; precise?: unknown; by?: unknown; play?: unknown } | undefined;
   const reply = () => sendResponse(tabState(msg?.precise === true));
   switch (msg?.type) {
     case CLIP_MSG.getState:
@@ -1722,12 +1751,6 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse) => {
       releaseReady();
       broadcast();
       reply();
-      return false;
-    case CLIP_MSG.capture:
-      void captureFrame().then(sendResponse, (e: unknown) => sendResponse({ ok: false, message: `没能截图：${e instanceof Error ? e.message : String(e)}` } satisfies ClipCaptureReply));
-      return true;
-    case CLIP_MSG.captureChunk:
-      sendResponse(shotChunk(msg.id, msg.index));
       return false;
     case CLIP_MSG.jump:
       sendResponse(jump(parseClipJump(msg.by)));

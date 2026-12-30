@@ -2,14 +2,14 @@
 // 没在录时的快进 / 后退（5–30 秒、1–10 分钟或自定义，见 ClipJump.tsx 与 DECISIONS §110、§126）、
 // 视频的播放 / 暂停（见 ClipPlay.tsx 与 DECISIONS §129；录制中也在）、录好的片段（保存 / 丢弃）、最近录过的片段。
 // 录制在 YouTube 播放页（含 Shorts）、小红书笔记详情、X 帖子页（或首页信息流）、酷播播放页、Instagram 首页信息流、抖音精选页、搜索结果页、B 站播放页、优酷播放页、腾讯视频播放页、爱奇艺播放页或芒果TV播放页里的录制脚本完成，这里只经消息控制它；录过的片段记录来自本机存储（只有元数据）。
-// Capture 的 PNG 由录制脚本截好传回，在这里交给浏览器保存：下载要算在你刚点过的这个页面上，Chrome 才不会拦（见 DECISIONS §50）。
+// Capture：录制脚本在你按下去的那一刻截下画面送回来，在这里编成 PNG（capture.ts）、交给浏览器保存：下载要算在你刚点过的这个页面上，Chrome 才不会拦（见 DECISIONS §50、§159）。
 // 同一张图同时放进系统剪贴板，切到别的应用可以直接粘贴（见 DECISIONS §62）。
 
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import {
+  CLIP_CAPTURE_PORT,
   CLIP_MSG,
   CLIP_STOP_LABELS,
-  base64ToBytes,
   captureFileName,
   checkRange,
   clipJumpClampText,
@@ -17,7 +17,6 @@ import {
   formatBytes,
   formatTimecode,
   parseTimecode,
-  type ClipCaptureReply,
   type ClipJumpReply,
   type ClipMode,
   type ClipSite,
@@ -33,6 +32,7 @@ import { Notice } from '../shared/components';
 import { downloadBlob } from '../shared/download';
 import { useActiveTabState } from '../shared/tab-state';
 import { ClipJump, useClipJump } from './ClipJump';
+import { CaptureError, PngEncoder, grabFrame, type Grab } from './capture';
 import { ClipPlayButton, useClipPlay } from './ClipPlay';
 import { IS_FIREFOX, SHORTCUTS_PAGE } from '../../platform';
 
@@ -117,6 +117,19 @@ const SITE_TEXT: Record<ClipSite, { item: string; noBurn?: string; capture: stri
   },
 };
 
+/** Capture 的编码 Worker：侧边栏开着时留着，换到别的页再回来不用重起 */
+const encoder = new PngEncoder();
+
+/** 最近点的那一张 Capture 走到哪一步了 */
+interface Shot {
+  no: number;
+  /** 截到了：这一帧的播放位置，和比你按下去晚了多少毫秒 */
+  caught?: { time: number; lateMs: number };
+  saved?: { fileName: string; width: number; height: number; bytes: number };
+  /** 剪贴板：ok = 放进去了；error = 没能放进去的原因（文件照常存下了）；没有这一项 = 还在放 */
+  clipboard?: { ok: true } | { ok: false; error: string };
+}
+
 export function ClipsView() {
   const settings = useStore(stores.settings);
   const log = useStore(stores.clipLog);
@@ -127,9 +140,11 @@ export function ClipsView() {
   const [endText, setEndText] = useState('');
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string>();
-  const [capturing, setCapturing] = useState(false);
-  /** clipboardError：这张图没能放进剪贴板的原因（文件照常存下了）；放进去了就没有这一项 */
-  const [shot, setShot] = useState<{ fileName: string; width: number; height: number; bytes: number; clipboardError?: string }>();
+  const [shot, setShot] = useState<Shot>();
+  /** 截到了、还没存完的张数（连着点时前面的还在存） */
+  const [unsaved, setUnsaved] = useState(0);
+  /** armed：按下鼠标时已经在截、等松开确认的那一张；asking：还没听到"截到了"；last / lastCaught：点过的、截到的最新一张的编号 */
+  const shots = useRef<{ armed?: Grab; asking: boolean; last: number; lastCaught: number; unsaved: number }>({ asking: false, last: 0, lastCaught: 0, unsaved: 0 }).current;
   /** 快进 / 后退没跳满（停在了开头 / 结尾）时的那句话 */
   const [jumpNote, setJumpNote] = useState<string>();
   const jumpChoice = useClipJump(settings?.clips.jumpSec, settings?.clips.jumpUnit);
@@ -165,45 +180,93 @@ export function ClipsView() {
     }
   }
 
-  /** 让录制脚本截下这一帧，把 PNG 取回来，编号、起名，交给浏览器存进下载文件夹，同时放进系统剪贴板 */
-  const capture = async () => {
+  // 编码 Worker 先起好，第一次截图不用等它（Firefox 在页面的后台线程里编，用不着）
+  useEffect(() => {
+    if (!IS_FIREFOX) encoder.warm();
+  }, []);
+
+  const newGrab = (id: number): Grab => grabFrame({ connect: () => chrome.tabs.connect(id, { name: CLIP_CAPTURE_PORT, frameId: 0 }), encode: (f) => encoder.encode(f), noResponse: NO_RESPONSE });
+
+  /** 按下鼠标的那一刻就截，不等松开：从按下到松开有 0.1 秒左右，画面已经往前走了。最后没点成（按住拖走了）就不要这一张 */
+  const armCapture = (e: PointerEvent) => {
+    if (e.button !== 0 || tabId === undefined || shots.asking || shots.armed) return;
+    const g = (shots.armed = newGrab(tabId));
+    const released = () => {
+      window.removeEventListener('pointerup', released);
+      window.removeEventListener('pointercancel', released);
+      setTimeout(() => {
+        if (shots.armed !== g) return;
+        shots.armed = undefined;
+        g.cancel();
+      }, CLIPS.captureReleaseMs);
+    };
+    window.addEventListener('pointerup', released);
+    window.addEventListener('pointercancel', released);
+  };
+
+  /**
+   * 截下这一帧，编号、起名，交给浏览器存进下载文件夹，同时放进系统剪贴板。
+   * 截到了就可以接着点下一张：编码、保存、写剪贴板都在后面自己走，谁也不等谁（DECISIONS §159）。
+   */
+  const capture = () => {
+    // 上一下还没截到（页面在忙）：再截也是同一个画面，不多存一张
+    if (tabId === undefined || shots.asking) return;
+    const g = shots.armed ?? newGrab(tabId);
+    delete shots.armed;
     setLocalError(undefined);
     play.clear();
-    setShot(undefined);
-    setCapturing(true);
+    if (shots.unsaved >= CLIPS.captureMaxPending) {
+      g.cancel();
+      return setLocalError(`前面 ${shots.unsaved} 张还没存完，这一张没截：等它们存好再点`);
+    }
+    const no = ++shots.last;
+    const site = state?.site;
+    /** 只改最近点的那一张的显示；前面的自己存完，不来抢这一行 */
+    const show = (part: Partial<Shot>) => setShot((s) => (s?.no === no ? { ...s, ...part } : s));
+    setShot({ no });
+    shots.asking = true;
     // 剪贴板要在点击的这一刻就向浏览器登记，图稍后再给：等图传回来再写的话，你已经切到别的窗口时会被浏览器拒绝
     let give!: (png: Blob) => void;
-    let giveUp!: () => void;
+    let skip!: () => void;
     const copied = copyPngToClipboard(
       new Promise<Blob>((resolve, reject) => {
         give = resolve;
-        giveUp = () => reject(new Error('截图没成'));
+        skip = () => reject(new Error('这一张不放剪贴板'));
       }),
       CLIPS.captureClipboardTimeoutMs,
     );
-    try {
-      const r = await send<ClipCaptureReply>({ type: CLIP_MSG.capture });
-      if (!r) return setLocalError(NO_RESPONSE);
-      if (!r.ok) return setLocalError(r.message);
-      const parts: Uint8Array<ArrayBuffer>[] = [];
-      for (let index = 0; index < r.chunks; index++) {
-        const part = await send<string>({ type: CLIP_MSG.captureChunk, id: r.id, index });
-        if (!part) return setLocalError('截图没能传回侧边栏：再点一次 Capture');
-        parts.push(base64ToBytes(part));
+    const save = async () => {
+      let counted = false;
+      try {
+        const f = await g.caught.finally(() => (shots.asking = false));
+        counted = true;
+        setUnsaved(++shots.unsaved);
+        shots.lastCaught = no;
+        show({ caught: { time: f.time, lateMs: f.lateMs } });
+        // 截成了才取序号：广告、缓冲时点了不占号。按截到的先后取，不等图送到
+        const seq = stores.captureSeq.update(appCtx().kv, appCtx().locker, (n) => n + 1);
+        seq.catch(() => undefined);
+        const png = await g.png;
+        const fileName = captureFileName(f.title, f.videoId, f.time, await seq, site);
+        downloadBlob(fileName, png);
+        // 文件不等剪贴板。已经截到更新的一张时，剪贴板留给那一张
+        if (shots.lastCaught > no) skip();
+        else give(png);
+        show({ saved: { fileName, width: f.width, height: f.height, bytes: png.size } });
+      } catch (e) {
+        setShot((s) => (s?.no === no ? undefined : s));
+        setLocalError(e instanceof CaptureError ? e.message : `截图没能存下：${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        // 没截成：告诉剪贴板这次不写了（图已经给出去时这一句不起作用）
+        skip();
+        if (counted) setUnsaved(--shots.unsaved);
       }
-      // 截成了才取序号：广告、缓冲时点了不占号
-      const seq = await stores.captureSeq.update(appCtx().kv, appCtx().locker, (n) => n + 1);
-      const fileName = captureFileName(r.title, r.videoId, r.time, seq, state?.site);
-      const png = new Blob(parts, { type: 'image/png' });
-      downloadBlob(fileName, png);
-      give(png);
-      const clip = await copied;
-      setShot({ fileName, width: r.width, height: r.height, bytes: r.bytes, ...(clip.ok ? {} : { clipboardError: clip.skipped ? '原因不明' : clip.message }) });
-    } finally {
-      // 截图没成：告诉剪贴板这次不写了（图已经给出去时这一句不起作用）
-      giveUp();
-      setCapturing(false);
-    }
+    };
+    void save();
+    void copied.then((r) => {
+      if (r.ok) show({ clipboard: { ok: true } });
+      else if (!r.skipped) show({ clipboard: { ok: false, error: r.message } });
+    });
   };
 
   /** 快进 / 后退：让录制脚本把视频往前 / 往后跳 by 秒，跳完马上再要一次状态（"当前位置"不用等每秒一次的轮询） */
@@ -263,12 +326,15 @@ export function ClipsView() {
     const b = parseTimecode(endText);
     return a !== null && b !== null && b > a ? b - a : undefined;
   })();
-  // 录制中也能截，不影响正在录的这一段
+  // 录制中也能截，不影响正在录的这一段。不随别的按钮一起变灰、文字也不变：看着视频连点时不能有点不下去的时候，按钮也不能挪位置
   const captureButton = (
-    <button class="btn" data-testid="clip-capture" disabled={busy || capturing || tabId === undefined} title="把当前这一帧存成无损 PNG，同时放进剪贴板" onClick={() => void capture()}>
-      {capturing ? '截图中…' : 'Capture'}
+    <button class="btn" data-testid="clip-capture" disabled={tabId === undefined} title="把当前这一帧存成无损 PNG，同时放进剪贴板" onPointerDown={armCapture} onClick={capture}>
+      Capture
     </button>
   );
+
+  /** 除了最近这一张，还有几张在编码、保存 */
+  const earlier = unsaved - (shot?.caught && !shot.saved ? 1 : 0);
 
   const playBuffering = play.buffering && (
     <p class="muted small" data-testid="clip-play-note">
@@ -452,17 +518,32 @@ export function ClipsView() {
               </div>
             )}
 
-            {shot && (
+            {shot && !shot.saved && (
+              <p class="small" data-testid="clip-capture-progress" role="status">
+                {shot.caught ? `已截下 ${formatTimecode(shot.caught.time)} 这一帧，正在存…（可以接着截）` : '正在截…'}
+              </p>
+            )}
+            {shot?.saved && (
               <>
                 <p class="small clip-file" data-testid="clip-capture-saved">
-                  截图已交给浏览器存进下载文件夹{shot.clipboardError ? '' : '，也已放进剪贴板（到别的应用里直接粘贴）'}：{shot.fileName}（{shot.width}×{shot.height} · {formatBytes(shot.bytes)}）
+                  截图已交给浏览器存进下载文件夹{shot.clipboard?.ok ? '，也已放进剪贴板（到别的应用里直接粘贴）' : ''}：{shot.saved.fileName}（{shot.saved.width}×{shot.saved.height} · {formatBytes(shot.saved.bytes)}）
                 </p>
-                {shot.clipboardError && (
+                {shot.clipboard && !shot.clipboard.ok && (
                   <p class="small warn-text" data-testid="clip-capture-clipboard-error">
-                    这张图没能放进剪贴板：{shot.clipboardError}。文件照常存下了；要粘贴的话保持侧边栏在最前面，再点一次 Capture。
+                    这张图没能放进剪贴板：{shot.clipboard.error}。文件照常存下了；要粘贴的话保持侧边栏在最前面，再点一次 Capture。
                   </p>
                 )}
               </>
+            )}
+            {shot?.caught && shot.caught.lateMs > CLIPS.captureLateNoteMs && (
+              <p class="small warn-text" data-testid="clip-capture-late">
+                页面当时在忙，这一帧比你点的时候晚了 {(shot.caught.lateMs / 1000).toFixed(1)} 秒。想要的画面过去了的话，后退几秒再截。
+              </p>
+            )}
+            {earlier > 0 && (
+              <p class="muted small" data-testid="clip-capture-more">
+                前面还有 {earlier} 张在存。
+              </p>
             )}
 
             {ready && (

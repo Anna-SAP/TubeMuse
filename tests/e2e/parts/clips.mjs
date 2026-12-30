@@ -935,7 +935,7 @@ export async function clips(t) {
       const at = (/** @type {number} */ x) => Array.from(g.getImageData(x, Math.floor(bmp.height / 2), 1, 1).data);
       return { left: at(Math.floor(bmp.width / 4)), right: at(Math.floor((bmp.width * 3) / 4)) };
     }, b.toString('base64'));
-    return { signature: b.subarray(0, 8).toString('hex'), width: b.readUInt32BE(16), height: b.readUInt32BE(20), depth: b[24], ...pixels };
+    return { signature: b.subarray(0, 8).toString('hex'), width: b.readUInt32BE(16), height: b.readUInt32BE(20), depth: b[24], color: b[25], ...pixels };
   };
   /** WAV 没有画面，截不了：现场录一段左红右蓝的 720×1280 视频换给播放器（页面上显示的尺寸不变），放一下再暂停 */
   const useFramedVideo = (/** @type {import('playwright').Page} */ page, /** @type {string} */ selector) =>
@@ -1021,6 +1021,8 @@ export async function clips(t) {
   check(png1.signature === '89504e470d0a1a0a' && png1.depth === 8, 'PNG 文件头正确，8 位无损');
   check(png1.width === 1920 && png1.height === 1080, `按视频的真实尺寸存，不是页面上显示的尺寸：${png1.width}×${png1.height}`);
   check(png1.left[0] > 150 && png1.left[2] < 90 && png1.right[2] > 150 && png1.right[0] < 90, `存下的是视频这一帧，左红右蓝，不是黑帧（左 ${png1.left.join(',')}，右 ${png1.right.join(',')}）`);
+  // 文件先存下、马上就能接着点；放进剪贴板是随后的事，放好了那一句才补上
+  await panel.getByTestId('clip-capture-saved').filter({ hasText: '也已放进剪贴板' }).waitFor({ timeout: 10000 });
   const shotSaved = ((await panel.getByTestId('clip-capture-saved').textContent()) ?? '');
   check(shotSaved.includes(shot1.suggestedFilename()) && shotSaved.includes('1920×1080'), '侧边栏写明文件名和实际尺寸');
   check(shotSaved.includes('也已放进剪贴板') && (await panel.getByTestId('clip-capture-clipboard-error').count()) === 0, '侧边栏写明这张图也放进了剪贴板');
@@ -1034,6 +1036,9 @@ export async function clips(t) {
     `粘贴出来的就是这一帧，左红右蓝（左 ${pasted1.left?.join(',')}，右 ${pasted1.right?.join(',')}）`,
   );
   await panel.screenshot({ path: join(shots, '24b-clip-capture.png'), fullPage: true });
+
+  // 2 = RGB，6 = 带一条全不透明的透明通道：没有显卡加速的机器（CI 就是）上 Chrome 的 Worker 画布编出来是 6，像素一样（DECISIONS §159）
+  check([2, 6].includes(png1.color) && png1.left[3] === 255 && png1.right[3] === 255, `真彩色、完全不透明（颜色类型 ${png1.color}）`);
 
   // 连点第二次：序号递增。这里只能证明序号和文件；"不被 Chrome 拦"要真实下载限流才测得出（Playwright 接管下载时不限流），见 DECISIONS §50
   const shot2 = await capture();
@@ -1056,9 +1061,15 @@ export async function clips(t) {
   const shot3 = await capture();
   check(shot3.suggestedFilename().endsWith('_original_00003.png'), `录制中也能截：${shot3.suggestedFilename()}`);
   check((await panel.getByTestId('clip-live').count()) === 1 && (await clipStatus.textContent())?.includes('视频已暂停') === true, '截图不打断正在进行的录制');
+  // 录制中那张和平时截的一模一样
+  const png3 = await readPng(/** @type {string} */ (await shot3.path()));
+  check(
+    png3.signature === png1.signature && png3.width === 1920 && png3.height === 1080 && png3.color === png1.color && JSON.stringify([png3.left, png3.right]) === JSON.stringify([png1.left, png1.right]),
+    `录制中那张和平时截的尺寸、颜色一样（左 ${png3.left.join(',')}，右 ${png3.right.join(',')}）`,
+  );
   // 剪贴板写不进去（这里让浏览器像"侧边栏没有焦点"那样拒绝）：文件照常存下，界面说明没放进剪贴板，剪贴板里还是原来的内容
   // 先等上一张（录制中截的那张）写完剪贴板，再往里放文字：不然它可能晚一步落进去，把这段文字盖掉
-  await panel.getByTestId('clip-capture-saved').filter({ hasText: shot3.suggestedFilename() }).waitFor({ timeout: 10000 });
+  await panel.getByTestId('clip-capture-saved').filter({ hasText: shot3.suggestedFilename() }).filter({ hasText: '也已放进剪贴板' }).waitFor({ timeout: 10000 });
   await panel.evaluate(() => navigator.clipboard.writeText('写不进去之前的剪贴板'));
   await panel.evaluate(() => {
     navigator.clipboard.write = () => Promise.reject(new DOMException('Document is not focused.', 'NotAllowedError'));
@@ -1084,6 +1095,53 @@ export async function clips(t) {
 
   check(JSON.stringify(await clipPlayerHtml()) === JSON.stringify(shotPlayerBefore), '截图没有往页面里加任何元素，播放器原样未动');
   check(requests.slice(requestsBeforeShot).every((r) => r.path.startsWith('/media/')), '截图与保存不发任何网络请求');
+
+  // 用户 2026-12-30 要求（DECISIONS §159）：页面忙的时候截图也得及时。以前在页面主线程上编 PNG，只用空闲的时间一行行编，
+  // 像下面这样忙着时要等 5 秒以上；现在页面只取一次像素，在侧边栏的 Worker 里编
+  console.log('\n[Capture：页面主线程一直在忙时也很快；存着上一张时能接着点；按住拖走不算]');
+  await clipPage.evaluate(() => {
+    const until = performance.now() + 20_000;
+    const work = () => {
+      const t = performance.now();
+      while (performance.now() - t < 60);
+      if (performance.now() < until && !(/** @type {any} */ (window).__idle)) setTimeout(work, 4);
+    };
+    work();
+  });
+  const busyFrom = Date.now();
+  const busyShot = await capture();
+  const busyMs = Date.now() - busyFrom;
+  check(busyMs < 3000, `页面主线程忙着（每次占 60 毫秒、只歇 4 毫秒）：从点下去到交给浏览器保存用了 ${busyMs} 毫秒（以前这样要 5 秒以上）`);
+  const busyPng = await readPng(/** @type {string} */ (await busyShot.path()), panel);
+  check(busyPng.width === 1920 && busyPng.height === 1080 && busyPng.left[0] > 150 && busyPng.right[2] > 150, `存下的还是完整的这一帧（${busyPng.width}×${busyPng.height}）`);
+  await clipPage.evaluate(() => {
+    /** @type {any} */ (window).__idle = true;
+  });
+  // 连着点两下，不等前一张：两张都存下，序号连着
+  const seqBeforeBurst = /** @type {number} */ (await captureSeq());
+  /** @type {string[]} */
+  const burst = [];
+  const onBurst = (/** @type {import('playwright').Download} */ d) => void burst.push(d.suggestedFilename());
+  panel.on('download', onBurst);
+  const captureBtn = panel.getByTestId('clip-capture');
+  await captureBtn.click();
+  await captureBtn.click();
+  check(await captureBtn.isEnabled(), '存着的时候 Capture 一直点得下去');
+  for (let i = 0; i < 50 && burst.length < 2; i++) await panel.waitForTimeout(100);
+  panel.off('download', onBurst);
+  const burstSeqs = burst.map((f) => Number(/_(\d+)\.png$/.exec(f)?.[1]));
+  // 第一下还没截到时点的第二下是同一个画面，不另存一张：两种都对，但存下的一定连号、不缺
+  check(burst.length >= 1 && burstSeqs.every((n, i) => n === seqBeforeBurst + 1 + i) && (await captureSeq()) === seqBeforeBurst + burst.length, `连点两下：${burst.join('、')}`);
+  // 按下去又拖到别处松开：不算点击，不存、不占号
+  const captureAt = /** @type {{ x: number; y: number; width: number; height: number }} */ (await captureBtn.boundingBox());
+  const seqBeforeDrag = await captureSeq();
+  await panel.mouse.move(captureAt.x + captureAt.width / 2, captureAt.y + captureAt.height / 2);
+  await panel.mouse.down();
+  await panel.mouse.move(captureAt.x + captureAt.width / 2, captureAt.y + 200);
+  await panel.mouse.up();
+  await panel.waitForTimeout(800);
+  check((await captureSeq()) === seqBeforeDrag, '在 Capture 上按下、拖到别处松开：不存、不占序号');
+
   await clipPage.close();
   await panel.bringToFront();
 
@@ -1594,6 +1652,7 @@ export async function clips(t) {
   check(xPng.signature === '89504e470d0a1a0a' && xPng.depth === 8 && xPng.width === 720 && xPng.height === 1280, `按视频的真实尺寸存，不是页面上显示的 286×508：${xPng.width}×${xPng.height}`);
   check(xPng.left[0] > 150 && xPng.left[2] < 90 && xPng.right[2] > 150 && xPng.right[0] < 90, `存下的是主帖视频的这一帧，左红右蓝，不是黑帧（左 ${xPng.left.join(',')}，右 ${xPng.right.join(',')}）`);
   check(((await panel.getByTestId('clip-capture-saved').textContent()) ?? '').includes('720×1280'), '侧边栏写明文件名和实际尺寸');
+  await panel.getByTestId('clip-capture-saved').filter({ hasText: '也已放进剪贴板' }).waitFor({ timeout: 10000 });
   const xPasted = await pasteImage();
   check(
     xPasted.signature === '89504e470d0a1a0a' && xPasted.width === 720 && xPasted.height === 1280 && !!xPasted.left && !!xPasted.right && xPasted.left[0] > 150 && xPasted.right[2] > 150,

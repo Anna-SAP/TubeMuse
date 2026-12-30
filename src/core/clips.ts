@@ -37,10 +37,6 @@ export const CLIP_MSG = {
   state: 'tubemuse:clips:state',
   /** 内容脚本 → 后台：存好了一个片段，记一笔 */
   saved: 'tubemuse:clips:saved',
-  /** 侧边栏 → 内容脚本：截下当前这一帧，回复 ClipCaptureReply */
-  capture: 'tubemuse:clips:capture',
-  /** 侧边栏 → 内容脚本：取截好的 PNG 的第 index 块（base64） */
-  captureChunk: 'tubemuse:clips:capture-chunk',
   /** 侧边栏 → 内容脚本：把正在看的视频前进（by 为正）或后退（by 为负）by 秒，回复 ClipJumpReply（DECISIONS §110） */
   jump: 'tubemuse:clips:jump',
   /** 侧边栏 → 内容脚本：让正在看的视频播放（play 为 true）或暂停（false），回复 ClipPlaybackReply（DECISIONS §129）。和上面的 pause / resume 无关：那两个暂停的是录制 */
@@ -1042,23 +1038,72 @@ export function checkCapture(c: ClipCaptureContext): string | undefined {
   return undefined;
 }
 
-/** 内容脚本对 CLIP_MSG.capture 的回复。PNG 本身之后分块取走（runtime 消息只能传 JSON，单条上限 64 MB） */
-export type ClipCaptureReply =
-  | {
-      ok: true;
-      id: string;
-      videoId: string;
-      title?: string;
-      /** 这一帧的播放位置（秒） */
-      time: number;
-      width: number;
-      height: number;
-      bytes: number;
-      chunks: number;
-    }
-  | { ok: false; message: string };
+/**
+ * Capture 走一条专用的连接（DECISIONS §159）：侧边栏连上来（按下鼠标的那一刻）→ 发 ClipCaptureRequest →
+ * 内容脚本在同一次处理里截下这一帧，先回 caught（截没截到、是哪一帧），紧跟着把图一块块送过去。中间不用再来回问，
+ * 页面忙的时候每多一个来回就要多等一轮。任何一头断开就是不要了，没送出去的跟着释放。
+ */
+export const CLIP_CAPTURE_PORT = 'tubemuse:clips:capture';
+
+export interface ClipCaptureRequest {
+  type: 'grab';
+  /** 你按下去的时刻（Date.now()）：页面忙得晚了才处理到时，用它算出这一帧比你点的晚了多少 */
+  at: number;
+}
+
+export interface ClipCaptureCaught {
+  type: 'caught';
+  videoId: string;
+  title?: string;
+  /** 这一帧的播放位置（秒） */
+  time: number;
+  width: number;
+  height: number;
+  /** 视频在放、而这一帧比你按下去晚了多少毫秒（页面当时在忙）；暂停着时画面没动，是 0 */
+  lateMs: number;
+}
+
+/** 图的一块（base64）。rgb：没压缩的像素（Chrome），由侧边栏编成 PNG；png：已经在页面里编好的 PNG（Firefox） */
+export interface ClipCapturePart {
+  type: 'part';
+  format: 'rgb' | 'png';
+  index: number;
+  parts: number;
+  data: string;
+}
+
+export type ClipCaptureReply = ClipCaptureCaught | ClipCapturePart | { type: 'failed'; message: string };
+
+/** 这一帧比按下去晚了多少。暂停着时晚多久都是同一个画面；两边是同一台电脑的时钟，被人调过时可能是负的 */
+export function captureLateMs(at: unknown, now: number, playing: boolean): number {
+  if (!playing || typeof at !== 'number' || !Number.isFinite(at)) return 0;
+  return Math.max(0, Math.round(now - at));
+}
+
+/** 视频画面没有透明的地方：RGBA 去掉 A，要传的少四分之一 */
+export function dropAlpha(rgba: Uint8ClampedArray): Uint8Array {
+  const out = new Uint8Array((rgba.length / 4) * 3);
+  for (let i = 0, o = 0; i < rgba.length; i += 4) {
+    out[o++] = rgba[i]!;
+    out[o++] = rgba[i + 1]!;
+    out[o++] = rgba[i + 2]!;
+  }
+  return out;
+}
+
+/** 字节切成几块（runtime 消息只能传 JSON，单条上限 64 MB），每块转成 base64 时才占内存 */
+export function* captureParts(bytes: Uint8Array, format: ClipCapturePart['format'], size: number = CLIPS.captureChunkBytes): Generator<ClipCapturePart> {
+  const parts = Math.max(1, Math.ceil(bytes.length / size));
+  for (let index = 0; index < parts; index++) yield { type: 'part', format, index, parts, data: bytesToBase64(bytes.subarray(index * size, (index + 1) * size)) };
+}
+
+/** 浏览器自带的 base64 转换（Chrome 140、Firefox 133 起有）：未压缩的 1080p 一帧 8 MB，用它是几毫秒，自己拼要上百毫秒 */
+type NativeBase64 = { toBase64?: () => string };
+type NativeBase64Ctor = { fromBase64?: (text: string) => Uint8Array<ArrayBuffer> };
 
 export function bytesToBase64(bytes: Uint8Array): string {
+  const native = (bytes as NativeBase64).toBase64;
+  if (typeof native === 'function') return native.call(bytes);
   let bin = '';
   // String.fromCharCode 的参数个数有上限：分段转
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -1066,6 +1111,8 @@ export function bytesToBase64(bytes: Uint8Array): string {
 }
 
 export function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
+  const native = (Uint8Array as NativeBase64Ctor).fromBase64;
+  if (typeof native === 'function') return native.call(Uint8Array, b64);
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
