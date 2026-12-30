@@ -1063,7 +1063,7 @@ export interface ClipCaptureCaught {
   lateMs: number;
 }
 
-/** 图的一块（base64）。rgba：没压缩的像素，由侧边栏编成 PNG；png：已经在页面里编好的 PNG */
+/** 图的一块（base64）。rgba：没压缩的像素（大画面、录制中），由侧边栏编成 PNG；png：已经在页面里编好的 PNG */
 export interface ClipCapturePart {
   type: 'part';
   format: 'rgba' | 'png';

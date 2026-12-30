@@ -987,6 +987,11 @@ export const CLIPS = {
   logMax: 100,
   /** Capture：图从页面送回侧边栏时每块多少字节（转 base64 后约 53 MB，runtime 消息单条上限 64 MB）。没压缩的一帧 1080p 是 8 MB、4K 是 33 MB，都是一块；8K 四块 */
   captureChunkBytes: 40 * 1024 * 1024,
+  /**
+   * Capture（Chrome）：画面不超过这么多像素、又没在录时，在页面里一口气编成 PNG（1080p 占页面 30–100 毫秒，少传一大半数据，最快）；
+   * 更大的画面（2K、4K 会占 0.2–0.8 秒）和录制中只取像素，交给侧边栏的 Worker 编，不让页面和正在录的片段卡一下。DECISIONS §159
+   */
+  captureInPageMaxPixels: 1920 * 1200,
   /** Capture：连上页面后最多等多久听到"截到了"。页面再忙也早该轮到了，还没有就是卡死了，照实说，不一直等 */
   captureReplyTimeoutMs: 15_000,
   /** Capture：截到之后，图送回来加编成 PNG 最多多久 */

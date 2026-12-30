@@ -14,7 +14,7 @@ async function session(w, h, plan) {
   const before = await b.handles(); await b.run(`await browser.tabs.create({ url: args[0], active: true });`, [`${MOCK}/watch?v=clipShot0001`]);
   let wh; while (!(wh = (await b.handles()).find((x) => !before.includes(x)))) await sleep(100);
   await b.switchTo(wh); await b.waitFor(`(document.querySelector('video')?.readyState ?? 0) >= 2`, { timeout: 30000 });
-  const size = await b.run(`return (${makeVideo})(${w}, ${h}, ${w > 2000 ? 6 : 15}, 2);`);
+  const size = await b.run(`return (${makeVideo})(${w}, ${h}, ${w > 2000 ? 6 : 15}, 12);`);
   await b.switchTo(ph); await b.waitFor(`document.querySelector('[data-testid=clip-capture]') && !document.querySelector('[data-testid=clip-capture]').disabled`); await sleep(1200);
   for (const [name, pattern, gap, n, slowClip] of plan) {
     await b.switchTo(wh); await b.exec(`(${setBusy})(${JSON.stringify(pattern)}, ${gap}); return true;`); await b.switchTo(ph); await b.exec(`window.__slowClip = arguments[0]; return true;`, [slowClip ?? 0]); await sleep(300);

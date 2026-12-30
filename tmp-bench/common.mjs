@@ -11,6 +11,7 @@ export function instrument(dir, out) {
     const P = CanvasRenderingContext2D.prototype, H = HTMLCanvasElement.prototype;
     const di = P.drawImage; P.drawImage = function (...a) { const r = di.apply(this, a); if (this.canvas.width >= 1280) mark('draw'); return r; };
     const gi = P.getImageData; P.getImageData = function (...a) { const r = gi.apply(this, a); if (this.canvas.width >= 1280) mark('read'); return r; };
+    const td = H.toDataURL; H.toDataURL = function (...a) { const r = td.apply(this, a); mark('encoded'); return r; };
     const tb = H.toBlob; H.toBlob = function (cb, ...a) { mark('toBlob'); return tb.call(this, (b) => { mark('encoded'); cb(b); }, ...a); };
   } catch (e) { document.documentElement.setAttribute('data-cap-err', String(e)); } })();\n`;
   writeFileSync(f, pre + readFileSync(f, 'utf8'));

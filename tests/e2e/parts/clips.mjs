@@ -1060,6 +1060,12 @@ export async function clips(t) {
   const shot3 = await capture();
   check(shot3.suggestedFilename().endsWith('_original_00003.png'), `录制中也能截：${shot3.suggestedFilename()}`);
   check((await panel.getByTestId('clip-live').count()) === 1 && (await clipStatus.textContent())?.includes('视频已暂停') === true, '截图不打断正在进行的录制');
+  // 录制中（和大画面）只从页面取像素、在侧边栏的 Worker 里编 PNG（DECISIONS §159）：编出来的和页面里编的一模一样
+  const png3 = await readPng(/** @type {string} */ (await shot3.path()));
+  check(
+    png3.signature === png1.signature && png3.width === 1920 && png3.height === 1080 && png3.color === 2 && JSON.stringify([png3.left, png3.right]) === JSON.stringify([png1.left, png1.right]),
+    `录制中那张是侧边栏的 Worker 编的，尺寸、颜色和前面的一样（左 ${png3.left.join(',')}，右 ${png3.right.join(',')}）`,
+  );
   // 剪贴板写不进去（这里让浏览器像"侧边栏没有焦点"那样拒绝）：文件照常存下，界面说明没放进剪贴板，剪贴板里还是原来的内容
   // 先等上一张（录制中截的那张）写完剪贴板，再往里放文字：不然它可能晚一步落进去，把这段文字盖掉
   await panel.getByTestId('clip-capture-saved').filter({ hasText: shot3.suggestedFilename() }).filter({ hasText: '也已放进剪贴板' }).waitFor({ timeout: 10000 });
@@ -1090,7 +1096,7 @@ export async function clips(t) {
   check(requests.slice(requestsBeforeShot).every((r) => r.path.startsWith('/media/')), '截图与保存不发任何网络请求');
 
   // 用户 2026-12-30 要求（DECISIONS §159）：页面忙的时候截图也得及时。以前在页面主线程上编 PNG，只用空闲的时间一行行编，
-  // 像下面这样忙着时要等 5 秒以上；现在页面只取一次像素
+  // 像下面这样忙着时要等 5 秒以上；现在一口气编完
   console.log('\n[Capture：页面主线程一直在忙时也很快；存着上一张时能接着点；按住拖走不算]');
   await clipPage.evaluate(() => {
     const until = performance.now() + 20_000;

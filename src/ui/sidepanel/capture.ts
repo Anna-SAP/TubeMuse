@@ -1,4 +1,4 @@
-// Capture 的侧边栏这一头：连上录制脚本、截下一帧、把送回来的像素编成 PNG（不含界面和保存，见 DECISIONS §159）。
+// Capture 的侧边栏这一头：连上录制脚本、截下一帧、送回来的是像素时编成 PNG（不含界面和保存，见 DECISIONS §159）。
 import { CLIP_CAPTURE_PORT, base64ToBytes, type ClipCaptureCaught, type ClipCapturePart, type ClipCaptureReply, type ClipCaptureRequest } from '../../core/clips';
 import { CLIPS } from '../../config/defaults';
 import { encodeRgbaPng, type RawFrame } from '../shared/png-encode';

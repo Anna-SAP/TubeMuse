@@ -54,7 +54,7 @@ describe('截一帧', () => {
     expect(t.disconnect).toHaveBeenCalled();
     expect(await t.g.png).toBe(png);
   });
-  it('页面里已经编好的 PNG（Firefox）不再编一遍', async () => {
+  it('页面里已经编好的 PNG 不再编一遍', async () => {
     const t = start();
     t.say(caught);
     t.say(part(0, 1, bytesToBase64(new Uint8Array([137, 80, 78, 71])), 'png'));

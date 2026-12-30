@@ -1325,12 +1325,14 @@ function saveReady(): void {
 
 // ── Capture 截图 ──
 
+const PNG_DATA_URL = 'data:image/png;base64,';
+
 /**
  * 截下当前这一帧，经侧边栏连上来的那条连接送回去（DECISIONS §159）：按视频的真实尺寸（不是播放器在页面上显示的尺寸）画到不放进页面的画布上。
  *
- * Chrome：这里只取像素，编成 PNG 由侧边栏在它自己的 Worker 里做。不能用 canvas.toBlob()——Chrome 在页面主线程上编 PNG，而且只用"空闲"的时间
- * 一行一行地编：页面忙（刚打开、正在加载评论）就一直轮不到，要等 1 秒没开始才强制开始、开始了 5.7 秒没编完才强制编完，这就是"截图中"卡很久的原因。
- * 从画下这一帧到把像素送出去都在同一次处理里做完，中间不让页面的别的任务插进来。
+ * Chrome 上不能用 canvas.toBlob()：它在页面主线程上编 PNG，而且只用"空闲"的时间一行一行地编。页面忙（刚打开、正在加载评论）就一直轮不到，
+ * 要等 1 秒没开始才强制开始、开始了 5.7 秒没编完才强制编完，这就是"截图中"卡很久的原因。这里有两条路，都在同一次处理里做完、
+ * 中间不让页面的别的任务插进来：不超过 1080p 上下、没在录时，toDataURL() 当场编好送走；更大的画面和录制中只取像素，由侧边栏在它自己的 Worker 里编。
  * Firefox：toBlob() 本来就在后台线程编，不占页面主线程，照旧用它。
  */
 async function captureFrame(port: chrome.runtime.Port, at: unknown): Promise<void> {
@@ -1360,20 +1362,26 @@ async function captureFrame(port: chrome.runtime.Port, at: unknown): Promise<voi
   const time = video.currentTime;
   const lateMs = captureLateMs(at, Date.now(), !video.paused && !video.ended);
   g.drawImage(video, 0, 0, width, height);
+  /** 像素交给侧边栏去编 */
+  const sendPixels = !IS_FIREFOX && (!!rec || width * height > CLIPS.captureInPageMaxPixels);
+  const readPixels = () => new Uint8Array(g.getImageData(0, 0, width, height).data.buffer);
   let pixels: Uint8Array | undefined;
   try {
-    // 来自别的网站、又没放行的视频：画得上去，读不出来（浏览器在这里抛错）
-    const data = g.getImageData(0, 0, IS_FIREFOX ? 1 : width, IS_FIREFOX ? 1 : height).data;
-    if (!IS_FIREFOX) pixels = new Uint8Array(data.buffer);
+    // 来自别的网站、又没放行的视频：画得上去，读不出来（浏览器在这里抛错）。不用整张时只读一个点
+    if (sendPixels) pixels = readPixels();
+    else g.getImageData(0, 0, 1, 1);
   } catch (e) {
     return post({ type: 'failed', message: (e as { name?: string } | undefined)?.name === 'SecurityError' ? (SITE === 'x' ? `${UNREADABLE}（${X_GIF_NOTE}）` : UNREADABLE) : `浏览器没能读出 ${width}×${height} 的画面` });
   }
   const title = pageTitle();
+  // 先说截到了，再编码：侧边栏马上就能显示，你马上就能点下一张
   post({ type: 'caught', videoId, ...(title ? { title } : {}), time, width, height, lateMs });
-  if (pixels) {
+  if (!IS_FIREFOX) {
+    const url = pixels ? '' : canvas.toDataURL('image/png');
+    if (url.startsWith(PNG_DATA_URL)) post({ type: 'part', format: 'png', index: 0, parts: 1, data: url.slice(PNG_DATA_URL.length) });
+    else for (const part of captureParts(pixels ?? readPixels(), 'rgba')) post(part);
     // 画布占的内存（显存）马上还回去，不等垃圾回收：可能正在连点
     canvas.width = canvas.height = 0;
-    for (const part of captureParts(pixels, 'rgba')) post(part);
     return;
   }
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
