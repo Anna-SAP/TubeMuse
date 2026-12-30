@@ -527,7 +527,7 @@ try {
   const png = await waitDownload(before, /\.png$/);
   const pngBytes = readFileSync(join(downloads, png));
   check(pngBytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' && pngBytes.readUInt32BE(16) === 1920 && pngBytes.readUInt32BE(20) === 1080, `PNG 按视频真实尺寸存进下载文件夹（页面上只显示 320×180）：${png}（${pngBytes.readUInt32BE(16)}×${pngBytes.readUInt32BE(20)}）`);
-  await b.waitFor(`document.querySelector('[data-testid=clip-capture-saved]')?.textContent.includes(arguments[0])`, { args: [png], what: '侧边栏写明存好的截图' });
+  await b.waitFor(`document.querySelector('[data-testid=clip-capture-saved]')?.textContent.includes(arguments[0]) && document.querySelector('[data-testid=clip-capture-saved]').textContent.includes('也已放进剪贴板')`, { args: [png], what: '侧边栏写明存好的截图、放进了剪贴板' });
   const saved = (await text('[data-testid=clip-capture-saved]')) ?? '';
   check(saved.includes('也已放进剪贴板') && (await b.exec(`return document.querySelectorAll('[data-testid=clip-capture-clipboard-error]').length`)) === 0, '侧边栏写明这张图也放进了剪贴板');
   const clip = await b.run(

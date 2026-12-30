@@ -117,6 +117,7 @@ await esbuild.build({
   logLevel: 'warning',
 });
 
+// Capture 的编码 Worker 也在这一批里：它是侧边栏的，不注入任何网页（DECISIONS §159）。
 // 内容脚本不能是 ES 模块：单独打成 IIFE（观看追踪、自动字幕、片段录制、多语字幕、小红书及各自的页面内助手各一个文件，互不依赖）
 await esbuild.build({
   entryPoints: {
@@ -138,7 +139,7 @@ await esbuild.build({
     'content-muse': join(root, 'src', 'content', 'muse-chats.ts'),
     'content-muse-pin': join(root, 'src', 'content', 'muse-pin.ts'),
     'content-xcontext': join(root, 'src', 'content', 'x-context.ts'),
-    ...(firefox ? {} : { 'content-voice-swap': join(root, 'src', 'content', 'voice-swap.ts') }),
+    ...(firefox ? {} : { 'content-voice-swap': join(root, 'src', 'content', 'voice-swap.ts'), 'capture-worker': join(root, 'src', 'ui', 'sidepanel', 'capture-worker.ts') }),
   },
   outdir,
   bundle: true,

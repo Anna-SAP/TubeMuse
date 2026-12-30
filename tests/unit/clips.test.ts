@@ -9,6 +9,8 @@ import {
   atVideoEnd,
   base64ToBytes,
   bytesToBase64,
+  captureLateMs,
+  captureParts,
   captureFileName,
   checkCapture,
   checkClipStart,
@@ -193,6 +195,27 @@ describe('Capture 截图', () => {
     expect(round.every((b, i) => b === bytes[i])).toBe(true);
     expect(base64ToBytes(bytesToBase64(new Uint8Array(0))).length).toBe(0);
     expect(new Uint8Array([137, 80, 78, 71])).toEqual(base64ToBytes('iVBORw=='));
+  });
+  it('没有浏览器自带的 base64 转换时退回自己拼，结果一样', () => {
+    const bytes = Uint8Array.from({ length: 70_001 }, (_, i) => (i * 7) % 256);
+    const plain = Object.assign(bytes.slice(), { toBase64: undefined });
+    expect(bytesToBase64(plain)).toBe(Buffer.from(bytes).toString('base64'));
+    expect(bytesToBase64(bytes)).toBe(Buffer.from(bytes).toString('base64'));
+  });
+  it('一帧切成几块，按顺序拼回来一个字节不差；放得下时只有一块', () => {
+    const bytes = Uint8Array.from({ length: 1000 }, (_, i) => i % 256);
+    const parts = [...captureParts(bytes, 'rgba', 300)];
+    expect(parts.map((p) => [p.index, p.parts, p.format])).toEqual([[0, 4, 'rgba'], [1, 4, 'rgba'], [2, 4, 'rgba'], [3, 4, 'rgba']]);
+    expect(parts.flatMap((p) => [...base64ToBytes(p.data)])).toEqual([...bytes]);
+    // 没压缩的 4K 一帧也是一块：页面忙时不用多等一轮
+    expect(3840 * 2160 * 4).toBeLessThanOrEqual(CLIPS.captureChunkBytes);
+    expect([...captureParts(bytes, 'png')]).toHaveLength(1);
+  });
+  it('比按下去晚了多少：在放时按时钟算，暂停着是 0，时钟对不上时不写负数', () => {
+    expect(captureLateMs(1000, 1450.4, true)).toBe(450);
+    expect(captureLateMs(1000, 9000, false)).toBe(0);
+    expect(captureLateMs(2000, 1000, true)).toBe(0);
+    expect(captureLateMs(undefined, 1000, true)).toBe(0);
   });
   it('每块转成 base64 后不超过 runtime 消息的单条上限（64 MB）', () => {
     expect((CLIPS.captureChunkBytes * 4) / 3).toBeLessThan(64 * 1024 * 1024);
