@@ -29,7 +29,7 @@ import { clearClipLog } from '../../services/clip-service';
 import { appCtx, useStore } from '../shared/app';
 import { copyPngToClipboard } from '../shared/clipboard';
 import { Notice } from '../shared/components';
-import { downloadBlob, downloadGate } from '../shared/download';
+import { downloadBlob } from '../shared/download';
 import { useActiveTabState } from '../shared/tab-state';
 import { ClipJump, useClipJump } from './ClipJump';
 import { CaptureError, PngEncoder, grabFrame, type Grab } from './capture';
@@ -143,8 +143,6 @@ export function ClipsView() {
   const [shot, setShot] = useState<Shot>();
   /** 截到了、还没存完的张数（连着点时前面的还在存） */
   const [unsaved, setUnsaved] = useState(0);
-  /** 其中截好了、在等浏览器放行下载的张数（Chrome 每点一下只放行一个，见 downloadGate） */
-  const [held, setHeld] = useState(0);
   /** armed：按下鼠标时已经在截、等松开确认的那一张；asking：还没听到"截到了"；last / lastCaught：点过的、截到的最新一张的编号 */
   const shots = useRef<{ armed?: Grab; asking: boolean; last: number; lastCaught: number; unsaved: number }>({ asking: false, last: 0, lastCaught: 0, unsaved: 0 }).current;
   /** 快进 / 后退没跳满（停在了开头 / 结尾）时的那句话 */
@@ -250,21 +248,10 @@ export function ClipsView() {
         seq.catch(() => undefined);
         const png = await g.png;
         const fileName = captureFileName(f.title, f.videoId, f.time, await seq, site);
-        // 剪贴板不等下载放行。已经截到更新的一张时，剪贴板留给那一张
+        downloadBlob(fileName, png);
+        // 文件不等剪贴板。已经截到更新的一张时，剪贴板留给那一张
         if (shots.lastCaught > no) skip();
         else give(png);
-        await new Promise<void>((done) => {
-          let waited = false;
-          const how = downloadGate.run(() => {
-            downloadBlob(fileName, png);
-            if (waited) setHeld((n) => n - 1);
-            done();
-          });
-          if (how === 'waiting') {
-            waited = true;
-            setHeld((n) => n + 1);
-          }
-        });
         show({ saved: { fileName, width: f.width, height: f.height, bytes: png.size } });
       } catch (e) {
         setShot((s) => (s?.no === no ? undefined : s));
@@ -346,8 +333,8 @@ export function ClipsView() {
     </button>
   );
 
-  /** 除了最近这一张，还有几张在编码、保存（在等放行的另写一行） */
-  const earlier = unsaved - held - (held < unsaved && shot?.caught && !shot.saved ? 1 : 0);
+  /** 除了最近这一张，还有几张在编码、保存 */
+  const earlier = unsaved - (shot?.caught && !shot.saved ? 1 : 0);
 
   const playBuffering = play.buffering && (
     <p class="muted small" data-testid="clip-play-note">
@@ -551,11 +538,6 @@ export function ClipsView() {
             {shot?.caught && shot.caught.lateMs > CLIPS.captureLateNoteMs && (
               <p class="small warn-text" data-testid="clip-capture-late">
                 页面当时在忙，这一帧比你点的时候晚了 {(shot.caught.lateMs / 1000).toFixed(1)} 秒。想要的画面过去了的话，后退几秒再截。
-              </p>
-            )}
-            {held > 0 && (
-              <p class="small warn-text" data-testid="clip-capture-held" role="alert">
-                有 {held} 张截好了还没存：浏览器每点一下只让存一个文件。在侧边栏里任意点一下，就存下一张。
               </p>
             )}
             {earlier > 0 && (

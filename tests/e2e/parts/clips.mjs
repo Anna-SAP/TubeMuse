@@ -1116,7 +1116,7 @@ export async function clips(t) {
   await clipPage.evaluate(() => {
     /** @type {any} */ (window).__idle = true;
   });
-  // 连着点两下，不等前一张：两张都存下，序号连着；后一张来不及放行时，再点一下侧边栏就存（真实的 Chrome 每点一下只放行一个下载）
+  // 连着点两下，不等前一张：两张都存下，序号连着
   const seqBeforeBurst = /** @type {number} */ (await captureSeq());
   /** @type {string[]} */
   const burst = [];
@@ -1126,10 +1126,7 @@ export async function clips(t) {
   await captureBtn.click();
   await captureBtn.click();
   check(await captureBtn.isEnabled(), '存着的时候 Capture 一直点得下去');
-  for (let i = 0; i < 50 && burst.length < 2; i++) {
-    if ((await panel.getByTestId('clip-capture-held').count()) > 0) await panel.locator('[data-testid="clip-tab"] h2').first().click();
-    await panel.waitForTimeout(100);
-  }
+  for (let i = 0; i < 50 && burst.length < 2; i++) await panel.waitForTimeout(100);
   panel.off('download', onBurst);
   const burstSeqs = burst.map((f) => Number(/_(\d+)\.png$/.exec(f)?.[1]));
   // 第一下还没截到时点的第二下是同一个画面，不另存一张：两种都对，但存下的一定连号、不缺
