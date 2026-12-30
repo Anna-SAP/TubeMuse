@@ -2,7 +2,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bytesToBase64, captureParts, dropAlpha, type ClipCaptureCaught, type ClipCapturePart } from '../../src/core/clips';
 import { CLIPS } from '../../src/config/defaults';
-import { DownloadGate } from '../../src/ui/shared/download';
 import { rgbaFromParts, type RawFrame } from '../../src/ui/shared/png-encode';
 import { CAPTURE_LOST, CAPTURE_STUCK, PngEncoder, grabFrame } from '../../src/ui/sidepanel/capture';
 
@@ -180,53 +179,5 @@ describe('编码 Worker', () => {
       () => Promise.resolve(png),
     );
     expect(await e.encode(frame)).toBe(png);
-  });
-});
-
-describe('下载排队（Chrome 每点一下只放行一个下载）', () => {
-  const gate = (limited = true) => {
-    let t = 0;
-    const g = new DownloadGate(limited, 30, () => t);
-    const saved: string[] = [];
-    const save = (name: string) =>
-      g.run(() => {
-        g.used();
-        saved.push(name);
-      });
-    return { g, saved, save, wait: (ms: number) => (t += ms) };
-  };
-  it('点一下存一张：和以前一样当场存', () => {
-    const x = gate();
-    expect(x.save('a')).toBe('now');
-    x.wait(200);
-    x.g.gesture();
-    expect(x.save('b')).toBe('now');
-    expect(x.saved).toEqual(['a', 'b']);
-  });
-  it('连点两下、两张都在那之后才编好：第二张等下一次点击，不丢，也不插队', () => {
-    const x = gate();
-    x.g.gesture();
-    x.g.gesture();
-    expect(x.save('a')).toBe('now');
-    expect(x.save('b')).toBe('waiting');
-    expect(x.save('c')).toBe('waiting');
-    expect(x.saved).toEqual(['a']);
-    x.wait(200);
-    x.g.gesture();
-    expect(x.saved).toEqual(['a', 'b']);
-    x.wait(200);
-    x.g.gesture();
-    expect(x.saved).toEqual(['a', 'b', 'c']);
-  });
-  it('下载刚发出去的一瞬间点的那一下不算数：浏览器可能还没记上账', () => {
-    const x = gate();
-    x.save('a');
-    x.wait(10);
-    x.g.gesture();
-    expect(x.save('b')).toBe('waiting');
-  });
-  it('Firefox 没有这个限流：从不排队', () => {
-    const x = gate(false);
-    expect([x.save('a'), x.save('b'), x.save('c')]).toEqual(['now', 'now', 'now']);
   });
 });

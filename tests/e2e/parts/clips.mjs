@@ -1037,7 +1037,8 @@ export async function clips(t) {
   );
   await panel.screenshot({ path: join(shots, '24b-clip-capture.png'), fullPage: true });
 
-  check(png1.color === 2, `PNG 里没有透明通道，和以前一样（颜色类型 ${png1.color}）`);
+  // 2 = RGB，6 = 带一条全不透明的透明通道：没有显卡加速的机器（CI 就是）上 Chrome 的 Worker 画布编出来是 6，像素一样（DECISIONS §159）
+  check([2, 6].includes(png1.color) && png1.left[3] === 255 && png1.right[3] === 255, `真彩色、完全不透明（颜色类型 ${png1.color}）`);
 
   // 连点第二次：序号递增。这里只能证明序号和文件；"不被 Chrome 拦"要真实下载限流才测得出（Playwright 接管下载时不限流），见 DECISIONS §50
   const shot2 = await capture();
@@ -1063,7 +1064,7 @@ export async function clips(t) {
   // 录制中那张和平时截的一模一样
   const png3 = await readPng(/** @type {string} */ (await shot3.path()));
   check(
-    png3.signature === png1.signature && png3.width === 1920 && png3.height === 1080 && png3.color === 2 && JSON.stringify([png3.left, png3.right]) === JSON.stringify([png1.left, png1.right]),
+    png3.signature === png1.signature && png3.width === 1920 && png3.height === 1080 && png3.color === png1.color && JSON.stringify([png3.left, png3.right]) === JSON.stringify([png1.left, png1.right]),
     `录制中那张和平时截的尺寸、颜色一样（左 ${png3.left.join(',')}，右 ${png3.right.join(',')}）`,
   );
   // 剪贴板写不进去（这里让浏览器像"侧边栏没有焦点"那样拒绝）：文件照常存下，界面说明没放进剪贴板，剪贴板里还是原来的内容
@@ -1116,7 +1117,7 @@ export async function clips(t) {
   await clipPage.evaluate(() => {
     /** @type {any} */ (window).__idle = true;
   });
-  // 连着点两下，不等前一张：两张都存下，序号连着；后一张来不及放行时，再点一下侧边栏就存（真实的 Chrome 每点一下只放行一个下载）
+  // 连着点两下，不等前一张：两张都存下，序号连着
   const seqBeforeBurst = /** @type {number} */ (await captureSeq());
   /** @type {string[]} */
   const burst = [];
@@ -1126,10 +1127,7 @@ export async function clips(t) {
   await captureBtn.click();
   await captureBtn.click();
   check(await captureBtn.isEnabled(), '存着的时候 Capture 一直点得下去');
-  for (let i = 0; i < 50 && burst.length < 2; i++) {
-    if ((await panel.getByTestId('clip-capture-held').count()) > 0) await panel.locator('[data-testid="clip-tab"] h2').first().click();
-    await panel.waitForTimeout(100);
-  }
+  for (let i = 0; i < 50 && burst.length < 2; i++) await panel.waitForTimeout(100);
   panel.off('download', onBurst);
   const burstSeqs = burst.map((f) => Number(/_(\d+)\.png$/.exec(f)?.[1]));
   // 第一下还没截到时点的第二下是同一个画面，不另存一张：两种都对，但存下的一定连号、不缺

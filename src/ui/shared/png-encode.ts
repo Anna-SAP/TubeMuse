@@ -38,7 +38,8 @@ export function rgbaFromParts(f: RawFrame): Uint8ClampedArray<ArrayBuffer> {
 export async function encodeRgbPng(f: RawFrame): Promise<Blob> {
   const pixels = rgbaFromParts(f);
   const canvas = new OffscreenCanvas(f.width, f.height);
-  // alpha: false：和以前一样，PNG 里没有透明通道。不要加 willReadFrequently：加了以后 Chrome 编出来的带透明通道，文件大两成（158 实测）
+  // alpha: false：有显卡加速时，和以前一样 PNG 里没有透明通道。没有显卡加速、或者加了 willReadFrequently 时，Chrome 编出来的多一条全不透明的
+  // 透明通道，文件大两成，像素一样（158 实测）：所以不加它
   const g = canvas.getContext('2d', { alpha: false });
   if (!g) throw new Error('浏览器没能创建画布');
   g.putImageData(new ImageData(pixels, f.width, f.height), 0, 0);
