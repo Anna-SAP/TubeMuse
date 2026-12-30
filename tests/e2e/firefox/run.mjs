@@ -802,6 +802,31 @@ try {
     (await b.exec(`return window.__moreClicks === 1 && window.__nativeClicks === 1 && document.querySelector('.lyrics button')?.getAttribute('aria-expanded') === 'true' && document.querySelectorAll('[data-tubemuse]').length === 0;`)) === true,
     'Suno 页面上只点了歌词末尾的"… More"这一下，没点别的、没加任何元素',
   );
+
+  console.log('\n[Suno 下载 Style（DECISIONS §160）：旁边另一个按钮 → 替你点 Styles 自己的"… More"，展开后把全文原样存成"歌名 Style.txt"]');
+  await b.exec(`window.__setExpanded(false);`);
+  await b.switchTo(handles.panel);
+  before = downloaded();
+  await tap('[data-testid=suno-style-download]');
+  const styleFile = await waitDownload(before, / Style\.txt$/);
+  await b.waitFor(`(document.querySelector('[data-testid=suno-style-done]')?.textContent ?? '').includes('替你点了')`, { what: '侧边栏写明替你展开了 Styles' });
+  check(
+    styleFile === `${sunoSong.title} Style.txt` && readFileSync(join(downloads, styleFile), 'utf8') === `${sunoSong.style}\n`,
+    `存成"${styleFile}"，和页面上的 Style 全文一字不差`,
+  );
+  await b.switchTo(sunoSongPage);
+  check(
+    (await b.exec(`return window.__styleMoreClicks === 1 && window.__moreClicks === 1 && window.__nativeClicks === 2 && document.querySelector('.styles button[aria-expanded]')?.getAttribute('aria-expanded') === 'true' && document.querySelector('.lyrics button')?.getAttribute('aria-expanded') === 'false';`)) === true,
+    '只点了 Styles 自己的"… More"这一下；歌词还收着，它的"… More"没点',
+  );
+  // 点了不展开：照实说，不存
+  await b.exec(`window.__setStyleOpen(false); window.__stuckStyle(true);`);
+  await b.switchTo(handles.panel);
+  before = downloaded();
+  await tap('[data-testid=suno-style-download]');
+  await b.waitFor(`(document.querySelector('[data-testid=suno-style-error]')?.textContent ?? '').includes('秒内没展开')`, { timeout: 8000, what: '侧边栏说明没展开' });
+  check(JSON.stringify(downloaded()) === JSON.stringify(before), 'Styles 点了没展开：照实说，不存半截');
+  await b.switchTo(sunoSongPage);
   await closeTab(sunoSongPage);
 
   console.log('\n[QQ 音乐（DECISIONS §111）：页面脚本认出单曲页上的这首 → 侧边栏一键收藏；站内换歌后认新的一首]');

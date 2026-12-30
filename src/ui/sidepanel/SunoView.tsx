@@ -4,6 +4,8 @@
 // 改名 / 删除标签，移出（可撤销），点标题在新标签页打开这首歌的 Suno 页面播放。
 // 当前标签页是一首歌自己的页面（/song/<ID>）时，卡片下面有「⬇ 下载歌词（.txt）」：把这个歌曲页上的歌词存成"歌名 lyrics.txt"
 // （2026-12-18 新增，DECISIONS §113；只取歌词文字，不涉及音频；歌词在页面上折叠着时页面脚本替你点一下"… More"展开，展不开就照实说，不存半截）。
+// 旁边是「⬇ 下载 Style（.txt）」：把这一页"Styles"那一栏的全文原样存成"歌名 Style.txt"（2026-12-31 新增，DECISIONS §160；截断着时
+// 替你点一下 Styles 自己末尾的"… More"，展不开、认不出就照实说，不存半截）。
 // 最下面是收藏的导出 / 导入（FavoritesBackup.tsx，DECISIONS §99）：换浏览器时把收藏带过去。
 // 只读写本机存储，不联网（封面是 <img> 从 Suno 的图片 CDN 加载）；不会在 Suno 上点赞、收藏或下载。
 
@@ -26,6 +28,7 @@ import {
   type SunoSongInput,
 } from '../../core/suno';
 import { parseSunoLyricsReply, type SunoLyricsResult } from '../../core/suno-lyrics';
+import { parseSunoStyleReply, type SunoStyleResult } from '../../core/suno-style';
 import { formatDuration } from '../../core/time';
 import { applySuno } from '../../services/suno-service';
 import { stores } from '../../services/repo';
@@ -131,11 +134,32 @@ function Current({ s, onTag }: { s: SunoNowPlaying; onTag: (t: string) => void }
 }
 
 /**
+ * 「下载 Style」的结果，和它说的是哪一页。放在 SunoView 里、不放在按钮那一块：读到一半页面换成另一首歌时，那一块跟着换成新的，
+ * 但"页面还在变，没有下载"这句话要留得住
+ */
+interface StyleNote {
+  pages: string[];
+  result: SunoStyleResult;
+}
+
+/**
  * 当前标签页是一首歌自己的页面时：把这一页上的歌词存成"歌名 lyrics.txt"（进下载文件夹）。歌名、歌词由页面脚本在点的这一刻读
  * （页面主区的歌词栏；折叠着时取右边详情栏里同一首的全文，详情栏里没有就替你点一下"… More"展开），读不全就说清楚为什么、不下载。
- * 歌词不存本机、不发给任何地方
+ * 歌词不存本机、不发给任何地方。旁边的「下载 Style」照同一个办法：点的这一刻读主区 Styles 栏的全文，原样存成"歌名 Style.txt"
  */
-function SongPageLyrics({ tabId, songPage, playbarId }: { tabId: number | undefined; songPage: string; playbarId: string | undefined }) {
+function SongPageLyrics({
+  tabId,
+  songPage,
+  playbarId,
+  styleNote,
+  onStyleNote,
+}: {
+  tabId: number | undefined;
+  songPage: string;
+  playbarId: string | undefined;
+  styleNote: StyleNote | undefined;
+  onStyleNote: (n: StyleNote | undefined) => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<SunoLyricsResult>();
   const download = async () => {
@@ -152,10 +176,30 @@ function SongPageLyrics({ tabId, songPage, playbarId }: { tabId: number | undefi
     setResult(r);
     setBusy(false);
   };
+  const [styleBusy, setStyleBusy] = useState(false);
+  const downloadStyle = async () => {
+    setStyleBusy(true);
+    onStyleNote(undefined);
+    let raw: unknown;
+    try {
+      raw = tabId === undefined ? undefined : await chrome.tabs.sendMessage(tabId, { type: SUNO_MSG.getStyle });
+    } catch {
+      raw = undefined;
+    }
+    const r = parseSunoStyleReply(raw);
+    if (r.ok) downloadText(r.fileName, r.style, 'text/plain;charset=utf-8');
+    onStyleNote({ pages: [songPage, ...(!r.ok && r.id ? [r.id] : [])], result: r });
+    setStyleBusy(false);
+  };
+  const styleResult = styleNote?.pages.includes(songPage) ? styleNote.result : undefined;
+  // 说的是别的歌：换了页面就丢掉，免得回来时又冒出来
+  useEffect(() => {
+    if (styleNote && !styleResult) onStyleNote(undefined);
+  }, [styleNote, styleResult]);
   return (
     <section class="panel" data-testid="suno-lyrics" data-id={songPage}>
       <div class="muted small">
-        这一页的歌词
+        这一页的歌词和 Style
         {songPage !== playbarId && (
           <span data-testid="suno-lyrics-other">
             {' '}
@@ -167,6 +211,9 @@ function SongPageLyrics({ tabId, songPage, playbarId }: { tabId: number | undefi
         <button class="btn small" data-testid="suno-lyrics-download" disabled={busy} title="把这个 Suno 歌曲页上的歌词存成纯文本文件（只取歌词文字，不涉及音频）。歌词在页面上折叠着时，会替你点一下歌词末尾的“… More”展开" onClick={() => void download()}>
           {busy ? '正在读歌词…' : '⬇ 下载歌词（.txt）'}
         </button>
+        <button class="btn small" data-testid="suno-style-download" disabled={styleBusy} title="把这个 Suno 歌曲页上 Styles 那一栏的全文原样存成纯文本文件（不涉及音频）。Styles 在页面上截断着时，会替你点一下它自己末尾的“… More”展开" onClick={() => void downloadStyle()}>
+          {styleBusy ? '正在读 Style…' : '⬇ 下载 Style（.txt）'}
+        </button>
       </div>
       {result?.ok && (
         <p class="muted small" data-testid="suno-lyrics-done">
@@ -176,6 +223,16 @@ function SongPageLyrics({ tabId, songPage, playbarId }: { tabId: number | undefi
       {result && !result.ok && (
         <p class="xhs-warn small" data-testid="suno-lyrics-error">
           {result.message}
+        </p>
+      )}
+      {styleResult?.ok && (
+        <p class="muted small" data-testid="suno-style-done">
+          已存成"{styleResult.fileName}"（{styleResult.chars} 个字符{styleResult.expanded ? '，先替你点了页面上 Styles 末尾的"… More"展开全文' : ''}），在浏览器的下载文件夹里。
+        </p>
+      )}
+      {styleResult && !styleResult.ok && (
+        <p class="xhs-warn small" data-testid="suno-style-error">
+          {styleResult.message}
         </p>
       )}
     </section>
@@ -255,6 +312,7 @@ export function SunoView() {
   const [manage, setManage] = useState(false);
   const [removed, setRemoved] = useState<SunoSavedSong>();
   const [error, setError] = useState<string>();
+  const [styleNote, setStyleNote] = useState<StyleNote>();
   if (!settings || !state) return null;
   const total = Object.keys(state.songs).length;
   const tags = sunoTagCounts(state);
@@ -274,7 +332,7 @@ export function SunoView() {
   return (
     <div class="bili suno" data-testid="suno-view">
       <p class="muted small">
-        在 Suno（suno.com）听歌时用：一键把页面底部播放条上的这首收进 TubeMuse、打标签，日后在这里找到，点"在 Suno 播放"打开这首歌的页面接着听。收藏按歌曲 ID 记，同名的不同版本分开收，列表里用时长、封面和 ID 区分。收藏只存在本机（开着跨浏览器同步时，另存一份在你自己的 Google Drive），不会在 Suno 上点赞、收藏或下载。在一首歌自己的页面上，还能点"下载歌词"把歌词存成"歌名 lyrics.txt"；歌词在页面上折叠着时，会替你点一下歌词末尾的"… More"展开（只点这一个）。
+        在 Suno（suno.com）听歌时用：一键把页面底部播放条上的这首收进 TubeMuse、打标签，日后在这里找到，点"在 Suno 播放"打开这首歌的页面接着听。收藏按歌曲 ID 记，同名的不同版本分开收，列表里用时长、封面和 ID 区分。收藏只存在本机（开着跨浏览器同步时，另存一份在你自己的 Google Drive），不会在 Suno 上点赞、收藏或下载。在一首歌自己的页面上，还能点"下载歌词"把歌词存成"歌名 lyrics.txt"；歌词在页面上折叠着时，会替你点一下歌词末尾的"… More"展开（只点这一个）。旁边的"下载 Style"把 Styles 那一栏的全文原样存成"歌名 Style.txt"；截断着时，会替你点一下 Styles 自己末尾的"… More"（也只点这一个）。
       </p>
       {!settings.suno.enabled && <Notice kind="warn">Suno 功能已在设置里关闭（设置页"22. Suno"）。打开后才认得出 Suno 页面上正在放的歌。</Notice>}
       <p class="muted small" data-testid="suno-mp3-note">
@@ -283,7 +341,7 @@ export function SunoView() {
 
       {settings.suno.enabled && <TabStatus tab={tab} />}
       {settings.suno.enabled && tab?.enabled && tab.current && <Current s={tab.current} onTag={setTag} />}
-      {settings.suno.enabled && tab?.enabled && tab.songPage && <SongPageLyrics key={tab.songPage} tabId={tabId} songPage={tab.songPage} playbarId={tab.current?.id} />}
+      {settings.suno.enabled && tab?.enabled && tab.songPage && <SongPageLyrics key={tab.songPage} tabId={tabId} songPage={tab.songPage} playbarId={tab.current?.id} styleNote={styleNote} onStyleNote={setStyleNote} />}
 
       <h3 class="bili-heading">收藏 {total}</h3>
       <div class="xhs-filters">

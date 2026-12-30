@@ -736,6 +736,17 @@ export const SUNO = {
   lyricsExpandTimeoutMs: 2000,
   /** 「下载歌词」：等展开时隔这么久看一眼 */
   lyricsExpandPollMs: 50,
+  /**
+   * 「下载 Style」（DECISIONS §160）：Styles 栏的文字最多多少字，再长就不像一段 Style（多半是读错了地方），不下载、说明原因。
+   * Suno 的 Style 框本身限约一千字（另有"排除"的那些也显示在这一栏里），这里留足余量
+   */
+  styleMaxChars: 10_000,
+  /** 「下载 Style」：页面脚本隔这么久再读一遍，两遍一样才交出去（站内换歌换到一半时不存） */
+  styleSettleMs: 300,
+  /** 「下载 Style」：替用户点了 Styles 末尾的"… More"之后，最多等这么久让它展开；过了就照实说、不存半截 */
+  styleExpandTimeoutMs: 2000,
+  /** 「下载 Style」：等展开时隔这么久看一眼 */
+  styleExpandPollMs: 50,
 } as const;
 
 /** 「Muse」页：Muse 网页版的聊天列表（见 DECISIONS §115） */

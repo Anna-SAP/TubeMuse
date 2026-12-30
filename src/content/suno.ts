@@ -4,15 +4,20 @@
 // 「下载歌词」（2026-12-18 新增，见 DECISIONS §113）：只在侧边栏要的时候（用户点了「下载歌词」）读一次这个歌曲页主区的歌名和歌词栏；
 // 歌词栏折叠着（Suno 只放了前几行，"… More" 没展开）时，先看右边的歌曲详情栏——它显示的正是这一首时取那里的全文、什么都不点；
 // 否则替用户点一下歌词栏末尾那个"… More"（2026-12-18 用户同意的：只点这一个，不点"Less"收回去），展开了再读；
-// 认不出那个按钮、点了没展开就照实说，不存半截。不读页面数据（2026-12-18 实测的结构）。平时（侧边栏不问时）只多看一眼网址：是不是歌曲页、是哪首。
+// 认不出那个按钮、点了没展开就照实说，不存半截。不读页面数据（2026-12-18 实测的结构）。
+// 「下载 Style」（2026-12-31 新增，见 DECISIONS §160）：只在侧边栏要的时候（用户点了「下载 Style」）读一次主区"Styles"那一栏的全文；
+// 截断着时替用户点一下 Styles 自己末尾的"… More"（用户要求的：只点这一个，不点"Less"），展开了再读，读不全照实说。
+// 歌词和 Styles 各认各的那一栏、各点各的"… More"，互不相干。平时（侧边栏不问时）只多看一眼网址：是不是歌曲页、是哪首。
 // 红线：不发任何网络请求、不往页面写任何东西（一个元素都不加）、不点击或模拟点击 Suno 的任何按钮（不会替你点赞、收藏、下载；
-// 唯一的例外是上面那个歌词的"… More"，只在用户点了「下载歌词」、又非点不可时点一下）、
+// 例外只有两个：歌词的"… More"，只在用户点了「下载歌词」、又非点不可时点一下；Styles 的"… More"，只在用户点了「下载 Style」、
+// 又非点不可时点一下）、
 // 不碰播放器（不播放、不暂停、不跳转）、不碰 Cookie / 本地存储 / 登录状态、不读页面数据和列表里别的歌（构建时检查）。
 // 收藏由侧边栏写进本机存储；这里只交出读到的东西（侧边栏还会逐项校验）。
 
 import { DEFAULT_SETTINGS, SUNO } from '../config/defaults';
 import { SUNO_MSG, sanitizeSunoDuration, sunoCoverUrl, sunoHandleFromUrl, sunoIdFromUrl, type SunoNowPlaying, type SunoTabState } from '../core/suno';
 import type { SunoLyricsRaw } from '../core/suno-lyrics';
+import type { SunoStyleRaw } from '../core/suno-style';
 
 let enabled: boolean = DEFAULT_SETTINGS.suno.enabled;
 let dead = false;
@@ -262,6 +267,101 @@ function lyrics(): SunoLyricsRaw {
   return { id, title, problem: 'no-lyrics' };
 }
 
+// ── 下载 Style：歌曲页主区的歌名和 Styles 栏（DECISIONS §160）。和上面的歌词各走各的，不共用认栏、点击的代码 ──
+
+/** Styles 栏的标题（中文界面下 Suno 的这几个字仍是英文；中文写法备着） */
+const STYLES_HEADING = /^(styles?|风格|曲风)$/i;
+
+const HEADINGS = 'h1, h2, h3, h4';
+
+/** 截断着、旁边却没有展开按钮时，正文末尾留着的省略号 */
+const ELLIPSIS_END = /(…|\.{3})\s*$/;
+
+/**
+ * 主区的 Styles 栏。从标题往上一层层找，直到标题后面有一块有字的内容，那就是正文；往上走到装着别的栏标题（"Lyrics"、"Comments"……）
+ * 的那一层就停下，认不出——所以既不会把别的栏当成 Styles，也不会碰到歌词的"… More"。
+ * 收起来了 = 这一栏里有没展开的按钮，或有写着"More"的按钮，或正文以省略号结尾、又没有"Less"。能替用户点的只有一种：
+ * 这一栏里唯一的、字对得上"… More"、标着没展开（aria-expanded="false"）的那个按钮
+ */
+function mainStyles(): { text: string; collapsed: boolean; more?: HTMLElement } | 'unrecognized' | undefined {
+  const heading = [...document.querySelectorAll(HEADINGS)].find((h) => inMain(h) && STYLES_HEADING.test(text(h)));
+  if (!heading) return undefined;
+  for (let el: Element = heading; el.parentElement; el = el.parentElement) {
+    const column = el.parentElement;
+    if ([...column.querySelectorAll(HEADINGS)].some((h) => h !== heading)) return 'unrecognized';
+    let body = el.nextElementSibling;
+    while (body && !(body.matches('button, [role="button"]') ? '' : linesOf(body)).trim()) body = body.nextElementSibling;
+    if (!body) continue;
+    const raw = linesOf(body);
+    const buttons = [...column.querySelectorAll<HTMLElement>('button, [role="button"]')];
+    const folded = buttons.filter((b) => b.getAttribute('aria-expanded') === 'false' || MORE_LABEL.test(text(b)));
+    const unfolded = buttons.some((b) => b.getAttribute('aria-expanded') === 'true');
+    if (!folded.length) return { text: raw, collapsed: !unfolded && ELLIPSIS_END.test(raw) };
+    const more = folded.length === 1 ? folded[0] : undefined;
+    const sure = more && more.getAttribute('aria-expanded') === 'false' && MORE_LABEL.test(text(more)) && !more.hasAttribute('aria-haspopup');
+    return { text: raw, collapsed: true, ...(sure ? { more } : {}) };
+  }
+  return 'unrecognized';
+}
+
+/**
+ * 替用户点一下主区 Styles 末尾的"… More"（用户要求的；和歌词那一处各点各的），等它展开：展开了 'expanded'；过了时限还没展开
+ * 'stuck'；等的时候换了歌 'changed'
+ */
+async function expandMainStyles(more: HTMLElement, id: string): Promise<'expanded' | 'stuck' | 'changed'> {
+  more.click();
+  for (let waited = 0; waited < SUNO.styleExpandTimeoutMs; waited += SUNO.styleExpandPollMs) {
+    await sleep(SUNO.styleExpandPollMs);
+    if (sunoIdFromUrl(location.href) !== id) return 'changed';
+    const main = mainStyles();
+    if (main && main !== 'unrecognized' && !main.collapsed) return 'expanded';
+  }
+  return 'stuck';
+}
+
+/** 页面还在变：连同现在这一页是哪首一起交出去（读到一半换了歌时，侧边栏换到新的那首后还能把这句话说完） */
+function moved(): SunoStyleRaw {
+  const id = sunoIdFromUrl(location.href);
+  return { ...(id ? { id } : {}), problem: 'loading' };
+}
+
+/** 侧边栏点「下载 Style」：读一次；截断着时先展开再读。隔一会儿再读一遍，还是同一首、两遍一样才交出去 */
+async function readStyle(): Promise<SunoStyleRaw> {
+  let first = style();
+  const id = first.id;
+  if (!id) return first;
+  let expanded = false;
+  if (first.problem === 'collapsed') {
+    const main = mainStyles();
+    const more = main && main !== 'unrecognized' ? main.more : undefined;
+    // 认不出 Styles 的"… More"按钮：不点，照实说
+    if (!more) return first;
+    const outcome = await expandMainStyles(more, id);
+    if (outcome === 'changed') return moved();
+    if (outcome === 'stuck') return { ...first, problem: 'expand-failed' };
+    expanded = true;
+    first = style();
+  }
+  const json = JSON.stringify(first);
+  await sleep(SUNO.styleSettleMs);
+  const again = style();
+  if (again.id !== id || JSON.stringify(again) !== json) return moved();
+  return expanded ? { ...again, expanded: true } : again;
+}
+
+/** 读一次（不点任何东西）；读不全就照实说为什么，截断的半截不交出去 */
+function style(): SunoStyleRaw {
+  if (!enabled) return { problem: 'disabled' };
+  const id = sunoIdFromUrl(location.href);
+  if (!id) return { problem: 'not-song-page' };
+  const title = pageTitle(id);
+  const main = mainStyles();
+  if (!main) return { id, title, problem: 'no-styles' };
+  if (main === 'unrecognized') return { id, title, problem: 'unrecognized' };
+  if (main.collapsed) return { id, title, problem: 'collapsed' };
+  return { id, title, text: main.text };
+}
+
 /** 状态变了就告诉侧边栏（侧边栏没开着时没人收，不要紧） */
 function check(): void {
   if (!alive()) return teardown();
@@ -315,11 +415,14 @@ function applySettings(raw: unknown): void {
 // 媒体事件不冒泡：在捕获阶段听整页（Suno 的 <audio> 不在页面某个固定位置）
 for (const t of MEDIA_EVENTS) document.addEventListener(t, onMedia, true);
 
-chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse: (s: SunoTabState | SunoLyricsRaw) => void) => {
+chrome.runtime.onMessage.addListener((msg: unknown, _sender, sendResponse: (s: SunoTabState | SunoLyricsRaw | SunoStyleRaw) => void) => {
   const type = (msg as { type?: string } | undefined)?.type;
   if (type === SUNO_MSG.getState) sendResponse(status());
   else if (type === SUNO_MSG.getLyrics) {
     void readLyrics().then(sendResponse, () => sendResponse({ problem: 'unrecognized' }));
+    return true;
+  } else if (type === SUNO_MSG.getStyle) {
+    void readStyle().then(sendResponse, () => sendResponse({ problem: 'unrecognized' }));
     return true;
   }
   return false;

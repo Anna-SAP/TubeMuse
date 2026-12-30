@@ -247,7 +247,8 @@ const manifest = {
   // 配音开着时原声降 20%–40%（你选的降幅）。不发网络请求，不往页面插元素
   // Suno（DECISIONS §98）：只读页面底部播放条上的这首歌（歌曲 ID、标题、作者、封面地址）和播放器的时长、在不在放，供侧边栏收藏；
   // 侧边栏点「下载歌词」时读一次歌曲页上的歌名和歌词（DECISIONS §113；歌词折叠着时替你点一下歌词末尾的"… More"，只点这一个）。
-  // 不发网络请求、不往页面写任何东西、除那个"… More"外不点击 Suno 的任何按钮、不碰播放器和登录状态
+  // 点「下载 Style」时读一次 Styles 栏（DECISIONS §160；截断着时替你点一下 Styles 自己末尾的"… More"，只点这一个）。
+  // 不发网络请求、不往页面写任何东西、除那两个"… More"外不点击 Suno 的任何按钮、不碰播放器和登录状态
   // 问 muse（DECISIONS §60、§63）：没有新脚本。片段录制脚本在你点「问 muse」时把当前这条视频 / 帖子读一次交给侧边栏；
   // 多语字幕脚本交出位置前后的字幕——已经读到的，或为这一次提问取一种语言（仍是下面检查的那唯一一处同源 /api/timedtext 请求）
   content_scripts: [
@@ -457,8 +458,10 @@ if (origins.some((o) => /bilibili\.com/i.test(o) && o !== 'https://api.bilibili.
 
 // Suno（2026-12-05 新增，DECISIONS §98）：注入 suno.com 的脚本只读页面底部播放条上的这首歌和播放器的状态，交给侧边栏收藏；
 // 2026-12-18 起（DECISIONS §113）侧边栏点「下载歌词」时，再读一次这个歌曲页主区的歌名和歌词栏，交给侧边栏存成 txt；
-// 折叠着、详情栏里又没有这一首的全文时，替你点一下歌词栏末尾的"… More"（用户同意的；全脚本只许这一处 .click()）。
-// 不得发任何网络请求、不得往页面写任何东西（一个元素都不加、不改文字和属性）、除那一处外不得点击，不得模拟事件（不会替你点赞、收藏、下载）、
+// 折叠着、详情栏里又没有这一首的全文时，替你点一下歌词栏末尾的"… More"（用户同意的）；
+// 2026-12-31 起（DECISIONS §160）侧边栏点「下载 Style」时，读一次主区的 Styles 栏，截断着时替你点一下 Styles 自己末尾的"… More"（用户要求的）。
+// 全脚本只许这两处 .click()，各在各的函数里（见下面的检查）。
+// 不得发任何网络请求、不得往页面写任何东西（一个元素都不加、不改文字和属性）、除那两处外不得点击，不得模拟事件（不会替你点赞、收藏、下载）、
 // 不得碰播放器（不播放、不暂停、不跳转、不改音量和倍速）、不得录音录屏或采集声音、不得碰 Cookie / 页面存储 / 登录状态、
 // 不得读页面数据（Next.js 的 __NEXT_DATA__ / __next_f）、不得直接写扩展存储、不得触发下载、不得动态执行代码
 const sunoScript = readFileSync(join(outdir, 'content-suno.js'), 'utf8');
@@ -486,9 +489,21 @@ for (const bad of [
   /window\.open\(|location\.(assign|replace|reload)\(|location(\.href)?\s*=[^=]/,
   /\.download\s*=/,
 ]) {
-  if (bad.test(sunoScript)) fail(`Suno 脚本里出现了不允许的操作（${bad}）：它只能读播放条上的这首歌、歌曲页上的歌名和歌词，告诉侧边栏（只许点歌词的"… More"，不下载）。`);
+  if (bad.test(sunoScript)) fail(`Suno 脚本里出现了不允许的操作（${bad}）：它只能读播放条上的这首歌、歌曲页上的歌名、歌词和 Styles，告诉侧边栏（只许点歌词和 Styles 各自的"… More"，不下载）。`);
 }
-if ((sunoScript.match(/\.click\(/g) ?? []).length !== 1) fail('Suno 脚本只能有一处 .click()（下载歌词时替你点歌词末尾的"… More"，DECISIONS §113），不得点 Suno 页面上的别的东西。');
+// 两处点击各归各的：一处在 expandMainLyrics（只有 readLyrics 用它，按钮来自 mainLyrics），一处在 expandMainStyles（只有 readStyle 用它，按钮来自 mainStyles）
+if ((sunoScript.match(/\.click\b/g) ?? []).length !== 2) fail('Suno 脚本只能有两处 .click()（下载歌词时点歌词末尾的"… More"，DECISIONS §113；下载 Style 时点 Styles 末尾的"… More"，§160），不得点 Suno 页面上的别的东西。');
+for (const [expand, read, column] of [
+  ['expandMainLyrics', 'readLyrics', 'mainLyrics'],
+  ['expandMainStyles', 'readStyle', 'mainStyles'],
+]) {
+  const body = (/** @type {string | undefined} */ name) => new RegExp(`async function ${name}\\([^)]*\\) \\{\\n([\\s\\S]*?)\\n  \\}`).exec(sunoScript)?.[1] ?? '';
+  const other = column === 'mainLyrics' ? 'mainStyles' : 'mainLyrics';
+  const uses = (sunoScript.match(new RegExp(`\\b${expand}\\(`, 'g')) ?? []).length;
+  if (!/^\s*more\.click\(\);/.test(body(expand)) || uses !== 2 || !body(read).includes(`${expand}(more`) || !body(read).includes(`${column}()`) || (body(read) + body(expand)).includes(`${other}(`)) {
+    fail(`Suno 脚本里 ${expand} 应当正好点一下 ${column} 认出来的那个"… More"，而且只在 ${read} 里用；歌词和 Styles 的"… More"不得混用（DECISIONS §113、§160）。`);
+  }
+}
 
 // 扩展不向 Suno 发任何请求（网站、接口、音频与图片 CDN 都不进 connect-src / host_permissions）；封面图片 CDN 只进 img-src
 if (origins.some((o) => /suno\.(com|ai)$/i.test(new URL(o).hostname))) fail('Suno 的域名不应出现在网络出口里：扩展不向 Suno 发请求，封面只作图片加载（img-src）。');
