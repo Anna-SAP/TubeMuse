@@ -2264,8 +2264,8 @@ try {
 } finally {
   // 红线：除本机 mock 以外没有请求能出去（代理是死的）；这里核对 mock 只收到了预期的几类请求
   const paths = [...new Set(requests.map((r) => r.path.split('/').slice(0, 2).join('/')))];
-  // /xpage 是故事读的仿 X 帖子页（页面本身，DECISIONS §88）；/suno、/sunoimg 是仿 Suno 页面和它的封面（页面自己和侧边栏的 <img> 载入，DECISIONS §98）；/qqmusic 是仿 QQ 音乐的页面本身（DECISIONS §111）；/mchat 是仿 Muse 的页面本身（DECISIONS §115）；/mgtv 是仿芒果TV的页面和它自己取的视频（DECISIONS §153）
-  check(paths.every((p) => ['/youtube', '/oauth', '/anthropic', '/openai', '/thumb', '/watch', '/media', '/api', '/mgtv', '/xhs', '/gmail', '/hn', '/xpage', '/xyz', '/xyzimg', '/xyzmedia', '/suno', '/sunoimg', '/qqmusic', '/mchat', '/drive', '/upload', '/favicon.ico'].includes(p)), `mock 只收到预期的请求：${paths.join(' ')}`);
+  // /xpage 是故事读的仿 X 帖子页（页面本身，DECISIONS §88）；/suno、/sunoimg 是仿 Suno 页面和它的封面（页面自己和侧边栏的 <img> 载入，DECISIONS §98）；/qqmusic 是仿 QQ 音乐的页面本身（DECISIONS §111）；/mchat 是仿 Muse 的页面本身（DECISIONS §115）；/mgtv、/dedao 是仿芒果TV、仿得到的页面和它们自己取的视频（DECISIONS §153、§163）
+  check(paths.every((p) => ['/youtube', '/oauth', '/anthropic', '/openai', '/thumb', '/watch', '/media', '/api', '/mgtv', '/dedao', '/xhs', '/gmail', '/hn', '/xpage', '/xyz', '/xyzimg', '/xyzmedia', '/suno', '/sunoimg', '/qqmusic', '/mchat', '/drive', '/upload', '/favicon.ico'].includes(p)), `mock 只收到预期的请求：${paths.join(' ')}`);
   // 扩展自己的报错（后台、页面、内容脚本）：Firefox 打到标准输出的 JavaScript 错误
   const extErrors = log.filter((l) => /JavaScript error|console\.error|Uncaught/.test(l) && (l.includes(UUID) || /content-[\w-]+\.js|TubeMuse/.test(l)));
   check(extErrors.length === 0, `扩展没有报错${extErrors.length ? `：\n    ${extErrors.slice(0, 10).join('\n    ')}` : ''}`);
