@@ -58,7 +58,7 @@ describe('动手之前的检查', () => {
   });
   it('片段录制用不了的地方说的和别处一样', () => {
     expect(checkPlayback(true, { ...ok, enabled: false })).toBe('片段录制已在设置中关闭');
-    for (const site of ['youtube', 'xhs', 'x', 'kubb', 'ig', 'douyin', 'bilibili', 'youku', 'qq', 'iqiyi', 'mgtv'] as const) {
+    for (const site of ['youtube', 'xhs', 'x', 'kubb', 'ig', 'douyin', 'bilibili', 'youku', 'qq', 'iqiyi', 'mgtv', 'dedao'] as const) {
       const none = { site, enabled: true, videoId: null, hasVideo: false };
       expect(checkPlayback(false, { ...ok, ...none })).toBe(clipUnavailable(site, none));
     }

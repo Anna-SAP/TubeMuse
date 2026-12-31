@@ -13,7 +13,8 @@
 // 2026-11-18 起也注入优酷（v.youku.com），录播放页 /v_show/id_<视频ID>.html 播放器里的视频（用户要求，见 DECISIONS §89）；
 // 2026-12-02 起也注入腾讯视频（v.qq.com），录播放页 /x/cover/<专辑ID>/<视频ID>.html、/x/page/<视频ID>.html 播放器里的视频（用户要求，见 DECISIONS §95）；
 // 2026-12-12 起也注入爱奇艺（www.iqiyi.com），录播放页 /v_<视频ID>.html 播放器里的视频（用户要求，见 DECISIONS §107）；
-// 2026-12-28 起也注入芒果TV（www.mgtv.com），录播放页 /b/<专辑ID>/<视频ID>.html 播放器里的视频（用户要求，见 DECISIONS §153）：
+// 2026-12-28 起也注入芒果TV（www.mgtv.com），录播放页 /b/<专辑ID>/<视频ID>.html 播放器里的视频（用户要求，见 DECISIONS §153）；
+// 2026-12-31 起也注入得到网页版（www.dedao.cn），录网页直播间 /live/detail 里正在直播的画面；直播回放和视频课认得出，但带版权保护，录不了（用户要求，见 DECISIONS §163）：
 // 1. 只在你从侧边栏"片段"页或快捷键开始录制后工作：把正在播放的这个视频逐帧画到一块不放进页面的画布上
 //    （开启字幕烧录时再叠加播放器里当时显示的字幕，只限 YouTube），声音经 video.captureStream() 取这个视频的音轨，
 //    交给浏览器自带的 MediaRecorder 编码。不是麦克风、不是整个标签页；不抓取、不下载这些网站的音视频流。
@@ -21,9 +22,9 @@
 //    B 站实测时没碰到片头广告，有的话认不出；优酷认得出片头的贴片广告和正片开头的品牌头条，别的认不出；
 //    腾讯视频认得出另用 <video> 放的广告（片头广告是这种），别的认不出；
 //    爱奇艺认得出右上角带倒计时的贴片广告（片头广告是这种，和正片用同一个 <video> 放），别的认不出；
-//    芒果TV认得出播放器广告层里另用 <video> 放的片头、片中贴片广告，别的认不出）、
+//    芒果TV认得出播放器广告层里另用 <video> 放的片头、片中贴片广告，别的认不出；得到实测没碰到广告，有的话认不出）、
 //    暂停、缓冲、标签页在后台时自动暂停录制；切到别的视频（小红书：关掉这篇笔记；X：离开这条帖子；酷播：换一部或换一集；
-//    Instagram：离开首页；抖音：划到下一条或关掉这条视频；B 站：换一集、换一 P 或连播到下一个视频；优酷、腾讯视频、爱奇艺、芒果TV：换一集或自动播下一集）时这一段自动结束。
+//    Instagram：离开首页；抖音：划到下一条或关掉这条视频；B 站：换一集、换一 P 或连播到下一个视频；优酷、腾讯视频、爱奇艺、芒果TV：换一集或自动播下一集；得到：离开这个直播间，或直播结束、播放器换成回放）时这一段自动结束。
 // 3. 录好的片段只在这个页面的内存里；你点"保存"（或开着"停止后直接保存"）时由浏览器存进下载文件夹，
 //    之后只把文件名、时间段、大小交给扩展后台记一笔。录制中（或暂停着）点"取消"时这一段直接丢掉：不保存、不下载、不记一笔（见 cancelRecording）。
 //    本脚本不发任何网络请求、不改动页面
@@ -37,6 +38,8 @@
 //    爱奇艺：播放器状态、页面标题和网址，外加页面自己声明的关键词（<meta name="keywords">，只用来给标题补上这一集的名字：
 //    电视剧的页面标题只有剧名）和播放器广告层里"有没有广告的倒计时"（只看在不在）：简介、评论、弹幕都不读。
 //    芒果TV：播放器状态、页面标题和网址，外加播放器广告层里"有没有广告的 <video> 在放"（只看在不在）：简介、评论、弹幕都不读。
+//    得到：播放器状态和网址；直播间另读页面上这场直播自己的标题行（那里的页面标题是全站通用的一句），课节页读页面标题：
+//    聊天区、主讲人介绍、直播大纲、课程目录、文稿、留言都不读。
 // 5. Capture 截图（用户 2026-11-06 要求，见 DECISIONS §50、§52）：只在你点按钮时，把这一帧按视频的真实尺寸
 //    画到不放进页面的画布上，送回侧边栏，在本机编成 PNG 交给浏览器保存（见 DECISIONS §159；这里不保存：从这个页面连续下载，
 //    第二次起会被 Chrome 拦下）。不录声音、不带字幕和播放器控件，广告时不截。
@@ -85,6 +88,7 @@ import {
   iqiyiFreshSource,
   iqiyiTitle,
   isBiliPage,
+  isDedaoPage,
   isDouyinPage,
   isIgHomeUrl,
   isIgPage,
@@ -104,6 +108,7 @@ import {
   mp4TrackKinds,
   outputSize,
   parseBiliUrl,
+  parseDedaoUrl,
   parseDouyinUrl,
   parseIgPostUrl,
   parseClipJump,
@@ -153,7 +158,7 @@ type ClipSettings = typeof DEFAULT_SETTINGS.clips;
 
 const FONT = '"YouTube Noto", Roboto, "Noto Sans SC", "PingFang SC", "Microsoft YaHei", "Noto Sans JP", sans-serif';
 
-/** 这个页面是哪个站：小红书网页版（xiaohongshu.com / rednote.com）、X 网页版、酷播（www.kubb.tv）、Instagram 网页版、抖音网页版、B 站网页版、优酷（v.youku.com）、腾讯视频（v.qq.com）、爱奇艺（www.iqiyi.com）、芒果TV（www.mgtv.com）或 YouTube */
+/** 这个页面是哪个站：小红书网页版（xiaohongshu.com / rednote.com）、X 网页版、酷播（www.kubb.tv）、Instagram 网页版、抖音网页版、B 站网页版、优酷（v.youku.com）、腾讯视频（v.qq.com）、爱奇艺（www.iqiyi.com）、芒果TV（www.mgtv.com）、得到（www.dedao.cn）或 YouTube */
 const SITE: ClipSite = xhsPath(location.href)
   ? 'xhs'
   : isXPage(location.href)
@@ -174,7 +179,9 @@ const SITE: ClipSite = xhsPath(location.href)
                   ? 'iqiyi'
                   : isMgtvPage(location.href)
                     ? 'mgtv'
-                    : 'youtube';
+                    : isDedaoPage(location.href)
+                      ? 'dedao'
+                      : 'youtube';
 /** X 和 Instagram：一页有好几个视频，录的是哪个、属于哪条帖子要从页面上认（见 feedSiteNow） */
 const FEED_SITE = SITE === 'x' || SITE === 'ig';
 
@@ -221,7 +228,7 @@ interface Recording {
   started: boolean;
   /** MP4 文件头已查过（或正在查）有没有声音轨，见 checkMp4Header */
   headerChecked: boolean;
-  /** X 的直播/回放页：第一次真正录到画面时的片源，之后换了就到此为止（见 xBroadcastReplaced） */
+  /** X 的直播/回放页、得到的直播间：第一次真正录到画面时的片源，之后换了就到此为止（见 xBroadcastReplaced） */
   recordedSrc?: string;
   chunks: Blob[];
   bytes: number;
@@ -701,6 +708,34 @@ function prerollOnly(video: HTMLVideoElement | null): boolean {
   return SITE === 'mgtv' && !video && mgtvAdShowing();
 }
 
+/**
+ * 得到的主播放器里的视频（2026-12-31 实测，直播是当晚跨年演讲正在播时看的）。直播间、课节页各有一个装播放器的容器，里面是同一种播放器
+ * （xgplayer，<video> 是 .xgplayer 的直接子元素；直播的那一个带 .xgplayer-is-live，回放和课节的不带），整页只有这一个 <video>：
+ * 直播间在 .live-player-wrapper 里，课节页在正文上方的 .article-body-wrap > .common-video 里。
+ * 光看 .xgplayer 不行：活动页上的宣传短片用的也是同一种播放器、同样的类名。所以先按网址认出是哪种页面，再只在那个容器里找；
+ * 直播间里没开播时容器里只有封面图，没有 <video>；到点后页面不刷新，自己换成播放器。切清晰度还是同一个 <video>、同一个片源，不打断录制。
+ * 不是这两种页面时不找。
+ */
+const DEDAO_PLAYER_VIDEO = { live: '.live-player-wrapper .xgplayer > video', lesson: '.article-body-wrap > .common-video .xgplayer > video' } as const;
+
+function dedaoVideoEl(): HTMLVideoElement | null {
+  const page = parseDedaoUrl(location.href);
+  return page ? document.querySelector<HTMLVideoElement>(DEDAO_PLAYER_VIDEO[page.kind]) : null;
+}
+
+/** 得到的直播间里这场直播自己的标题行（页面标题是全站通用的一句，用不了）；只读这一个元素，聊天区、主讲人、大纲都不读 */
+const DEDAO_LIVE_TITLE = '.live-header-module .live-title';
+
+function dedaoLiveTitle(): string {
+  return (document.querySelector(DEDAO_LIVE_TITLE)?.textContent ?? '').replace(/\s+/g, ' ').trim();
+}
+
+/** 现在这个页面是不是同一个网址下视频会被换掉的那种（X 的直播/回放页，得到的直播间：直播结束后换成回放），是的话给出这一场的 ID */
+function liveRoomId(): string | undefined {
+  const dedao = SITE === 'dedao' ? parseDedaoUrl(location.href) : undefined;
+  return dedao?.kind === 'live' ? dedao.id : onXBroadcast()?.id;
+}
+
 function videoEl(): HTMLVideoElement | null {
   if (SITE === 'youtube') return youtubeVideoEl();
   const now = feedSiteNow();
@@ -711,6 +746,7 @@ function videoEl(): HTMLVideoElement | null {
   if (SITE === 'qq') return qqVideoEl();
   if (SITE === 'iqiyi') return iqiyiVideoEl();
   if (SITE === 'mgtv') return mgtvVideoEl();
+  if (SITE === 'dedao') return dedaoVideoEl();
   if (SITE === 'douyin') return douyinItem()?.querySelector('video') ?? null;
   let all = document.querySelectorAll<HTMLVideoElement>(XHS_PLAYER_VIDEO);
   if (!all.length) all = document.querySelectorAll<HTMLVideoElement>(XHS_ANY_VIDEO);
@@ -753,7 +789,8 @@ function adInOtherVideo(): boolean {
  * 酷播的影片 ID（网址是播放页时，剧集带分集 ID）；Instagram 的帖子短码（首页信息流上锁定的视频所在的帖子）；
  * 抖音的视频 ID（网址里的 modal_id）；B 站的 BV 号（分 P 带第几 P）、番剧或课程的 ep / ss 号，别的带播放器的页面用路径（见 biliPage）；
  * 优酷的视频 ID（网址是播放页时，见 parseYoukuUrl）；腾讯视频的视频 ID（网址是播放页时，见 parseQqUrl）；
- * 爱奇艺的视频 ID（网址是播放页时，见 parseIqiyiUrl）；芒果TV的视频 ID（网址是播放页时，见 parseMgtvUrl）
+ * 爱奇艺的视频 ID（网址是播放页时，见 parseIqiyiUrl）；芒果TV的视频 ID（网址是播放页时，见 parseMgtvUrl）；
+ * 得到的直播 ID 或课节 ID（网址是直播间、课节页时，见 parseDedaoUrl）
  */
 function currentIds(): { videoId: string | null; shorts: boolean } {
   if (SITE === 'youtube') return videoIdFromUrl(location.href);
@@ -766,6 +803,7 @@ function currentIds(): { videoId: string | null; shorts: boolean } {
   if (SITE === 'qq') return { videoId: parseQqUrl(location.href)?.id ?? null, shorts: false };
   if (SITE === 'iqiyi') return { videoId: parseIqiyiUrl(location.href)?.id ?? null, shorts: false };
   if (SITE === 'mgtv') return { videoId: parseMgtvUrl(location.href)?.id ?? null, shorts: false };
+  if (SITE === 'dedao') return { videoId: parseDedaoUrl(location.href)?.id ?? null, shorts: false };
   const link = parseXhsUrl(location.href);
   return { videoId: link?.kind === 'note' ? link.noteId : null, shorts: false };
 }
@@ -777,6 +815,7 @@ function pageTitle(): string | undefined {
   // X 的直播/回放页：页面标题认不出来（别的界面语言、刚从别的页面跳进来）时读页面上这一场自己的标题和作者；再没有就用直播 ID 起名
   if (onXBroadcast()) return xBroadcastTitle(document.title || '') || readXBroadcast() || undefined;
   if (SITE === 'douyin') return douyinTitle();
+  if (SITE === 'dedao' && liveRoomId()) return dedaoLiveTitle() || undefined;
   // 爱奇艺：电视剧的页面标题只有剧名，这一集的名字在页面自己声明的关键词里（见 iqiyiTitle）；只读这一个 <meta>
   if (SITE === 'iqiyi') return iqiyiTitle(document.title || '', document.querySelector('meta[name="keywords"]')?.getAttribute('content') ?? '') || undefined;
   const t = titleFromDocumentTitle(document.title || '', SITE);
@@ -800,7 +839,7 @@ function drmProtected(v: HTMLVideoElement): boolean {
 
 /**
  * 画面读得到吗：来自别的网站、又没有放行的视频，画到画布上会被浏览器标为"不可读"，录不了。
- * YouTube、小红书、X、酷播、B 站、优酷、腾讯视频、爱奇艺、芒果TV的视频现在都是同源的 blob: 流；X 的动图（GIF）例外，直接从 video.twimg.com 加载。
+ * YouTube、小红书、X、酷播、B 站、优酷、腾讯视频、爱奇艺、芒果TV、得到的视频现在都是同源的 blob: 流；X 的动图（GIF）例外，直接从 video.twimg.com 加载。
  */
 function framesReadable(v: HTMLVideoElement): boolean {
   try {
@@ -818,6 +857,8 @@ function framesReadable(v: HTMLVideoElement): boolean {
 
 const DRM_BLOCKED = '这个视频受版权保护（DRM），浏览器不允许录制';
 const DRM_HINT = '付费电影、部分音乐视频等受保护的内容录不了；TubeMuse 不会绕过这项保护';
+const DEDAO_DRM_HINT = '实测的得到直播回放和视频课（免费课也是）都带这项保护，录不了、也截不了图；TubeMuse 不会绕过。没有加密的直播，正在播的时候可以录';
+const drmHint = () => (SITE === 'dedao' ? DEDAO_DRM_HINT : DRM_HINT);
 const UNREADABLE = '浏览器不允许读取这个视频的画面：视频来自别的网站，没有放行';
 const X_GIF_NOTE = 'X 的动图（GIF）是这样，普通视频不受影响';
 
@@ -1044,7 +1085,7 @@ async function startRecording(req: ClipStartRequest): Promise<void> {
   if (problem || !video || !videoId) return fail(problem ?? '没找到播放器里的视频');
   // 跳到起点会改动广告的播放进度：等广告结束再截取
   if (req.mode === 'range' && ad) return fail('正在播广告：广告结束后再开始截取');
-  if (drmProtected(video)) return fail(DRM_BLOCKED, DRM_HINT);
+  if (drmProtected(video)) return fail(DRM_BLOCKED, drmHint());
   if (!framesReadable(video)) {
     return fail(UNREADABLE, `${SITE === 'x' ? `${X_GIF_NOTE}。` : ''}这种视频录不了；TubeMuse 不会绕过这项限制`);
   }
@@ -1120,7 +1161,7 @@ async function startRecording(req: ClipStartRequest): Promise<void> {
     g,
     width: size.width,
     height: size.height,
-    // 小红书的视频没有单独的字幕层（字幕若有，是做在画面里的，会原样录下）；X、酷播、B 站、优酷、腾讯视频、爱奇艺、芒果TV播放器里的字幕不读。
+    // 小红书的视频没有单独的字幕层（字幕若有，是做在画面里的，会原样录下）；X、酷播、B 站、优酷、腾讯视频、爱奇艺、芒果TV、得到播放器里的字幕不读。
     // YouTube Shorts 上读的是 Shorts 播放器里的原生字幕和 TubeMuse 多语字幕（自动字幕不在 Shorts 上显示）
     burn: SITE === 'youtube' && settings.burnSubtitles,
     format,
@@ -1619,7 +1660,7 @@ function tick(): void {
     // 画上去是黑的，停下来说明，不产出黑屏的文件，也不绕过
     if (drmProtected(v)) {
       r.errorText = DRM_BLOCKED;
-      r.errorHint = `${DRM_HINT}；已录到的部分（如果有）仍可保存`;
+      r.errorHint = `${drmHint()}；已录到的部分（如果有）仍可保存`;
       return stopRecording('error');
     }
     const { videoId } = currentIds();
@@ -1629,8 +1670,8 @@ function tick(): void {
       const late = pageTitle();
       if (late) r.title = late;
     }
-    // X 的直播/回放页：网址没变，录的视频却被换掉了（直播结束、转成回放）。后面放的是另一段内容，不接着录，照实说
-    if (xBroadcastReplaced({ sameBroadcast: onXBroadcast()?.id === r.videoId, connected: v.isConnected, src: v.currentSrc, ...(r.recordedSrc ? { recordedSrc: r.recordedSrc } : {}) })) return stopRecording('video-replaced');
+    // X 的直播/回放页、得到的直播间：网址没变，录的视频却被换掉了（直播结束、转成回放）。后面放的是另一段内容，不接着录，照实说
+    if (xBroadcastReplaced({ sameBroadcast: liveRoomId() === r.videoId, connected: v.isConnected, src: v.currentSrc, ...(r.recordedSrc ? { recordedSrc: r.recordedSrc } : {}) })) return stopRecording('video-replaced');
     // Instagram、YouTube Shorts：进度从结尾跳回了开头，算放完了一遍（要在记下这一轮的进度之前比）
     const looped = r.loops && loopedToStart(r.seenTime, v.currentTime, v.duration);
     if (v.currentTime !== r.seenTime || v.paused || v.seeking) {

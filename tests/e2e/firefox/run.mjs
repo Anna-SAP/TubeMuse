@@ -23,6 +23,7 @@ import { X_POST_A, X_POST_PATHS } from '../x-post-pages.mjs';
 import { X_TF, X_TF_PATH, X_TG, X_TG_PATH, X_TR, X_TR_PATH, xTipFrame, xTipFrameOk, xTipSpot } from '../x-translate-page.mjs';
 import { X_TL, X_TL_ALT, X_TL_ALT_PATH, X_TL_BARE, X_TL_BARE_PATH, X_TL_CONV, X_TL_CONV_PATH, X_TL_PATH } from '../x-timeline-pages.mjs';
 import { MGTV_ALBUM, MGTV_EP1 } from '../mgtv-pages.mjs';
+import { DEDAO_LIVE } from '../dedao-pages.mjs';
 import { MUSE_APP_PATH, MUSE_MAIN_LAST, MUSE_THREADS, MUSE_VISIBLE, museThreadPath } from '../muse-pages.mjs';
 import { findFirefox } from './find-firefox.mjs';
 import { Browser, Marionette, launchFirefox } from './marionette.mjs';
@@ -681,6 +682,49 @@ try {
   );
   await tapText('释放内存');
   await closeTab(mg);
+
+  // 用户 2026-12-31 要求（DECISIONS §163）
+  console.log('\n[片段录制：得到——直播间没开播时照实说；开播后（时长未知）能录，直播结束换成回放时自动结束；Firefox 存下 WebM；加密的说明原因]');
+  const dd = await openActiveTab(`${MOCK}/dedao/live/detail?id=${DEDAO_LIVE.id}${DEDAO_LIVE.query}`);
+  await b.waitFor(`document.querySelector('[data-testid=clip-status]')?.textContent.includes('还没开播')`, { what: '得到：还没开播的说明' });
+  check((await text('[data-testid=clip-title]')) === DEDAO_LIVE.title, `认得出是哪一场（"${DEDAO_LIVE.title}"），写明还没开播`);
+  /** 在得到页面上做一件事，再回侧边栏 @param {string} code */
+  const onDd = async (code) => {
+    await b.switchTo(dd);
+    const out = await b.run(`return await window.${code};`);
+    await b.switchTo(handles.panel);
+    return out;
+  };
+  await b.switchTo(dd);
+  await b.click('.live-title');
+  await b.switchTo(handles.panel);
+  const ddWent = await onDd('__goLive()');
+  await b.waitFor(`document.querySelector('[data-testid=clip-status]')?.textContent.includes('可以开始录制')`, { what: '得到：可以开始录制' });
+  before = downloaded();
+  for (let tries = 0; ; tries++) {
+    await tap('[data-testid=clip-start]');
+    const said = await b.waitFor(
+      `const s = document.querySelector('[data-testid=clip-status]')?.textContent ?? ''; return s.includes('正在录制') ? 'recording' : (document.querySelector('.clips [role=alert]')?.textContent ?? false);`,
+      { what: '得到：正在录制' },
+    );
+    if (said === 'recording') break;
+    if (tries || !said.includes('浏览器还没允许这个页面处理声音')) throw new Error(`得到的直播没录起来：${said}`);
+  }
+  await sleep(2500);
+  await onDd('__endLive()');
+  const ddFile = await waitDownload(before, /\.webm$/);
+  await b.waitFor(`document.querySelector('[data-testid=clip-log]')?.textContent.includes(arguments[0])`, { args: [ddFile], what: '得到的片段记进清单' });
+  const ddLog = await b.run(`return (await browser.storage.local.get('clipLog')).clipLog[0];`);
+  check(
+    ddWent.duration === 'Infinity' && ddLog.site === 'dedao' && ddLog.title === DEDAO_LIVE.title && ddLog.url === `${MOCK}/dedao/live/detail?id=${DEDAO_LIVE.id}` && ddLog.durationSec > 1.5,
+    `直播结束、换成回放时自动结束，由 Firefox 存下：${ddFile}（${ddLog.durationSec} 秒；链接只留直播 ID）`,
+  );
+  await tapText('释放内存');
+  await onDd('__protect()');
+  await tap('[data-testid=clip-start]');
+  await b.waitFor(`document.querySelector('.clips [role=alert]')?.textContent.includes('浏览器不允许录制')`, { what: '得到：加密的回放录不了' });
+  check(((await text('.clips [role=alert]')) ?? '').includes('直播回放和视频课'), '加密的回放：不让开始录制，写明原因');
+  await closeTab(dd);
 
   // 用户 2026-12-31 要求（DECISIONS §161）
   console.log('\n[片段录制：X 直播/回放页——认得出这一场，Firefox 存下 WebM；离开时自动结束]');

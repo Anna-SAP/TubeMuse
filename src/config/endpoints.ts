@@ -169,6 +169,14 @@ export const IQIYI_PAGES: readonly string[] = ['https://www.iqiyi.com/'];
 export const MGTV_PAGES: readonly string[] = ['https://www.mgtv.com/'];
 
 /**
+ * 得到网页版（2026-12-31 新增，见 DECISIONS §163）：片段录制脚本注入的页面，录网页直播间 /live/detail?id=<直播ID> 里正在直播的那一路画面；
+ * 直播回放和视频课 /course/article?id=<课节ID> 用的是同一个播放器，认得出，但实测都带版权保护（DRM），录不了、照实说。
+ * 站内从直播列表、课程目录点进来，换到下一讲都不重新加载页面（当天实测），所以注入范围是整个 www.dedao.cn，脚本自己只认这几种页面。
+ * 只用于内容脚本的 matches 与核对消息来源：扩展不向这个站点发任何请求，所以不在 ENDPOINTS（connect-src / host_permissions）里。
+ */
+export const DEDAO_PAGES: readonly string[] = ['https://www.dedao.cn/'];
+
+/**
  * Suno（2026-12-05 新增，见 DECISIONS §98）：「Suno」页的页面脚本注入的站点。脚本只读页面底部播放条上的这首歌（歌曲 ID、标题、
  * 作者、封面地址）和 Suno 播放器 <audio> 的时长、播放 / 暂停，供侧边栏一键收藏。Suno 是单页应用，在站内换页不重新加载，
  * 播放条一直在，所以注入范围是整个站，脚本自己只看播放条。
