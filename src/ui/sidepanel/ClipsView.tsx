@@ -1,7 +1,7 @@
 // 片段录制：当前标签页这个视频的录制控制（自由录制 / 按时间段截取；录制中可暂停、停止或取消）、Capture 截图、
 // 没在录时的快进 / 后退（5–30 秒、1–10 分钟或自定义，见 ClipJump.tsx 与 DECISIONS §110、§126）、
 // 视频的播放 / 暂停（见 ClipPlay.tsx 与 DECISIONS §129；录制中也在）、录好的片段（保存 / 丢弃）、最近录过的片段。
-// 录制在 YouTube 播放页（含 Shorts）、小红书笔记详情、X 帖子页（或首页信息流）、酷播播放页、Instagram 首页信息流、抖音精选页、搜索结果页、B 站播放页、优酷播放页、腾讯视频播放页、爱奇艺播放页或芒果TV播放页里的录制脚本完成，这里只经消息控制它；录过的片段记录来自本机存储（只有元数据）。
+// 录制在 YouTube 播放页（含 Shorts）、小红书笔记详情、X 帖子页（或首页信息流、直播/回放页）、酷播播放页、Instagram 首页信息流、抖音精选页、搜索结果页、B 站播放页、优酷播放页、腾讯视频播放页、爱奇艺播放页或芒果TV播放页里的录制脚本完成，这里只经消息控制它；录过的片段记录来自本机存储（只有元数据）。
 // Capture：录制脚本在你按下去的那一刻截下画面送回来，在这里编成 PNG（capture.ts）、交给浏览器保存：下载要算在你刚点过的这个页面上，Chrome 才不会拦（见 DECISIONS §50、§159）。
 // 同一张图同时放进系统剪贴板，切到别的应用可以直接粘贴（见 DECISIONS §62）。
 
@@ -16,6 +16,7 @@ import {
   clipWatchUrl,
   formatBytes,
   formatTimecode,
+  isXBroadcastId,
   parseTimecode,
   type ClipJumpReply,
   type ClipMode,
@@ -44,7 +45,15 @@ const NO_RESPONSE = '这个标签页没有响应：刷新一下那个页面再�
 const CAPTURE_HINT = 'Capture 把当前这一帧直接存成无损 PNG，同时放进剪贴板（切到别的应用可以直接粘贴）：不带字幕和播放器控件，分辨率是视频当前解码出的真实尺寸';
 
 /** 片段页上各站的说法。noBurn：这个站为什么没有"把字幕烧进画面"；capture：Capture 的说明；logTag："最近录过的片段"里标在前面的站名 */
-const SITE_TEXT: Record<ClipSite, { item: string; noBurn?: string; capture: string; logTag: string; open: string }> = {
+interface SiteText {
+  item: string;
+  noBurn?: string;
+  capture: string;
+  logTag: string;
+  open: string;
+}
+
+const SITE_TEXT: Record<ClipSite, SiteText> = {
   youtube: { item: '视频', capture: `${CAPTURE_HINT}（要最高清，先在播放器里把清晰度调到最高）。`, logTag: '', open: '在当前标签页打开视频的这一段' },
   xhs: { item: '笔记', noBurn: '小红书的视频没有单独的字幕层：字幕如果有，是做在画面里的，会原样录下。', capture: `${CAPTURE_HINT}。`, logTag: '小红书 · ', open: '在当前标签页打开这篇小红书笔记' },
   x: {
@@ -116,6 +125,17 @@ const SITE_TEXT: Record<ClipSite, { item: string; noBurn?: string; capture: stri
     open: '在当前标签页打开芒果TV的这个视频',
   },
 };
+
+/** X 的直播/回放页（DECISIONS §161）：同一个站，说法不同 */
+const X_BROADCAST_TEXT: SiteText = {
+  ...SITE_TEXT.x,
+  item: '直播',
+  noBurn:
+    '录的是这场直播（或回放）的主视频，聊天不会录进去。X 播放器里的字幕（CC）不会录进去，做在画面里的字幕会原样录下。正在直播的从你看到的画面开始录；直播结束、播放器换成回放时，这一段自动结束。片头广告认不出来：碰到的话等广告放完再开始录。',
+  open: '在当前标签页打开这场 X 直播（回放）',
+};
+
+const siteTextOf = (site: ClipSite = 'youtube', videoId?: string | null): SiteText => (site === 'x' && videoId && isXBroadcastId(videoId) ? X_BROADCAST_TEXT : SITE_TEXT[site]);
 
 /** Capture 的编码 Worker：侧边栏开着时留着，换到别的页再回来不用重起 */
 const encoder = new PngEncoder();
@@ -318,7 +338,7 @@ export function ClipsView() {
   const setBurn = (on: boolean) => void stores.settings.update(appCtx().kv, appCtx().locker, (s) => ({ ...s, clips: { ...s.clips, burnSubtitles: on } }));
 
   const recording = state?.phase === 'recording' || state?.phase === 'finishing';
-  const siteText = SITE_TEXT[state?.site ?? 'youtube'];
+  const siteText = siteTextOf(state?.site, state?.videoId);
   const ready = state?.ready;
   const error = play.problem ? { message: play.problem } : localError ? { message: localError } : state?.error;
   const rangeLen = (() => {
@@ -586,11 +606,11 @@ export function ClipsView() {
           <ul class="clip-log">
             {log.slice(0, 30).map((r) => (
               <li>
-                <button class="btn link" title={SITE_TEXT[r.site ?? 'youtube'].open} onClick={() => void chrome.tabs.update({ url: clipWatchUrl(r) })}>
+                <button class="btn link" title={siteTextOf(r.site, r.videoId).open} onClick={() => void chrome.tabs.update({ url: clipWatchUrl(r) })}>
                   {r.title ?? r.videoId}
                 </button>
                 <span class="muted small">
-                  {SITE_TEXT[r.site ?? 'youtube'].logTag}
+                  {siteTextOf(r.site, r.videoId).logTag}
                   {formatTimecode(r.start)}–{formatTimecode(r.end)} · {formatBytes(r.bytes)}
                   {r.burned ? ' · 带字幕' : ''}
                   {r.dubbed ? ' · 双语混音' : ''} · {formatRelative(r.savedAt, Date.now())}
@@ -610,7 +630,7 @@ export function ClipsView() {
 
       <section class="panel">
         <p class="muted small">
-          可以录 YouTube 播放页和 Shorts、小红书笔记详情、X 帖子（帖子页，或首页信息流里正在播放、开着声音的那个）、酷播（www.kubb.tv）播放页、Instagram 首页信息流里正在播放、开着声音的视频，抖音精选页（www.douyin.com/jingxuan）、抖音搜索结果里点开的视频，B 站（www.bilibili.com）播放器里的视频（普通视频、番剧影视、课程、播放列表、活动页），优酷（v.youku.com）播放页里的视频（电视剧、电影、综艺、动漫等），腾讯视频（v.qq.com）播放页里的视频（电视剧、电影、综艺、动漫等），爱奇艺（www.iqiyi.com）播放页里的视频（电视剧、电影、综艺、动漫、纪录片等），以及芒果TV（www.mgtv.com）播放页里的视频（电视剧、电影、综艺、短片等）。录制只在本机进行：画面和声音来自正在播放的这个视频（不是麦克风，也不是整个屏幕），不经过网络；广告（X 和 B 站的片头广告，酷播、优酷、腾讯视频、爱奇艺和芒果TV上认不出来的广告除外）、暂停、缓冲、切到别的标签页时自动暂停，换视频时自动结束。按当前倍速录。片段由浏览器存进下载文件夹（想每次自己选位置：{DOWNLOAD_ASK_HINT}），TubeMuse 只记文件名、时间段和大小。受版权保护（DRM）的视频浏览器不允许录。录下的片段和截图仅供个人学习，请勿传播。
+          可以录 YouTube 播放页和 Shorts、小红书笔记详情、X 帖子（帖子页，或首页信息流里正在播放、开着声音的那个）、X 直播/回放页（x.com/i/broadcasts/…）、酷播（www.kubb.tv）播放页、Instagram 首页信息流里正在播放、开着声音的视频，抖音精选页（www.douyin.com/jingxuan）、抖音搜索结果里点开的视频，B 站（www.bilibili.com）播放器里的视频（普通视频、番剧影视、课程、播放列表、活动页），优酷（v.youku.com）播放页里的视频（电视剧、电影、综艺、动漫等），腾讯视频（v.qq.com）播放页里的视频（电视剧、电影、综艺、动漫等），爱奇艺（www.iqiyi.com）播放页里的视频（电视剧、电影、综艺、动漫、纪录片等），以及芒果TV（www.mgtv.com）播放页里的视频（电视剧、电影、综艺、短片等）。录制只在本机进行：画面和声音来自正在播放的这个视频（不是麦克风，也不是整个屏幕），不经过网络；广告（X 和 B 站的片头广告，酷播、优酷、腾讯视频、爱奇艺和芒果TV上认不出来的广告除外）、暂停、缓冲、切到别的标签页时自动暂停，换视频时自动结束。按当前倍速录。片段由浏览器存进下载文件夹（想每次自己选位置：{DOWNLOAD_ASK_HINT}），TubeMuse 只记文件名、时间段和大小。受版权保护（DRM）的视频浏览器不允许录。录下的片段和截图仅供个人学习，请勿传播。
         </p>
       </section>
     </div>

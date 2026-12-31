@@ -168,6 +168,8 @@ describe('认不出当前这条视频时说明原因', () => {
     expect(museUnavailable('qq', { videoId: 'f4101lkpffa', feed: false, hasVideo: true })).toBeUndefined();
     expect(museUnavailable('iqiyi', { videoId: null, feed: false, hasVideo: false })).toContain('不是爱奇艺的播放页');
     expect(museUnavailable('iqiyi', { videoId: '1hgyraojqjc', feed: false, hasVideo: true })).toBeUndefined();
+    expect(museUnavailable('x', { videoId: '2lgBEdPpjgaAyE', feed: false, hasVideo: true })).toContain('还不支持 X 的直播/回放页');
+    expect(museUnavailable('x', { videoId: '2117650684774580249', feed: false, hasVideo: false })).toBeUndefined();
   });
 
   it('首页信息流：没有开着声音在播的视频、或认不出帖子（广告）', () => {

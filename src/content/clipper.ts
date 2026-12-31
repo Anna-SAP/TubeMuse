@@ -93,6 +93,7 @@ import {
   isQqPage,
   isVideoPlaying,
   isXHomeUrl,
+  isXProfileUrl,
   isXPage,
   isYoukuPage,
   layoutBurnIn,
@@ -108,6 +109,8 @@ import {
   parseKubbPlayUrl,
   parseMgtvUrl,
   parseQqUrl,
+  parseXBroadcastUrl,
+  parseXItemUrl,
   parseXStatusUrl,
   parseYoukuUrl,
   pickClipFormat,
@@ -118,6 +121,8 @@ import {
   titleFromDocumentTitle,
   videoBitrate,
   visibleArea,
+  xBroadcastReplaced,
+  xBroadcastTitle,
   xPostParts,
   youtubePlayerId,
   type BurnBox,
@@ -212,6 +217,8 @@ interface Recording {
   started: boolean;
   /** MP4 文件头已查过（或正在查）有没有声音轨，见 checkMp4Header */
   headerChecked: boolean;
+  /** X 的直播/回放页：第一次真正录到画面时的片源，之后换了就到此为止（见 xBroadcastReplaced） */
+  recordedSrc?: string;
   chunks: Blob[];
   bytes: number;
   recordedSec: number;
@@ -295,7 +302,7 @@ function youtubeVideoEl(): HTMLVideoElement | null {
 const XHS_PLAYER_VIDEO = '#noteContainer .player-container video, #noteContainer .xgplayer video, .note-container .xgplayer video';
 const XHS_ANY_VIDEO = '#noteContainer video, .note-container video';
 
-/** X 帖子页上你正在看的视频（判断见 pickXVideo） */
+/** X 帖子页、直播/回放页上你正在看的视频（判断见 pickXVideo） */
 function xStatusVideoEl(): HTMLVideoElement | null {
   const all = [...document.querySelectorAll('video')];
   const pick = pickXVideo(
@@ -398,6 +405,27 @@ function readIgFeedPost(video: HTMLVideoElement): FeedPost | undefined {
   return feedPost(page, author, postText(body));
 }
 
+/**
+ * X 直播/回放页上这一场的标题和作者 →"作者 - 标题"（2026-12-31 实测真实的回放页）。只在页面标题认不出来时用（别的界面语言、刚跳进来）。
+ * 播放器、标题（<h2>）、作者那一块是同一个盒子里前后挨着的几块，没有任何 X 的标记；聊天在另一栏（<aside>）里，它的标题也是 <h2>。
+ * 所以从视频往上走，到第一个"播放器那一块后面还有标题"的盒子为止：标题取第一个 <h2>，作者取第一个有字的主页链接（它前面是头像，图片的替代文字是 @用户名，不算；它后面是 @用户名）。
+ * 作者排在标题前面时，那个 <h2> 是别的栏目的，不用。只读这两处；聊天、观看数和别的内容不读。
+ */
+function readXBroadcast(): string {
+  let part: HTMLElement | null = xStatusVideoEl();
+  for (; part?.parentElement && part !== document.body; part = part.parentElement) {
+    const after: Element[] = [];
+    for (let el = part.nextElementSibling; el; el = el.nextElementSibling) after.push(el);
+    const all = <T extends Element>(selector: string) => after.flatMap((el) => [...(el.matches(selector) ? [el] : []), ...el.querySelectorAll(selector)] as T[]).filter((el) => !el.closest('aside, [role="complementary"]'));
+    const heading = all<HTMLHeadingElement>('h1, h2')[0];
+    if (!heading) continue;
+    const author = all<HTMLAnchorElement>('a[href]').find((a) => isXProfileUrl(a.href) && !!a.textContent?.trim());
+    const own = !author || !!(heading.compareDocumentPosition(author) & Node.DOCUMENT_POSITION_FOLLOWING);
+    return feedPostTitle(postText(author), own ? postText(heading) : '');
+  }
+  return '';
+}
+
 /** 首页信息流上现在该录的视频和它的帖子；没有"在播且有声音"的视频（也没有还算数的上一个）时返回 undefined */
 function feedTarget(readPost: (video: HTMLVideoElement) => FeedPost | undefined): { video: HTMLVideoElement; post?: FeedPost } | undefined {
   const all = [...document.querySelectorAll('video')];
@@ -434,12 +462,12 @@ function feedNow(readPost: (video: HTMLVideoElement) => FeedPost | undefined): F
 }
 
 /**
- * X、Instagram 页面上现在该录什么。X：帖子页看网址和页面标题，首页信息流看锁定的视频所在的帖子，别的页面不找；
+ * X、Instagram 页面上现在该录什么。X：帖子页、直播/回放页看网址和页面标题，首页信息流看锁定的视频所在的帖子，别的页面不找；
  * Instagram：只有首页信息流，别的页面不找。别的站返回 undefined。
  */
 function feedSiteNow(): FeedSiteNow | undefined {
   if (SITE === 'x') {
-    const page = parseXStatusUrl(location.href);
+    const page = parseXItemUrl(location.href);
     if (!page && isXHomeUrl(location.href)) return feedNow(readXFeedPost);
     feedLock = undefined;
     return { feed: false, video: page ? xStatusVideoEl() : null, videoId: page?.id ?? null };
@@ -453,15 +481,20 @@ function feedSiteNow(): FeedSiteNow | undefined {
 }
 
 /**
- * X、Instagram 录制中：录的这个视频还在页面上、页面还是这条帖子（在信息流里开录的：还在首页）时，是它的帖子 ID；
+ * X、Instagram 录制中：录的这个视频还在页面上、页面还是这条帖子或这场直播（在信息流里开录的：还在首页）时，是它的帖子 ID（直播 ID）；
  * 否则 null，这一段结束
  */
 function feedRecordingId(r: Recording): string | null {
   if (!r.video.isConnected) return null;
   if (SITE === 'ig') return isIgHomeUrl(location.href) ? r.videoId : null;
-  const page = parseXStatusUrl(location.href);
+  const page = parseXItemUrl(location.href);
   if (page) return page.id;
   return r.feed && isXHomeUrl(location.href) ? r.videoId : null;
+}
+
+/** 现在这个页面是不是 X 的直播/回放页 */
+function onXBroadcast(): { id: string; url: string } | undefined {
+  return SITE === 'x' ? parseXBroadcastUrl(location.href) : undefined;
 }
 
 /**
@@ -712,7 +745,7 @@ function adInOtherVideo(): boolean {
 }
 
 /**
- * YouTube 的视频 ID（Shorts 的也是，shorts 为 true）；小红书的笔记 ID（网址是笔记详情时）；X 的帖子 ID（网址是帖子页时；首页信息流上是锁定的视频所在的帖子）；
+ * YouTube 的视频 ID（Shorts 的也是，shorts 为 true）；小红书的笔记 ID（网址是笔记详情时）；X 的帖子 ID（网址是帖子页时）或直播 ID（网址是直播/回放页时；首页信息流上是锁定的视频所在的帖子）；
  * 酷播的影片 ID（网址是播放页时，剧集带分集 ID）；Instagram 的帖子短码（首页信息流上锁定的视频所在的帖子）；
  * 抖音的视频 ID（网址里的 modal_id）；B 站的 BV 号（分 P 带第几 P）、番剧或课程的 ep / ss 号，别的带播放器的页面用路径（见 biliPage）；
  * 优酷的视频 ID（网址是播放页时，见 parseYoukuUrl）；腾讯视频的视频 ID（网址是播放页时，见 parseQqUrl）；
@@ -737,6 +770,8 @@ function pageTitle(): string | undefined {
   // 首页信息流（X、Instagram）：页面标题只是"主页 / X""Instagram"，标题来自锁定的视频所在的帖子
   const now = feedSiteNow();
   if (now?.feed) return now.title;
+  // X 的直播/回放页：页面标题认不出来（别的界面语言、刚从别的页面跳进来）时读页面上这一场自己的标题和作者；再没有就用直播 ID 起名
+  if (onXBroadcast()) return xBroadcastTitle(document.title || '') || readXBroadcast() || undefined;
   if (SITE === 'douyin') return douyinTitle();
   // 爱奇艺：电视剧的页面标题只有剧名，这一集的名字在页面自己声明的关键词里（见 iqiyiTitle）；只读这一个 <meta>
   if (SITE === 'iqiyi') return iqiyiTitle(document.title || '', document.querySelector('meta[name="keywords"]')?.getAttribute('content') ?? '') || undefined;
@@ -1553,10 +1588,12 @@ function tick(): void {
     const { videoId } = currentIds();
     // 开始时页面还没写出这个视频的标题（爱奇艺：页面刚打开的两三秒里标题和关键词都是全站通用的，这时多半在放片头广告）：
     // 还是这个视频的话，等它写出来再记下，文件名和记录里才有标题，不至于退成"站点-ID"。信息流上标题跟着锁定的帖子走，不在这里补
-    if (r.title === undefined && !FEED_SITE && videoId === r.videoId) {
+    if (r.title === undefined && (!FEED_SITE || !!onXBroadcast()) && videoId === r.videoId) {
       const late = pageTitle();
       if (late) r.title = late;
     }
+    // X 的直播/回放页：网址没变，录的视频却被换掉了（直播结束、转成回放）。后面放的是另一段内容，不接着录，照实说
+    if (xBroadcastReplaced({ sameBroadcast: onXBroadcast()?.id === r.videoId, connected: v.isConnected, src: v.currentSrc, ...(r.recordedSrc ? { recordedSrc: r.recordedSrc } : {}) })) return stopRecording('video-replaced');
     // Instagram、YouTube Shorts：进度从结尾跳回了开头，算放完了一遍（要在记下这一轮的进度之前比）
     const looped = r.loops && loopedToStart(r.seenTime, v.currentTime, v.duration);
     if (v.currentTime !== r.seenTime || v.paused || v.seeking) {
@@ -1589,6 +1626,7 @@ function tick(): void {
         else if (r.recorder.state === 'paused') r.recorder.resume();
         if (!r.stopping) {
           r.waiting = undefined;
+          r.recordedSrc ??= v.currentSrc;
           r.mediaFirst ??= v.currentTime;
           r.mediaLast = v.currentTime;
         }
