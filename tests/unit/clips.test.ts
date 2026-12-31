@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { CLIPS, DEFAULT_SETTINGS } from '../../src/config/defaults';
 import {
   addClipRecord,
+  CLIP_STOP_LABELS,
   atVideoEnd,
   base64ToBytes,
   bytesToBase64,
@@ -34,7 +35,9 @@ import {
   isKubbAd,
   isKubbPage,
   isQqPage,
+  isXBroadcastId,
   isXHomeUrl,
+  isXProfileUrl,
   isXPage,
   isYoukuPage,
   layoutBurnIn,
@@ -50,6 +53,8 @@ import {
   parseKubbPlayUrl,
   parseQqUrl,
   parseTimecode,
+  parseXBroadcastUrl,
+  parseXItemUrl,
   parseXStatusUrl,
   parseYoukuUrl,
   pickClipFormat,
@@ -61,6 +66,8 @@ import {
   titleFromDocumentTitle,
   videoBitrate,
   visibleArea,
+  xBroadcastReplaced,
+  xBroadcastTitle,
   wrapText,
   feedPostTitle,
   youtubePlayerId,
@@ -795,6 +802,87 @@ describe('X 帖子页', () => {
     const saved = await recordSavedClip(ctx, { ...record, url: `https://x.com/ayoships/status/${POST}` }, 'x');
     expect(saved).toMatchObject({ site: 'x', videoId: POST, url: `https://x.com/ayoships/status/${POST}` });
     expect((await stores.clipLog.read(ctx.kv)).map((x) => x.id)).toEqual(['clip_x']);
+  });
+
+  describe('直播/回放页（/i/broadcasts/<ID>，DECISIONS §161）', () => {
+    const LIVE = '2lgBEdPpjgaAyE';
+    const url = `https://x.com/i/broadcasts/${LIVE}`;
+    it('网址：给出直播 ID 和去掉查询参数的规范链接', () => {
+      for (const u of [url, `${url}/`, `${url}?s=20&t=sharerToken`, `${url}#x`]) expect(parseXBroadcastUrl(u)).toEqual({ id: LIVE, url });
+      expect(parseXBroadcastUrl('https://x.com/i/broadcasts/1pKkOyqgkWmKj')?.id).toBe('1pKkOyqgkWmKj');
+    });
+    it('网址：Spaces 等别的 /i/ 页面、纯数字、怪字符、伪造域名都不算', () => {
+      for (const u of [
+        'https://x.com/i/broadcasts',
+        'https://x.com/i/broadcasts/',
+        'https://x.com/i/broadcasts/2117650684774580249',
+        'https://x.com/i/broadcasts/abc%2F..%2Fhome',
+        `https://x.com/i/spaces/${LIVE}`,
+        `https://x.com/i/events/${LIVE}`,
+        `https://x.com/broadcasts/${LIVE}`,
+        `https://x.com/ayoships/broadcasts/${LIVE}`,
+        `https://x.com.evil.example/i/broadcasts/${LIVE}`,
+        `http://x.com/i/broadcasts/${LIVE}`,
+        'not a url',
+      ]) {
+        expect(parseXBroadcastUrl(u)).toBeUndefined();
+      }
+    });
+    it('帖子页和直播页各认各的，合起来两种都认；首页都不是', () => {
+      expect(parseXStatusUrl(url)).toBeUndefined();
+      expect(parseXBroadcastUrl(`https://x.com/ayoships/status/${POST}`)).toBeUndefined();
+      expect(parseXItemUrl(url)?.id).toBe(LIVE);
+      expect(parseXItemUrl(`https://x.com/ayoships/status/${POST}`)?.id).toBe(POST);
+      expect(parseXItemUrl('https://x.com/home')).toBeUndefined();
+      expect(isXBroadcastId(LIVE)).toBe(true);
+      expect(isXBroadcastId(POST)).toBe(false);
+    });
+    it('标题：真实页面上英文、中文两种写法 → 作者 - 标题；标题里自己带连字符、前面有通知数也对', () => {
+      expect(xBroadcastTitle('Live session: Vibe Coding for Localization - Live Broadcast by Nimdzi / X')).toBe('Nimdzi - Live session: Vibe Coding for Localization');
+      expect(xBroadcastTitle('Live session: Vibe Coding for Localization - Nimdzi 的直播 / X')).toBe('Nimdzi - Live session: Vibe Coding for Localization');
+      expect(xBroadcastTitle('(3) Ep. 5 - Q&A - Live Broadcast by Some One / X')).toBe('Some One - Ep. 5 - Q&A');
+      expect(xBroadcastTitle('第 5 期 - 问答 - 某人 的直播 / X')).toBe('某人 - 第 5 期 - 问答');
+    });
+    it('标题：认不出的写法、上一页还没换掉的标题一律不用（改从页面上读）', () => {
+      for (const t of ['X', '', 'Nimdzi (@Nimdzi_Insights) / X', '主页 / X', 'Nimdzi さんのライブ放送 / X', 'X 上的 Ayo O：“正文” / X']) expect(xBroadcastTitle(t)).toBe('');
+    });
+    it('没有标题时用 x-直播ID 命名，不挡录制', () => {
+      expect(clipFileName(undefined, LIVE, 5, 15, 'mp4', 'x')).toBe(`x-${LIVE}_00m05s-00m15s.mp4`);
+      expect(clipFileName('Nimdzi - Live session: Vibe Coding for Localization', LIVE, 5, 15, 'mp4', 'x')).toBe('Nimdzi - Live session Vibe Coding for Localization_00m05s-00m15s.mp4');
+    });
+    it('作者名靠主页链接认：站内一段的路径才算', () => {
+      expect(isXProfileUrl('https://x.com/Nimdzi_Insights')).toBe(true);
+      for (const u of ['https://x.com/', url, 'https://t.co/abc', `https://x.com/ayoships/status/${POST}`]) expect(isXProfileUrl(u)).toBe(false);
+    });
+    it('不能录的说法：直播页不说"不是帖子详情"、不说"这条帖子里没有视频"；别的页面的说明里带上直播/回放页', () => {
+      expect(clipUnavailable('x', { enabled: true, videoId: LIVE, hasVideo: true })).toBeUndefined();
+      const waiting = clipUnavailable('x', { enabled: true, videoId: LIVE, hasVideo: false });
+      expect(waiting).toContain('这场直播的画面还没出来');
+      expect(waiting).not.toContain('帖子');
+      expect(clipUnavailable('x', { enabled: true, videoId: null, hasVideo: false })).toContain('直播/回放页');
+    });
+    it('时长 Infinity（正在直播）：自由录制、按时间段都不因时长卡住', () => {
+      const start: ClipStartContext = { site: 'x', enabled: true, videoId: LIVE, hasVideo: true, busy: false, duration: Number.POSITIVE_INFINITY, currentTime: 5000, ended: false, maxSec: 600 };
+      expect(checkClipStart({ mode: 'free' }, start)).toBeUndefined();
+      expect(checkClipStart({ mode: 'range', start: 4990, end: 5020 }, start)).toBeUndefined();
+      expect(atVideoEnd(5000, Number.POSITIVE_INFINITY)).toBe(false);
+    });
+    it('录制中视频被换掉：不在页面上了，或录到东西之后片源变了；还没录到时片源刚装上不算，离开这一场不归它管', () => {
+      const same = { sameBroadcast: true, connected: true, src: 'blob:a', recordedSrc: 'blob:a' };
+      expect(xBroadcastReplaced(same)).toBe(false);
+      expect(xBroadcastReplaced({ ...same, src: 'blob:b' })).toBe(true);
+      expect(xBroadcastReplaced({ ...same, connected: false })).toBe(true);
+      expect(xBroadcastReplaced({ sameBroadcast: true, connected: true, src: 'blob:b' })).toBe(false);
+      expect(xBroadcastReplaced({ ...same, sameBroadcast: false, connected: false })).toBe(false);
+      expect(CLIP_STOP_LABELS['video-replaced']).toContain('直播结束');
+    });
+    it('录制记录：直播的链接和 ID 对得上才收，规范化；回得去', () => {
+      const raw = { ...record, videoId: LIVE, url: `${url}?s=20` };
+      expect(sanitizeClipRecord(raw, 'x')).toEqual({ ...record, videoId: LIVE, site: 'x', url });
+      expect(sanitizeClipRecord({ ...raw, url: 'https://x.com/i/broadcasts/1pKkOyqgkWmKj' }, 'x')).toBeNull();
+      expect(sanitizeClipRecord({ ...raw, url: `https://x.com/i/spaces/${LIVE}` }, 'x')).toBeNull();
+      expect(clipWatchUrl({ site: 'x', videoId: LIVE, start: 5 })).toBe(url);
+    });
   });
 });
 

@@ -5,7 +5,7 @@
 // 链接只留认得出这条视频 / 帖子的那部分，看起来像 Key / 令牌的内容一律换掉。
 
 import { MUSE } from '../config/defaults';
-import { parseBiliUrl, parseDouyinUrl, parseIgPostUrl, parseIqiyiUrl, parseKubbPlayUrl, parseMgtvUrl, parseQqUrl, parseXStatusUrl, parseYoukuUrl, type ClipSite } from './clips';
+import { isXBroadcastId, parseBiliUrl, parseDouyinUrl, parseIgPostUrl, parseIqiyiUrl, parseKubbPlayUrl, parseMgtvUrl, parseQqUrl, parseXStatusUrl, parseYoukuUrl, type ClipSite } from './clips';
 import { REDACTED } from './redact';
 import { parseXhsPath, xhsPath } from './xhs';
 
@@ -72,6 +72,8 @@ export function museUnavailable(site: ClipSite, c: { videoId: string | null; fee
     if (!c.hasVideo) return '信息流里没有正在播放、开着声音的视频：把想问的那个视频的声音打开，再点「问 muse」（静音自动播放的不算）';
     return c.videoId ? undefined : '认不出这个视频属于哪条帖子（广告没有帖子链接），没法生成咨询包';
   }
+  // 直播/回放页片段录制认得，「问 muse」没有扩过去（DECISIONS §161）
+  if (site === 'x' && c.videoId && isXBroadcastId(c.videoId)) return '「问 muse」还不支持 X 的直播/回放页：点开一条帖子再点';
   return c.videoId ? undefined : UNAVAILABLE[site];
 }
 

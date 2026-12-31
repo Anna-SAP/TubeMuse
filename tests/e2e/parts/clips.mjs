@@ -13,7 +13,7 @@ import { QQ_AD_SECONDS, QQ_COVER, QQ_EP16, QQ_EP2, QQ_PREVIEW_SECONDS } from '..
 import { IQIYI_AD_SECONDS, IQIYI_EP1, IQIYI_EP2, IQIYI_PAUSE_AD_SECONDS, IQIYI_PREVIEW_SECONDS } from '../iqiyi-pages.mjs';
 import { MGTV_ALBUM, MGTV_EP1, MGTV_EP2, MGTV_MID_AD_SECONDS, MGTV_PREVIEW_SECONDS } from '../mgtv-pages.mjs';
 import { SHORT_A, SHORT_B, SHORTS_STALE_WATCH_SECONDS } from '../shorts-pages.mjs';
-import { X_FEED_POST, X_GIF_POST, X_POST, X_TEXT_POST } from '../x-pages.mjs';
+import { X_BROADCAST, X_FEED_POST, X_GIF_POST, X_LIVE, X_POST, X_TEXT_POST } from '../x-pages.mjs';
 import { XHS_L1, XHS_L2, XHS_L3, XHS_LATEST, XHS_N1, XHS_N2, XHS_N3, XHS_N4, XHS_PINNED, XHS_THEIRS, XHS_UID, XHS_V1 } from '../xhs-pages.mjs';
 
 /** @param {import('../harness.mjs').Harness} t */
@@ -1718,6 +1718,102 @@ export async function clips(t) {
   await xPage.goto(`${MOCK}/xpage/${X_TEXT_POST.user}/status/${X_TEXT_POST.id}`);
   await clipStatus.filter({ hasText: '这条帖子里没有视频' }).waitFor({ timeout: 10000 });
   check(true, '文字帖子：说明没有视频可录');
+
+  // 用户 2026-12-31 要求（DECISIONS §161）
+  console.log('\n[X 直播/回放页（/i/broadcasts/<ID>）：回放能录、能截、能控制播放；离开时自动结束；标题认不出时读这一场自己的，不读聊天]');
+  const replayUrl = `${MOCK}/xpage/i/broadcasts/${X_BROADCAST.id}`;
+  const broadcastVideo = `document.querySelector('#broadcast video')`;
+  const openReplay = async () => {
+    await xPage.goto(`${replayUrl}?s=20`);
+    await xPage.waitForFunction(`${broadcastVideo}.readyState >= 2`, null, { timeout: 30000 });
+    await xPage.evaluate(`${broadcastVideo}.play()`);
+    await clipStatus.filter({ hasText: '可以开始录制' }).waitFor({ timeout: 10000 });
+  };
+  await openReplay();
+  await xShowsMainVideo();
+  check(
+    (await xTitle()) === X_BROADCAST.title && ((await panel.getByTestId('clip-tab').locator('dt').first().textContent()) ?? '') === '直播' && ((await panel.getByTestId('clip-no-burn').textContent()) ?? '').includes('聊天不会录进去'),
+    `回放页认得出来，标题来自页面标题（作者 - 标题）：${await xTitle()}`,
+  );
+  await playPauseWorks(xPage, broadcastVideo, 'X 直播/回放页');
+  await xPage.evaluate(`(() => { const v = ${broadcastVideo}; v.pause(); v.currentTime = 2; })()`);
+  await panel.getByTestId('clip-jump-step').selectOption('5');
+  await panel.getByTestId('clip-jump-forward').click();
+  await xPage.waitForFunction(`Math.abs(${broadcastVideo}.currentTime - 7) < 0.3`, null, { timeout: 5000 });
+  await panel.waitForFunction(() => /** @type {HTMLButtonElement | null} */ (document.querySelector('[data-testid=clip-jump-back]'))?.disabled === false, null, { timeout: 5000 });
+  await panel.getByTestId('clip-jump-back').click();
+  await xPage.waitForFunction(`Math.abs(${broadcastVideo}.currentTime - 2) < 0.3`, null, { timeout: 5000 });
+  check(true, '快进、后退 5 秒在回放页上能用');
+  await xPage.evaluate(`(() => { const v = ${broadcastVideo}; v.currentTime = 1; return v.play(); })()`);
+  const replayHtmlBefore = await xAppHtml();
+  await panel.getByTestId('clip-start').click();
+  await clipStatus.filter({ hasText: '正在录制' }).waitFor({ timeout: 10000 });
+  await xPage.waitForTimeout(2500);
+  check((await xAppHtml()) === replayHtmlBefore && (await xPage.evaluate(() => /** @type {any} */ (window).__nativeClicks)) === 0, '录制没有往直播页里加任何元素，没有点到 X 自己的任何东西');
+  // 站内离开：网址先变，视频还留在页面上一小会儿（真实页面上约 1 秒）
+  const [replayDl] = await Promise.all([xPage.waitForEvent('download', { timeout: 10000 }), xPage.evaluate(() => history.pushState(null, '', '/xpage/explore'))]);
+  const replayName = replayDl.suggestedFilename();
+  check(/^Nimdzi - Live session Vibe Coding for Localization_00m0\ds-00m0\ds\.(mp4|webm)$/.test(replayName), `离开这场直播时自动结束并保存，文件名是作者 - 标题：${replayName}`);
+  const replayClip = await analyzeClip(xPage, /** @type {string} */ (await replayDl.path()));
+  check(container(replayClip.head) === replayName.split('.').pop() && replayClip.duration > 1.5 && replayClip.rms > 0.02, `录到了画面轨和声音（${replayClip.duration.toFixed(1)} 秒，响度 ${replayClip.rms.toFixed(3)}）`);
+  await panel.getByTestId('clip-log').filter({ hasText: replayName }).waitFor({ timeout: 5000 });
+  const replayLog = (await clipLog())[0];
+  check(replayLog?.site === 'x' && replayLog.videoId === X_BROADCAST.id && replayLog.title === X_BROADCAST.title && replayLog.url === replayUrl, '"最近录过的片段"记下这一场，链接去掉了查询参数，点标题能回去');
+
+  await openReplay();
+  await xPage.evaluate(() => {
+    document.title = 'Nimdzi さんのライブ放送 / X';
+    const h = document.querySelector('#broadcast-title h2');
+    if (h) h.textContent = '页面上的标题行';
+  });
+  await panel.getByTestId('clip-title').filter({ hasText: '页面上的标题行' }).waitFor({ timeout: 5000 });
+  check((await xTitle()) === 'Nimdzi - 页面上的标题行', '页面标题认不出来：读播放器下面这一场自己的标题和作者');
+  await xPage.evaluate(() => document.getElementById('broadcast-title')?.remove());
+  await panel.getByTestId('clip-title').filter({ hasText: X_BROADCAST.id }).waitFor({ timeout: 5000 });
+  check((await panel.getByTestId('clip-start').count()) === 1, '标题行也没有：用直播 ID 起名，照样能录；不拿聊天那一栏的标题和人名顶替');
+
+  await openReplay();
+  await useFramedVideo(xPage, '#broadcast video');
+  const replayShot = await capture();
+  const replayPng = await readPng(/** @type {string} */ (await replayShot.path()), xPage);
+  check(
+    replayShot.suggestedFilename().startsWith('Nimdzi - Live session Vibe Coding for Localization_00-00-0') && replayPng.width === 720 && replayPng.height === 1280 && replayPng.left[0] > 150 && replayPng.right[2] > 150,
+    `回放页上 Capture：${replayShot.suggestedFilename()}（${replayPng.width}×${replayPng.height}）`,
+  );
+
+  await openReplay();
+  await panel.getByTestId('clip-start').click();
+  await clipStatus.filter({ hasText: '正在录制' }).waitFor({ timeout: 10000 });
+  await xPage.waitForTimeout(1500);
+  const [swapDl] = await Promise.all([xPage.waitForEvent('download', { timeout: 10000 }), xPage.evaluate(`(() => { const v = ${broadcastVideo}; v.src = '/xpage/media/30.wav'; return v.play(); })()`)]);
+  await panel.getByTestId('clip-ready').filter({ hasText: '播放器换掉了正在录的视频' }).waitFor({ timeout: 5000 });
+  check(swapDl.suggestedFilename().startsWith('Nimdzi - Live session'), '同一个播放器中途换了片源：录到换之前为止并保存，照实说明，不把后面的接着录进去');
+
+  console.log('\n[X 正在直播（仿的直播流，时长 Infinity）：时长未知也能录、能按时间段截；直播结束换成回放时到此为止]');
+  await xPage.goto(`${MOCK}/xpage/i/broadcasts/${X_LIVE.id}`);
+  const wentLive = /** @type {{ duration: string, blob: boolean }} */ (await xPage.evaluate(() => /** @type {any} */ (window).__goLive()));
+  await clipStatus.filter({ hasText: '可以开始录制' }).waitFor({ timeout: 10000 });
+  check(
+    wentLive.duration === 'Infinity' && wentLive.blob && (await xTitle()) === X_LIVE.title && !(await xPosition()).includes('/'),
+    `正在直播：视频的时长是 ${wentLive.duration}，标题认得出中文界面的写法（${await xTitle()}），位置只写放到哪（${await xPosition()}）`,
+  );
+  await panel.getByTestId('clip-mode-range').click();
+  await panel.getByTestId('clip-start-at').fill('0:00.5');
+  await panel.getByTestId('clip-end-at').fill('0:02');
+  const [liveRangeDl] = await Promise.all([xPage.waitForEvent('download', { timeout: 20000 }), panel.getByTestId('clip-start').click()]);
+  await panel.getByTestId('clip-ready').filter({ hasText: '已录到终点' }).waitFor({ timeout: 5000 });
+  check(/^直播作者 - 正在直播的一场_00m00s-00m02s\.(mp4|webm)$/.test(liveRangeDl.suggestedFilename()), `按时间段截取不因为时长未知卡住：${liveRangeDl.suggestedFilename()}`);
+  await panel.getByRole('button', { name: '释放内存' }).click();
+  await panel.getByRole('radio', { name: '自由录制' }).click();
+  await panel.getByTestId('clip-start').click();
+  await clipStatus.filter({ hasText: '正在录制' }).waitFor({ timeout: 10000 });
+  await xPage.waitForTimeout(2500);
+  const [liveDl] = await Promise.all([xPage.waitForEvent('download', { timeout: 10000 }), xPage.evaluate(() => /** @type {any} */ (window).__endLive())]);
+  await panel.getByTestId('clip-ready').filter({ hasText: '例如直播结束、转成回放' }).waitFor({ timeout: 5000 });
+  const liveClip = await analyzeClip(xPage, /** @type {string} */ (await liveDl.path()));
+  check(liveClip.duration > 1.5 && liveClip.rms > 0.02, `直播结束、播放器换成回放：这一段到此为止并保存（${liveClip.duration.toFixed(1)} 秒，有声音），写明原因`);
+  check((await clipLog())[0]?.url === `${MOCK}/xpage/i/broadcasts/${X_LIVE.id}`, '直播录的片段也记进清单');
+
   const xPageReqs = requests.slice(xReqStart).filter((r) => String(r.headers.referer ?? '').startsWith(`${MOCK}/xpage/`));
   check(
     xPageReqs.every((r) => r.method === 'GET' && (r.path.startsWith('/xpage/') || r.path === '/favicon.ico')),

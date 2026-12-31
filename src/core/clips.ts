@@ -119,6 +119,21 @@ function xPostTitle(title: string): string {
 }
 
 /**
+ * X 直播/回放页的页面标题 →"作者 - 标题"（2026-12-31 在真实的回放页上看到的两种界面语言）：
+ * 英文"<标题> - Live Broadcast by <作者> / X"，中文"<标题> - <作者> 的直播 / X"。
+ * 只认这两种写法，认不出一律返回空、改从页面上读（见录制脚本的 readXBroadcast）：站内跳转时网址先变、标题过零点几秒才换，
+ * 那一刻的标题还是上一页的（例如"Nimdzi (@Nimdzi_Insights) / X"），整段拿来用会张冠李戴。
+ */
+export function xBroadcastTitle(docTitle: string): string {
+  const body = docTitle
+    .replace(/^\(\d+\+?\)\s*/, '')
+    .replace(/\s*\/\s*X\s*$/, '')
+    .trim();
+  const m = /^([\s\S]+) - Live Broadcast by ([\s\S]+)$/.exec(body) ?? /^([\s\S]+) - ([\s\S]+?)\s*的直播$/.exec(body);
+  return m ? feedPostTitle(m[2]!, m[1]!) : '';
+}
+
+/**
  * 首页信息流（X、Instagram）里的帖子没有自己的页面标题：用帖子上的作者名和正文拼成"作者 - 正文"，和 X 帖子页的写法一样
  * （去掉 t.co 短链，换行压成空格）；只有视频没有文字时只留作者，两样都没有返回空。
  */
@@ -393,10 +408,12 @@ export function mp4TrackKinds(bytes: Uint8Array): string[] | undefined {
   return undefined;
 }
 
-// ── X 的帖子页 ──
+// ── X 的帖子页、直播/回放页 ──
 
 /** /用户名/status/ID（可带 /video/1、/photo/1 等），或没有用户名的 /i/status/ID、/i/web/status/ID */
 const X_STATUS_PATH = /^\/(?:i(?:\/web)?|([A-Za-z0-9_]{1,15}))\/status\/(\d{1,25})(?:\/|$)/;
+/** 直播 ID：字母和数字混着的一串（2026-12-31 见到的是 13、14 位）。帖子 ID 是纯数字，两种不会混 */
+const X_BROADCAST_ID = /^(?=\d*[A-Za-z])[A-Za-z0-9]{6,32}$/;
 
 /** 这个网址是不是 X 网页版（录制脚本靠它判断自己在哪个站） */
 export function isXPage(url: string): boolean {
@@ -418,6 +435,53 @@ export function parseXStatusUrl(url: string): { id: string; url: string } | unde
   const prefix = X_PAGES.find((p) => full.startsWith(p));
   const m = prefix ? X_STATUS_PATH.exec(`/${full.slice(prefix.length)}`) : null;
   return m ? { id: m[2]!, url: `${prefix}${m[1] ?? 'i'}/status/${m[2]}` } : undefined;
+}
+
+/** 这个 ID 是不是 X 的直播 ID（不是帖子 ID）：说法、链接按它分 */
+export function isXBroadcastId(id: string): boolean {
+  return X_BROADCAST_ID.test(id);
+}
+
+/** 网址去掉查询参数后，在 X 站内的路径（不带开头的斜杠）；不是 X 返回 undefined */
+function xPath(url: string): { prefix: string; path: string } | undefined {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return undefined;
+  }
+  const full = u.origin + u.pathname;
+  const prefix = X_PAGES.find((p) => full.startsWith(p));
+  return prefix ? { prefix, path: full.slice(prefix.length) } : undefined;
+}
+
+/**
+ * X 直播/回放页的网址（/i/broadcasts/<ID>，直播中和结束后的回放是同一个网址）→ 直播 ID 与去掉查询参数的规范链接。
+ * 不是这种页面返回 undefined；Spaces（/i/spaces/…）等别的 /i/ 页面不算。
+ */
+export function parseXBroadcastUrl(url: string): { id: string; url: string } | undefined {
+  const p = xPath(url);
+  const id = p ? /^i\/broadcasts\/([^/]+)(?:\/|$)/.exec(p.path)?.[1] : undefined;
+  return p && id && isXBroadcastId(id) ? { id, url: `${p.prefix}i/broadcasts/${id}` } : undefined;
+}
+
+/** X 上网址里就写着"看的是哪一条"的页面：帖子页，或直播/回放页 */
+export function parseXItemUrl(url: string): { id: string; url: string } | undefined {
+  return parseXStatusUrl(url) ?? parseXBroadcastUrl(url);
+}
+
+/** 这个链接是不是某个人的 X 主页（/用户名）：直播页上靠它认出作者名 */
+export function isXProfileUrl(url: string): boolean {
+  return /^[A-Za-z0-9_]{1,15}\/?$/.test(xPath(url)?.path ?? '');
+}
+
+/**
+ * X 直播/回放页上，正在录的视频是不是被播放器换掉了：网址还是这一场，但录的 <video> 已经不在页面上，或者它换了片源
+ * （开录之后片源的地址变了：例如直播结束、同一个 <video> 改放回放）。接着录下去就是另一段内容，所以到此为止、照实说。
+ * recordedSrc：第一次真正录到画面时的片源；还没录到时不比（点开始时片源可能还没装上）。
+ */
+export function xBroadcastReplaced(c: { sameBroadcast: boolean; connected: boolean; src: string; recordedSrc?: string }): boolean {
+  return c.sameBroadcast && (!c.connected || (!!c.recordedSrc && c.src !== c.recordedSrc));
 }
 
 /**
@@ -968,7 +1032,7 @@ export function checkRange(start: number | null | undefined, end: number | null 
 const CLIP_UNAVAILABLE_TEXT: Record<ClipSite, { noPage: string; noVideo: string }> = {
   youtube: { noPage: '这个页面不是视频播放页', noVideo: '没找到播放器里的视频，等视频开始播放后再试' },
   xhs: { noPage: '这个页面不是笔记详情：打开一篇视频笔记再录', noVideo: '这篇笔记里没有视频（图文笔记录不了）；视频笔记等画面出来后再试' },
-  x: { noPage: '这个页面不是帖子详情，也不是首页信息流：点开一条带视频的帖子再录', noVideo: '这条帖子里没有视频；有视频的话等画面出来后再试' },
+  x: { noPage: '这个页面不是帖子详情或直播/回放页，也不是首页信息流：点开一条带视频的帖子或一场直播再录', noVideo: '这条帖子里没有视频；有视频的话等画面出来后再试' },
   kubb: { noPage: '这个页面不是播放页：点开一部影片再录', noVideo: '没找到播放器里的视频，等画面出来后再试' },
   // Instagram 只在首页信息流上录，"没有视频"的说法在 FEED_TEXT 里；这里的 noVideo 用不到，留着是为了每个站都有一句
   ig: { noPage: '这个页面不是 Instagram 的首页信息流：回到首页（www.instagram.com）再录', noVideo: '没找到正在播放的视频，等画面出来后再试' },
@@ -979,6 +1043,9 @@ const CLIP_UNAVAILABLE_TEXT: Record<ClipSite, { noPage: string; noVideo: string 
   iqiyi: { noPage: '这个页面不是爱奇艺的播放页：点开一集、一期节目或一部影片再录', noVideo: '没找到播放器里的视频，等画面出来后再试' },
   mgtv: { noPage: '这个页面不是芒果TV的播放页：点开一集、一期节目或一部影片再录', noVideo: '没找到播放器里的视频，等正片的画面出来后再试' },
 };
+
+/** X 的直播/回放页上还没有视频（刚打开、还没载入，或这一场看不了） */
+const X_BROADCAST_NO_VIDEO = '这场直播的画面还没出来：等它载入，或在播放器上点一次播放再试（还没开播的、看不了回放的录不了）';
 
 /** 芒果TV的片头广告放着时正片还没放进页面：不是"没有视频"，照实说 */
 const PREROLL_ONLY = '正在放片头广告，正片还没出来：等广告放完再试';
@@ -995,7 +1062,10 @@ export function clipUnavailable(site: ClipSite, c: Pick<ClipStartContext, 'enabl
   if (!c.enabled) return '片段录制已在设置中关闭';
   if ((site === 'x' || site === 'ig') && c.feed) return !c.hasVideo ? FEED_TEXT.noVideo : !c.videoId ? FEED_TEXT.noPost[site] : undefined;
   if (!c.videoId) return CLIP_UNAVAILABLE_TEXT[site].noPage;
-  if (!c.hasVideo) return c.prerollOnly ? PREROLL_ONLY : CLIP_UNAVAILABLE_TEXT[site].noVideo;
+  if (!c.hasVideo) {
+    if (site === 'x' && isXBroadcastId(c.videoId)) return X_BROADCAST_NO_VIDEO;
+    return c.prerollOnly ? PREROLL_ONLY : CLIP_UNAVAILABLE_TEXT[site].noVideo;
+  }
   return undefined;
 }
 
@@ -1391,7 +1461,8 @@ export interface ClipSample {
   duration?: number;
 }
 
-export type ClipStopReason = 'user' | 'video-changed' | 'max-duration' | 'max-bytes' | 'range-end' | 'ended' | 'error';
+/** video-replaced：X 的直播/回放页上，网址没变、播放器换掉了正在录的视频（见 xBroadcastReplaced） */
+export type ClipStopReason = 'user' | 'video-changed' | 'video-replaced' | 'max-duration' | 'max-bytes' | 'range-end' | 'ended' | 'error';
 export type ClipWaitReason = 'user' | 'ad' | 'hidden' | 'seeking' | 'paused' | 'before-range' | 'outside-range';
 export type ClipDecision = { kind: 'record' } | { kind: 'wait'; why: ClipWaitReason } | { kind: 'stop'; reason: ClipStopReason };
 
@@ -1407,7 +1478,8 @@ export const CLIP_WAIT_LABELS: Record<ClipWaitReason, string> = {
 
 export const CLIP_STOP_LABELS: Record<ClipStopReason, string> = {
   user: '你停止了录制',
-  'video-changed': '切到了别的视频（或关掉了这篇笔记、离开了这条帖子），这一段已结束',
+  'video-changed': '切到了别的视频（或关掉了这篇笔记、离开了这条帖子、这场直播），这一段已结束',
+  'video-replaced': '播放器换掉了正在录的视频（例如直播结束、转成回放），这一段只录到那里',
   'max-duration': '到了单段时长上限（设置页可改）',
   'max-bytes': '片段太大了，已自动结束（保存前都在内存里）',
   'range-end': '已录到终点',
@@ -1588,11 +1660,11 @@ export interface ClipRecord {
   id: string;
   /** 小红书的记录带 'xhs'，X 的带 'x'，酷播的带 'kubb'，Instagram 的带 'ig'，抖音的带 'douyin'，B 站的带 'bilibili'，优酷的带 'youku'，腾讯视频的带 'qq'，爱奇艺的带 'iqiyi'，芒果TV的带 'mgtv'；没有这一项的是 YouTube（2026-11-04 之前的记录都是） */
   site?: ClipSite;
-  /** YouTube 的视频 ID、小红书的笔记 ID、X 的帖子 ID、酷播的影片 ID（剧集是"影片ID.分集ID"）、Instagram 的帖子短码、抖音的视频 ID、B 站的 BV 号 / ep 号（见 parseBiliUrl）、优酷的视频 ID（见 parseYoukuUrl）、腾讯视频的视频 ID（见 parseQqUrl）、爱奇艺的视频 ID（见 parseIqiyiUrl），或芒果TV的视频 ID（见 parseMgtvUrl） */
+  /** YouTube 的视频 ID、小红书的笔记 ID、X 的帖子 ID 或直播 ID、酷播的影片 ID（剧集是"影片ID.分集ID"）、Instagram 的帖子短码、抖音的视频 ID、B 站的 BV 号 / ep 号（见 parseBiliUrl）、优酷的视频 ID（见 parseYoukuUrl）、腾讯视频的视频 ID（见 parseQqUrl）、爱奇艺的视频 ID（见 parseIqiyiUrl），或芒果TV的视频 ID（见 parseMgtvUrl） */
   videoId: string;
   /**
    * 小红书：笔记链接（只留站点、路径与 xsec_token / xsec_source，从外面打开笔记要带 xsec_token）；
-   * X：帖子链接（parseXStatusUrl 的规范链接）；酷播：播放页链接（parseKubbPlayUrl 的规范链接）；
+   * X：帖子链接或直播/回放页链接（parseXItemUrl 的规范链接）；酷播：播放页链接（parseKubbPlayUrl 的规范链接）；
    * Instagram：帖子链接（parseIgPostUrl 的规范链接）；抖音：精选页里这条视频的链接（parseDouyinUrl 的规范链接；在搜索结果里录的也记成精选页的链接）；
    * B 站：视频页、番剧页或课程页的链接（parseBiliUrl 的规范链接；在播放列表里录的记成视频页的链接）；
    * 优酷：播放页链接（parseYoukuUrl 的规范链接，不带节目 ID 和来源标记）；
@@ -1622,7 +1694,7 @@ function clipSourceUrl(site: ClipSite, raw: unknown, id: string | null): string 
   if (site === 'youtube') return undefined;
   if (typeof raw !== 'string') return null;
   if (site !== 'xhs') {
-    const page = { x: parseXStatusUrl, kubb: parseKubbPlayUrl, ig: parseIgPostUrl, douyin: parseDouyinUrl, bilibili: parseBiliUrl, youku: parseYoukuUrl, qq: parseQqUrl, iqiyi: parseIqiyiUrl, mgtv: parseMgtvUrl }[site](raw);
+    const page = { x: parseXItemUrl, kubb: parseKubbPlayUrl, ig: parseIgPostUrl, douyin: parseDouyinUrl, bilibili: parseBiliUrl, youku: parseYoukuUrl, qq: parseQqUrl, iqiyi: parseIqiyiUrl, mgtv: parseMgtvUrl }[site](raw);
     return page?.id === id ? page.url : null;
   }
   const note = canonicalXhsUrl(raw);
@@ -1681,7 +1753,7 @@ export function addClipRecord(log: ClipRecord[], rec: ClipRecord, max: number = 
 /** 回到视频里这一段的地址；小红书、X、酷播、Instagram、抖音、B 站、优酷、腾讯视频、爱奇艺、芒果TV的记录不带时间，回到这篇笔记、这条帖子、这部影片（这一集）或这个视频 */
 export function clipWatchUrl(r: Pick<ClipRecord, 'videoId' | 'start' | 'site' | 'url'>): string {
   if (r.site === 'xhs') return r.url ?? `${XHS_PAGES[0]}explore/${encodeURIComponent(r.videoId)}`;
-  if (r.site === 'x') return r.url ?? `${X_PAGES[0]}i/status/${encodeURIComponent(r.videoId)}`;
+  if (r.site === 'x') return r.url ?? `${X_PAGES[0]}i/${isXBroadcastId(r.videoId) ? 'broadcasts' : 'status'}/${encodeURIComponent(r.videoId)}`;
   if (r.site === 'ig') return r.url ?? `${IG_PAGES[0]}p/${encodeURIComponent(r.videoId)}/`;
   if (r.site === 'douyin') return r.url ?? `${DOUYIN_PAGES[0]}jingxuan?modal_id=${encodeURIComponent(r.videoId)}`;
   // B 站的记录都带着链接（没有链接的记录过不了校验）；万一没有，回到 B 站首页，不按 ID 猜是哪一种页面

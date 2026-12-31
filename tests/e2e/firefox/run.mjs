@@ -18,6 +18,7 @@ import { driveFiles, putDriveFile } from '../drive-mock.mjs';
 import { SUNO_SONGS } from '../suno-pages.mjs';
 import { QQ_MUSIC_SONGS, qqMusicSongPath } from '../qqmusic-pages.mjs';
 import { X_ADS_HIDE, X_ADS_KEEP, X_ADS_PATH } from '../x-ads-page.mjs';
+import { X_BROADCAST } from '../x-pages.mjs';
 import { X_POST_A, X_POST_PATHS } from '../x-post-pages.mjs';
 import { X_TF, X_TF_PATH, X_TG, X_TG_PATH, X_TR, X_TR_PATH, xTipFrame, xTipFrameOk, xTipSpot } from '../x-translate-page.mjs';
 import { X_TL, X_TL_ALT, X_TL_ALT_PATH, X_TL_BARE, X_TL_BARE_PATH, X_TL_CONV, X_TL_CONV_PATH, X_TL_PATH } from '../x-timeline-pages.mjs';
@@ -680,6 +681,31 @@ try {
   );
   await tapText('释放内存');
   await closeTab(mg);
+
+  // 用户 2026-12-31 要求（DECISIONS §161）
+  console.log('\n[片段录制：X 直播/回放页——认得出这一场，Firefox 存下 WebM；离开时自动结束]');
+  const xb = await openActiveTab(`${MOCK}/xpage/i/broadcasts/${X_BROADCAST.id}?s=20`);
+  await b.switchTo(xb);
+  await b.waitFor(`(document.querySelector('#broadcast video')?.readyState ?? 0) >= 2`, { timeout: 30_000, what: 'X 回放可以播放' });
+  await b.run(`await document.querySelector('#broadcast video').play(); return true;`);
+  await b.switchTo(handles.panel);
+  await b.waitFor(`document.querySelector('[data-testid=clip-status]')?.textContent.includes('可以开始录制')`, { what: 'X 回放页：可以开始录制' });
+  check((await text('[data-testid=clip-title]')) === X_BROADCAST.title, `X 回放页认得出来，标题是作者 - 标题（"${X_BROADCAST.title}"）`);
+  before = downloaded();
+  await tap('[data-testid=clip-start]');
+  await b.waitFor(`document.querySelector('[data-testid=clip-status]')?.textContent.includes('正在录制')`, { what: 'X 回放页：正在录制' });
+  await sleep(2500);
+  await b.switchTo(xb);
+  await b.exec(`history.pushState(null, '', '/xpage/explore'); return true;`);
+  await b.switchTo(handles.panel);
+  const xbFile = await waitDownload(before, /\.webm$/);
+  await b.waitFor(`document.querySelector('[data-testid=clip-log]')?.textContent.includes(arguments[0])`, { args: [xbFile], what: 'X 直播的片段记进清单' });
+  const xbLog = await b.run(`return (await browser.storage.local.get('clipLog')).clipLog[0];`);
+  check(
+    xbFile.startsWith('Nimdzi - Live session Vibe Coding for Localization_00m0') && xbLog.site === 'x' && xbLog.videoId === X_BROADCAST.id && xbLog.url === `${MOCK}/xpage/i/broadcasts/${X_BROADCAST.id}` && xbLog.durationSec > 1.5,
+    `离开这场直播时自动结束，由 Firefox 存下：${xbFile}（${xbLog.durationSec} 秒）`,
+  );
+  await closeTab(xb);
 
   console.log('\n[多语字幕：页面环境（MAIN）助手 ↔ 内容脚本通话；复用播放器的字幕请求（内容脚本的同源 fetch）；叠在播放器里]');
   await tapText('字幕', '[role=tab]');
