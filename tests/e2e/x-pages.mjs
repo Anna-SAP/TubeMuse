@@ -160,6 +160,169 @@ function livePage() {
   return broadcastPage(X_LIVE.docTitle, '正在直播的一场', '直播作者', `<video playsinline style="${BROADCAST_VIDEO_STYLE}"></video>`, live);
 }
 
+/**
+ * 给页面上的一个 <video> 装上仿 X 播放器的控件和清晰度（整个函数送进页面里执行，不能引用外面的东西）。照 2026-12-31 在真实的回放页、首页、帖子页、全屏视图上实测的：
+ * - 齿轮是 button[aria-haspopup="menu"]，静音按钮弹的是 dialog；菜单不在播放器里，靠 aria-controls 找；关掉后节点还留约 150 毫秒；
+ * - 点齿轮出"Playback speed 1x""Quality Auto (360p)""Download video"，点 Quality 换成一列单选项，点其中一档就选上并关掉；
+ * - 回放页的控件一直在；别处（hoverOnly）鼠标不在视频上、又在放的时候，控件整个不在页面上，一暂停就出来；
+ * - 换档后视频地址不变，过一会儿缓冲区里换成新的一档；暂停着时画面不会自己换，要跳到同一时间点才重新解码。
+ * 旁边另放转帖、分享、更多三个也会弹菜单的按钮。window.__xClicks 记下页面上被点过的每一样东西。
+ * @param {{ selector: string, levels: [number, number][], auto: number, hoverOnly?: boolean, stuck?: boolean, noQuality?: boolean }} o auto：Auto 现在放的是第几档；stuck：选了也升不上去；noQuality：菜单里没有 Quality
+ */
+export async function mountXPlayer(o) {
+  const v = /** @type {HTMLVideoElement} */ (document.querySelector(o.selector));
+  const type = 'video/webm;codecs=vp8';
+  const wait = (/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms));
+  // 每一档现场录一段左红右蓝的画面
+  const clips = await Promise.all(
+    o.levels.map(async ([w, h]) => {
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const g = /** @type {CanvasRenderingContext2D} */ (c.getContext('2d'));
+      let n = 0;
+      const paint = () => {
+        g.fillStyle = '#e00000';
+        g.fillRect(0, 0, w / 2, h);
+        g.fillStyle = '#0000e0';
+        g.fillRect(w / 2, 0, w / 2, h);
+        g.fillStyle = '#e00000';
+        g.fillRect(w / 2, 0, 2, 2 + (n++ % 8));
+      };
+      paint();
+      const rec = new MediaRecorder(c.captureStream(15), { mimeType: type });
+      /** @type {Blob[]} */
+      const chunks = [];
+      rec.ondataavailable = (e) => chunks.push(e.data);
+      const stopped = new Promise((r) => (rec.onstop = r));
+      rec.start();
+      const timer = setInterval(paint, 60);
+      await wait(6000);
+      clearInterval(timer);
+      rec.stop();
+      await stopped;
+      return new Blob(chunks).arrayBuffer();
+    }),
+  );
+  const ms = new MediaSource();
+  const opened = new Promise((r) => ms.addEventListener('sourceopen', r, { once: true }));
+  v.pause();
+  v.muted = true;
+  v.src = URL.createObjectURL(ms);
+  await opened;
+  const sb = ms.addSourceBuffer(type);
+  const settled = () => new Promise((r) => sb.addEventListener('updateend', r, { once: true }));
+  const labels = ['Auto', ...o.levels.map(([w, h]) => `${Math.min(w, h)}p`)];
+  let picked = 'Auto';
+  let shown = o.auto;
+  let order = Promise.resolve();
+  const wanted = () => (picked === 'Auto' ? o.auto : labels.indexOf(picked) - 1);
+  const load = (/** @type {number} */ i, /** @type {boolean} */ first) => {
+    order = order.then(async () => {
+      if (!first) {
+        await wait(300);
+        if (o.stuck || i === shown || i !== wanted()) return;
+        const gone = settled();
+        sb.remove(0, Infinity);
+        await gone;
+      }
+      const done = settled();
+      sb.appendBuffer(/** @type {ArrayBuffer} */ (clips[i]));
+      await done;
+      shown = i;
+      // 在放：播放器自己接着放新的一档；暂停着：画面停在旧的一档上
+      if (!first && !v.paused) v.currentTime += 0;
+    });
+    return order;
+  };
+  const loaded = new Promise((r) => v.addEventListener('loadeddata', r, { once: true }));
+  await load(o.auto, true);
+  await loaded;
+
+  const button = (/** @type {string} */ label, /** @type {string} */ popup) => {
+    const b = document.createElement('button');
+    b.setAttribute('aria-label', label);
+    b.setAttribute('aria-haspopup', popup);
+    b.textContent = label;
+    return b;
+  };
+  /** @type {HTMLElement | undefined} */
+  let menu;
+  const controls = document.createElement('div');
+  const slider = document.createElement('div');
+  slider.setAttribute('role', 'slider');
+  const gear = button('Settings', 'menu');
+  gear.setAttribute('aria-expanded', 'false');
+  gear.setAttribute('aria-controls', 'x-player-menu');
+  controls.append(slider, button('Mute', 'dialog'), gear);
+  const box = /** @type {HTMLElement} */ (/** @type {HTMLElement} */ (v.parentElement).parentElement);
+  const layout = () => {
+    const show = !o.hoverOnly || v.paused || !!menu;
+    if (show && !controls.isConnected) box.append(controls);
+    else if (!show) controls.remove();
+  };
+  v.addEventListener('pause', () => setTimeout(layout, 30));
+  v.addEventListener('play', () => setTimeout(layout, 30));
+  layout();
+  const close = () => {
+    const old = menu;
+    menu = undefined;
+    gear.setAttribute('aria-expanded', 'false');
+    setTimeout(() => old?.remove(), 150);
+    setTimeout(layout, 30);
+  };
+  /** @param {string} role @param {string} text @param {() => void} onClick */
+  const entry = (role, text, onClick) => {
+    const el = document.createElement('div');
+    el.setAttribute('role', role);
+    el.tabIndex = -1;
+    el.textContent = text;
+    el.addEventListener('click', onClick);
+    return el;
+  };
+  const choose = (/** @type {string} */ label) => {
+    picked = label;
+    void load(wanted(), false);
+  };
+  const qualityList = () => {
+    const rows = labels.map((label) => {
+      const row = entry('menuitemradio', label, () => {
+        close();
+        choose(label);
+      });
+      row.setAttribute('aria-checked', String(label === picked));
+      return row;
+    });
+    menu?.replaceChildren(entry('menuitem', 'Quality', () => undefined), ...rows);
+  };
+  gear.addEventListener('click', () => {
+    if (menu) return close();
+    menu = document.createElement('div');
+    menu.id = 'x-player-menu';
+    menu.setAttribute('role', 'menu');
+    gear.setAttribute('aria-expanded', 'true');
+    const level = labels[shown + 1];
+    const opened = menu;
+    setTimeout(() => {
+      opened.append(
+        entry('menuitem', 'Playback speed1x', () => undefined),
+        ...(o.noQuality ? [] : [entry('menuitem', `Quality${picked === 'Auto' ? `Auto (${level})` : picked}`, () => setTimeout(qualityList, 20))]),
+        entry('menuitem', 'Download video', () => undefined),
+      );
+      document.body.append(opened);
+    }, 40);
+  });
+  (v.closest('[role="dialog"], article') ?? document.getElementById('app'))?.append(button('Repost', 'menu'), button('Share', 'menu'), button('More', 'menu'));
+
+  const w = /** @type {any} */ (window);
+  w.__xClicks = [];
+  document.addEventListener('click', (e) => w.__xClicks.push(/** @type {Element} */ (e.target).closest('[role], button')?.textContent ?? '?'), true);
+  /** 你自己在菜单里选过一档 */
+  w.__xChoose = choose;
+  w.__xState = () => ({ quality: picked, width: v.videoWidth, height: v.videoHeight, paused: v.paused, time: v.currentTime, src: v.currentSrc, menus: document.querySelectorAll('[role="menu"]').length, clicks: w.__xClicks.splice(0) });
+  return true;
+}
+
 /** /xpage/media/<秒数>.wav：这段"视频"有多少秒；不是媒体路径返回 undefined */
 export function xMediaSeconds(/** @type {string} */ path) {
   const m = /^\/xpage\/media\/(\d+)\.wav$/.exec(path);

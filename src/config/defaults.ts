@@ -1002,6 +1002,14 @@ export const CLIPS = {
   captureInPageMaxPixels: 1920 * 1200,
   /** Capture：连上页面后最多等多久听到"截到了"。页面再忙也早该轮到了，还没有就是卡死了，照实说，不一直等 */
   captureReplyTimeoutMs: 15_000,
+  /** Capture（X，DECISIONS §162）：把 Quality 切到最高档后，最多等多久画面真正升上去。实测 0.3 到 2 秒；到时间还没有就按当时的画面截，照实写明 */
+  captureQualityTimeoutMs: 6_000,
+  /** Capture（X）：打开一次播放器的"齿轮 → Quality"、读到档位列表，最多多久。实测约 0.1 秒 */
+  captureMenuTimeoutMs: 1_500,
+  /** Capture（X）：等齿轮出现在播放器上、等菜单收起，各最多多久。实测 0.03 到 0.15 秒；齿轮不在时视频要停着等它，所以不能长 */
+  captureGearTimeoutMs: 300,
+  /** Capture（X）：暂停着切档时，每隔多久在原位置重新解码一次，直到画面升上去 */
+  captureResyncMs: 250,
   /** Capture：截到之后，图送回来加编成 PNG 最多多久 */
   captureEncodeTimeoutMs: 30_000,
   /** Capture：最多同时有几张没存完（4K 一张没压缩的像素 25 MB，一直连点也不把内存撑爆） */

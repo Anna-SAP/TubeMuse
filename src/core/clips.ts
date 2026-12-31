@@ -5,6 +5,7 @@
 import { CLIPS, DEFAULT_SETTINGS } from '../config/defaults';
 import { BILI_PAGES, DOUYIN_PAGES, IG_PAGES, IQIYI_PAGES, KUBB_PAGES, MGTV_PAGES, QQ_PAGES, XHS_PAGES, X_PAGES, YOUKU_PAGES } from '../config/endpoints';
 import { videoIdFromUrl } from './watch';
+import type { XQualityNote } from './x-quality';
 import { canonicalXhsUrl, isXhsId } from './xhs';
 
 export type ClipMode = 'free' | 'range';
@@ -1129,8 +1130,10 @@ export interface ClipCaptureCaught {
   time: number;
   width: number;
   height: number;
-  /** 视频在放、而这一帧比你按下去晚了多少毫秒（页面当时在忙）；暂停着时画面没动，是 0 */
+  /** 视频在放、而这一帧比你按下去晚了多少毫秒（页面当时在忙，或者 X 在切清晰度）；暂停着时画面没动，是 0 */
   lateMs: number;
+  /** 只有 X：为这一帧切清晰度的情况（DECISIONS §162）。没有这一项 = 不用切，截到的就是最高档 */
+  quality?: XQualityNote;
 }
 
 /** 图的一块（base64）。rgb：没压缩的像素（Chrome），由侧边栏编成 PNG；png：已经在页面里编好的 PNG（Firefox） */

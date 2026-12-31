@@ -25,6 +25,7 @@ import {
 } from '../../core/clips';
 import { CLIPS } from '../../config/defaults';
 import { formatClock, formatRelative } from '../../core/time';
+import { xQualityNotes, type XQualityNote } from '../../core/x-quality';
 import { stores } from '../../services/repo';
 import { clearClipLog } from '../../services/clip-service';
 import { appCtx, useStore } from '../shared/app';
@@ -59,7 +60,7 @@ const SITE_TEXT: Record<ClipSite, SiteText> = {
   x: {
     item: '帖子',
     noBurn: 'X 播放器里的字幕（CC）不会录进去，做在画面里的字幕会原样录下。片头广告认不出来：等广告放完再开始录。在首页信息流里，录的是正在播放、开着声音的那个视频。',
-    capture: `${CAPTURE_HINT}。`,
+    capture: `${CAPTURE_HINT}。截之前会替你把 X 播放器的清晰度切到最高一档，截完切回来：正在放的视频，截到的是切好那一刻的画面（晚一两秒）；要准确的某一帧，先暂停再截。`,
     logTag: 'X · ',
     open: '在当前标签页打开这条 X 帖子',
   },
@@ -144,8 +145,8 @@ const encoder = new PngEncoder();
 interface Shot {
   no: number;
   /** 截到了：这一帧的播放位置，和比你按下去晚了多少毫秒 */
-  caught?: { time: number; lateMs: number };
-  saved?: { fileName: string; width: number; height: number; bytes: number };
+  caught?: { time: number; lateMs: number; quality?: XQualityNote };
+  saved?: { fileName: string; width: number; height: number; bytes: number; notes: string[] };
   /** 剪贴板：ok = 放进去了；error = 没能放进去的原因（文件照常存下了）；没有这一项 = 还在放 */
   clipboard?: { ok: true } | { ok: false; error: string };
 }
@@ -262,7 +263,7 @@ export function ClipsView() {
         counted = true;
         setUnsaved(++shots.unsaved);
         shots.lastCaught = no;
-        show({ caught: { time: f.time, lateMs: f.lateMs } });
+        show({ caught: { time: f.time, lateMs: f.lateMs, ...(f.quality ? { quality: f.quality } : {}) } });
         // 截成了才取序号：广告、缓冲时点了不占号。按截到的先后取，不等图送到
         const seq = stores.captureSeq.update(appCtx().kv, appCtx().locker, (n) => n + 1);
         seq.catch(() => undefined);
@@ -272,7 +273,7 @@ export function ClipsView() {
         // 文件不等剪贴板。已经截到更新的一张时，剪贴板留给那一张
         if (shots.lastCaught > no) skip();
         else give(png);
-        show({ saved: { fileName, width: f.width, height: f.height, bytes: png.size } });
+        show({ saved: { fileName, width: f.width, height: f.height, bytes: png.size, notes: xQualityNotes(f.quality, f.width, f.height) } });
       } catch (e) {
         setShot((s) => (s?.no === no ? undefined : s));
         setLocalError(e instanceof CaptureError ? e.message : `截图没能存下：${e instanceof Error ? e.message : String(e)}`);
@@ -540,7 +541,7 @@ export function ClipsView() {
 
             {shot && !shot.saved && (
               <p class="small" data-testid="clip-capture-progress" role="status">
-                {shot.caught ? `已截下 ${formatTimecode(shot.caught.time)} 这一帧，正在存…（可以接着截）` : '正在截…'}
+                {shot.caught ? `已截下 ${formatTimecode(shot.caught.time)} 这一帧，正在存…（可以接着截）` : state?.site === 'x' ? '正在截…（不是最高清晰度时要先切过去，等一两秒）' : '正在截…'}
               </p>
             )}
             {shot?.saved && (
@@ -548,6 +549,11 @@ export function ClipsView() {
                 <p class="small clip-file" data-testid="clip-capture-saved">
                   截图已交给浏览器存进下载文件夹{shot.clipboard?.ok ? '，也已放进剪贴板（到别的应用里直接粘贴）' : ''}：{shot.saved.fileName}（{shot.saved.width}×{shot.saved.height} · {formatBytes(shot.saved.bytes)}）
                 </p>
+                {shot.saved.notes.map((note) => (
+                  <p key={note} class="small warn-text" data-testid="clip-capture-quality">
+                    {note}
+                  </p>
+                ))}
                 {shot.clipboard && !shot.clipboard.ok && (
                   <p class="small warn-text" data-testid="clip-capture-clipboard-error">
                     这张图没能放进剪贴板：{shot.clipboard.error}。文件照常存下了；要粘贴的话保持侧边栏在最前面，再点一次 Capture。
@@ -557,7 +563,7 @@ export function ClipsView() {
             )}
             {shot?.caught && shot.caught.lateMs > CLIPS.captureLateNoteMs && (
               <p class="small warn-text" data-testid="clip-capture-late">
-                页面当时在忙，这一帧比你点的时候晚了 {(shot.caught.lateMs / 1000).toFixed(1)} 秒。想要的画面过去了的话，后退几秒再截。
+                {shot.caught.quality?.switched ? '切清晰度要等一会儿' : '页面当时在忙'}，这一帧比你点的时候晚了 {(shot.caught.lateMs / 1000).toFixed(1)} 秒。想要的画面过去了的话，后退几秒{shot.caught.quality?.switched ? '、暂停' : ''}再截。
               </p>
             )}
             {earlier > 0 && (
