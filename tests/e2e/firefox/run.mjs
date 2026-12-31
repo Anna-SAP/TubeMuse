@@ -688,12 +688,26 @@ try {
   await b.switchTo(xb);
   await b.waitFor(`(document.querySelector('#broadcast video')?.readyState ?? 0) >= 2`, { timeout: 30_000, what: 'X 回放可以播放' });
   await b.run(`await document.querySelector('#broadcast video').play(); return true;`);
+  await b.click('#broadcast video');
   await b.switchTo(handles.panel);
   await b.waitFor(`document.querySelector('[data-testid=clip-status]')?.textContent.includes('可以开始录制')`, { what: 'X 回放页：可以开始录制' });
   check((await text('[data-testid=clip-title]')) === X_BROADCAST.title, `X 回放页认得出来，标题是作者 - 标题（"${X_BROADCAST.title}"）`);
   before = downloaded();
-  await tap('[data-testid=clip-start]');
-  await b.waitFor(`document.querySelector('[data-testid=clip-status]')?.textContent.includes('正在录制')`, { what: 'X 回放页：正在录制' });
+  // 声音启动得慢时（同一流程实测 23 毫秒到 1.6 秒，见上面 YouTube 那一节）会请你再点一次：照着再点一次。别的原因没录起来，把界面上的话带出来
+  for (let tries = 0; ; tries++) {
+    await tap('[data-testid=clip-start]');
+    const said = await b
+      .waitFor(
+        `const s = document.querySelector('[data-testid=clip-status]')?.textContent ?? ''; return s.includes('正在录制') ? 'recording' : (document.querySelector('.clips [role=alert]')?.textContent ?? false);`,
+        { what: 'X 回放页：正在录制' },
+      )
+      .catch(async (e) => {
+        throw new Error(`${e.message}；状态栏写着：${await text('[data-testid=clip-status]')}`);
+      });
+    if (said === 'recording') break;
+    console.log(`  （点了开始之后界面上写着：${said}）`);
+    if (tries || !said.includes('浏览器还没允许这个页面处理声音')) throw new Error(`X 回放页没录起来：${said}`);
+  }
   await sleep(2500);
   await b.switchTo(xb);
   await b.exec(`history.pushState(null, '', '/xpage/explore'); return true;`);
