@@ -1593,7 +1593,7 @@ function tick(): void {
       if (late) r.title = late;
     }
     // X 的直播/回放页：网址没变，录的视频却被换掉了（直播结束、转成回放）。后面放的是另一段内容，不接着录，照实说
-    if (xBroadcastReplaced({ sameBroadcast: onXBroadcast()?.id === r.videoId, connected: v.isConnected, src: v.currentSrc, recordedSrc: r.recordedSrc })) return stopRecording('video-replaced');
+    if (xBroadcastReplaced({ sameBroadcast: onXBroadcast()?.id === r.videoId, connected: v.isConnected, src: v.currentSrc, ...(r.recordedSrc ? { recordedSrc: r.recordedSrc } : {}) })) return stopRecording('video-replaced');
     // Instagram、YouTube Shorts：进度从结尾跳回了开头，算放完了一遍（要在记下这一轮的进度之前比）
     const looped = r.loops && loopedToStart(r.seenTime, v.currentTime, v.duration);
     if (v.currentTime !== r.seenTime || v.paused || v.seeking) {
