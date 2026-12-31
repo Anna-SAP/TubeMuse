@@ -10,6 +10,7 @@ import { YOUKU_EP4, YOUKU_SHOW } from '../youku-pages.mjs';
 import { QQ_COVER, QQ_EP16 } from '../qq-pages.mjs';
 import { IQIYI_EP1 } from '../iqiyi-pages.mjs';
 import { MGTV_ALBUM, MGTV_EP1 } from '../mgtv-pages.mjs';
+import { DEDAO_REPLAY } from '../dedao-pages.mjs';
 import { KUBB_AD_SECONDS, KUBB_MOVIE } from '../kubb-pages.mjs';
 import { X_FEED_POST, X_POST, X_TEXT_POST } from '../x-pages.mjs';
 import { XHS_N1, XHS_V1 } from '../xhs-pages.mjs';
@@ -510,6 +511,18 @@ export async function muse(t) {
   check(!mgPkg.includes('弹幕弹幕') && !mgPkg.includes('简介简介') && (await nativeClicks(museMg)) === 0, '弹幕、简介不读，没有点任何东西');
   await museMg.close();
 
+  console.log('\n[问 muse：得到——直播间里这一场的标题和播放位置；链接只留 id；聊天、大纲不读]');
+  const museDd = await museTab(`${MOCK}/dedao/live/detail?id=${DEDAO_REPLAY.id}&from=home`);
+  await museDd.evaluate(() => /** @type {any} */ (window).__ready);
+  await museDd.waitForFunction(() => /** @type {any} */ (window).__main().currentTime > 1, null, { timeout: 15000 });
+  const ddPkg = await askMuse();
+  check(
+    museField(ddPkg, '平台') === '得到' && museField(ddPkg, '页面链接') === `${MOCK}/dedao/live/detail?id=${DEDAO_REPLAY.id}` && museField(ddPkg, '标题') === DEDAO_REPLAY.title && museField(ddPkg, '作者') === '无' && /^00:0\d \/ 00:25$/.test(museField(ddPkg, '播放位置')),
+    `标题是这一场自己的，链接只留 id：${museField(ddPkg, '标题')} / ${museField(ddPkg, '播放位置')}`,
+  );
+  check(!ddPkg.includes('聊天里的') && !ddPkg.includes('大纲大纲') && !ddPkg.includes('主讲人介绍') && (await nativeClicks(museDd)) === 0, '聊天、主讲人、大纲不读，没有点任何东西');
+  await museDd.close();
+
   // 2026-11-11 用户要求「问 muse」也支持 Shorts（DECISIONS §68）。仿 Shorts 页面同多语字幕那一段：假播放器挂在 #shorts-player 上，
   // 页面上藏着一个播放页的 #movie_player（另一个视频，被调用会记下来）
   console.log('\n[问 muse：YouTube Shorts——位置读的是 Shorts 播放器；自己取这条 Short 的字幕；链接是 Shorts 的网址；藏着的播放页播放器不碰]');
@@ -547,7 +560,7 @@ export async function muse(t) {
   console.log('\n[问 muse：红线]');
   const museReqs = requests.slice(museReqStart);
   check(llmCount() === museLlmStart && museReqs.every((r) => !r.path.startsWith('/openai') && !r.path.startsWith('/x/')), '全程没有调大模型（也没有语音转写、没有读 X）：不产生任何费用');
-  const musePagePaths = ['/watch', '/shorts/', '/media/', '/api/timedtext', '/xhs/', '/xpage/', '/igpage/', '/douyin/', '/kubb/', '/bili/', '/youku/', '/qq/', '/iqiyi/', '/mgtv/', '/muse/', '/favicon.ico'];
+  const musePagePaths = ['/watch', '/shorts/', '/media/', '/api/timedtext', '/xhs/', '/xpage/', '/igpage/', '/douyin/', '/kubb/', '/bili/', '/youku/', '/qq/', '/iqiyi/', '/mgtv/', '/dedao/', '/muse/', '/favicon.ico'];
   const fromPages = museReqs.filter((r) => String(r.headers.referer ?? '').startsWith(MOCK));
   const pageLeaks = fromPages.filter((r) => r.method !== 'GET' || !musePagePaths.some((p) => r.path === p || r.path.startsWith(p)));
   const museTt = fromPages.filter((r) => r.path === '/api/timedtext');

@@ -1,5 +1,5 @@
 // @ts-check
-// 片段录制与 Capture：YouTube，然后是小红书（含发布时间、收藏）、X、Instagram、抖音、酷播、B 站、优酷、腾讯视频、爱奇艺、YouTube Shorts。
+// 片段录制与 Capture：YouTube，然后是小红书（含发布时间、收藏）、X、Instagram、抖音、酷播、B 站、优酷、腾讯视频、爱奇艺、芒果TV、得到、YouTube Shorts。
 // 这几个站放在同一组里按顺序跑：Capture 的序号是跨站连着排的，后面各站的检查接着前面的序号。
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -12,6 +12,7 @@ import { YOUKU_EP1, YOUKU_EP4, YOUKU_SHOW } from '../youku-pages.mjs';
 import { QQ_AD_SECONDS, QQ_COVER, QQ_EP16, QQ_EP2, QQ_PREVIEW_SECONDS } from '../qq-pages.mjs';
 import { IQIYI_AD_SECONDS, IQIYI_EP1, IQIYI_EP2, IQIYI_PAUSE_AD_SECONDS, IQIYI_PREVIEW_SECONDS } from '../iqiyi-pages.mjs';
 import { MGTV_ALBUM, MGTV_EP1, MGTV_EP2, MGTV_MID_AD_SECONDS, MGTV_PREVIEW_SECONDS } from '../mgtv-pages.mjs';
+import { DEDAO_ACTIVITY, DEDAO_AUDIO_LESSON, DEDAO_LESSON1, DEDAO_LESSON2, DEDAO_LIVE, DEDAO_PROMO_SECONDS, DEDAO_REPLAY } from '../dedao-pages.mjs';
 import { SHORT_A, SHORT_B, SHORTS_STALE_WATCH_SECONDS } from '../shorts-pages.mjs';
 import { X_BROADCAST, X_FEED_POST, X_GIF_POST, X_LIVE, X_POST, X_TEXT_POST, mountXPlayer } from '../x-pages.mjs';
 import { XHS_L1, XHS_L2, XHS_L3, XHS_LATEST, XHS_N1, XHS_N2, XHS_N3, XHS_N4, XHS_PINNED, XHS_THEIRS, XHS_UID, XHS_V1 } from '../xhs-pages.mjs';
@@ -3138,6 +3139,131 @@ export async function clips(t) {
     `芒果TV页面上 TubeMuse 没有发出任何请求（只有页面自己取的视频）${mgPageReqs.length ? `：${[...new Set(mgPageReqs.map((r) => r.path))].join(', ')}` : ''}`,
   );
   await mg.close();
+  await panel.bringToFront();
+
+  // ───────────────────────── 得到：片段录制 ─────────────────────────
+  console.log('\n[得到：活动页说明要进直播间，不把宣传短片当直播；直播间没开播时照实说；开播后认得出，时长未知也能录、能按时间段截]');
+  const ddReqStart = requests.length;
+  const [dd] = await Promise.all([context.waitForEvent('page'), panel.evaluate((url) => /** @type {any} */ (globalThis).chrome.tabs.create({ url, active: true }), `${MOCK}${DEDAO_ACTIVITY}`)]);
+  dd.on('pageerror', (e) => consoleErrors.push(`dedao pageerror: ${e.message}`));
+  await dd.waitForLoadState('domcontentloaded');
+  await dd.evaluate(() => /** @type {any} */ (window).__promoReady);
+  await panel.bringToFront();
+  await panel.getByRole('tab', { name: '片段', exact: true }).click();
+  const backToDd = () =>
+    panel.evaluate(async () => {
+      const c = /** @type {any} */ (globalThis).chrome;
+      const [t] = (await c.tabs.query({})).filter((/** @type {any} */ x) => String(x.url).includes('/dedao/'));
+      await c.tabs.update(t.id, { active: true });
+    });
+  const ddClicks = () => dd.evaluate(() => /** @type {any} */ (window).__nativeClicks);
+  /** 这几页都是整页打开的，点击数各算各的：离开前核对一次 */
+  let ddClicked = 0;
+  const ddGo = async (/** @type {string} */ path) => {
+    ddClicked += await ddClicks();
+    await dd.goto(`${MOCK}${path}`);
+    await dd.evaluate(() => /** @type {any} */ (window).__ready);
+    await backToDd();
+  };
+  await backToDd();
+  await clipStatus.filter({ hasText: '不是得到的直播间' }).waitFor({ timeout: 10000 });
+  check(
+    (await panel.getByTestId('clip-unsupported').count()) === 0 && (await panel.getByTestId('clip-start').count()) === 0 && ((await clipStatus.textContent()) ?? '').includes('查看直播'),
+    `活动页上（${DEDAO_PROMO_SECONDS} 秒的宣传短片在放，播放器和直播间的同一种）：说明要点"查看直播"进直播间，宣传短片不当成能录的视频`,
+  );
+  await ddGo(`/dedao/live/detail?id=${DEDAO_LIVE.id}${DEDAO_LIVE.query}`);
+  await clipStatus.filter({ hasText: '还没开播' }).waitFor({ timeout: 10000 });
+  const ddTitle = async () => ((await panel.getByTestId('clip-title').textContent()) ?? '').trim();
+  check((await ddTitle()) === DEDAO_LIVE.title && (await panel.getByTestId('clip-start').count()) === 0, `直播间没开播：认得出是哪一场（"${await ddTitle()}"，读的是这场自己的标题行，页面标题只有站名），不能录的原因写的是还没开播`);
+  const ddWent = /** @type {{ duration: string, blob: boolean }} */ (await dd.evaluate(() => /** @type {any} */ (window).__goLive()));
+  await clipStatus.filter({ hasText: '可以开始录制' }).waitFor({ timeout: 10000 });
+  const ddPosition = await xPosition();
+  const ddNote = (await panel.getByTestId('clip-no-burn').textContent()) ?? '';
+  check(
+    ddWent.duration === 'Infinity' && ddWent.blob && !ddPosition.includes('/') && ((await panel.getByTestId('clip-tab').locator('dt').first().textContent()) ?? '') === '节目' && ddNote.includes('回放') && ddNote.includes('DRM') && ddNote.includes('认不出'),
+    `开播：时长是 ${ddWent.duration}，位置只写放到哪（${ddPosition.trim()}）；界面写明回放和视频课加密、录不了，广告认不出`,
+  );
+  await panel.getByTestId('clip-mode-range').click();
+  await panel.getByTestId('clip-start-at').fill('0:00.5');
+  await panel.getByTestId('clip-end-at').fill('0:02');
+  const [ddRangeDl] = await Promise.all([dd.waitForEvent('download', { timeout: 20000 }), panel.getByTestId('clip-start').click()]);
+  await panel.getByTestId('clip-ready').filter({ hasText: '已录到终点' }).waitFor({ timeout: 5000 });
+  check(/跨年演讲_00m00s-00m02s\.(mp4|webm)$/.test(ddRangeDl.suggestedFilename()), `按时间段截取不因为时长未知卡住：${ddRangeDl.suggestedFilename()}`);
+  await panel.getByRole('button', { name: '释放内存' }).click();
+
+  console.log('\n[得到：播放 / 暂停、Capture；自由录制到直播结束、播放器换成回放为止；片段记进清单]');
+  await playPauseWorks(dd, 'window.__main()', '得到');
+  await dd.evaluate(() => /** @type {any} */ (window).__main().play());
+  const ddShot = await capture();
+  const ddPng = await readPng(/** @type {string} */ (await ddShot.path()), dd);
+  check(ddPng.width === 640 && ddPng.height === 360 && ddPng.left[0] > 150 && ddPng.right[2] > 150, `Capture 截的是直播这一帧，按视频的真实尺寸：${ddShot.suggestedFilename()}（${ddPng.width}×${ddPng.height}）`);
+  await panel.getByRole('radio', { name: '自由录制' }).click();
+  await panel.getByTestId('clip-start').click();
+  await clipStatus.filter({ hasText: '正在录制' }).waitFor({ timeout: 10000 });
+  await dd.waitForTimeout(2500);
+  const [ddDl] = await Promise.all([dd.waitForEvent('download', { timeout: 10000 }), dd.evaluate(() => /** @type {any} */ (window).__endLive())]);
+  await panel.getByTestId('clip-ready').filter({ hasText: '例如直播结束、转成回放' }).waitFor({ timeout: 5000 });
+  const ddClip = await analyzeClip(dd, /** @type {string} */ (await ddDl.path()));
+  await panel.getByTestId('clip-log').filter({ hasText: ddDl.suggestedFilename() }).waitFor({ timeout: 5000 });
+  const ddLog = (await clipLog())[0];
+  check(ddClip.duration > 1.5 && ddClip.rms > 0.02, `直播结束、播放器换成回放：这一段到此为止并保存（${ddClip.duration.toFixed(1)} 秒，有声音），写明原因`);
+  check(
+    ddLog?.site === 'dedao' && ddLog.videoId === DEDAO_LIVE.id && ddLog.title === DEDAO_LIVE.title && ddLog.url === `${MOCK}/dedao/live/detail?id=${DEDAO_LIVE.id}` && ((await panel.getByTestId('clip-log').textContent()) ?? '').includes('得到 · '),
+    `"最近录过的片段"标出得到；链接只留直播 ID，来源标记去掉：${ddLog?.url}`,
+  );
+  await panel.getByRole('button', { name: '释放内存' }).click();
+
+  console.log('\n[得到：快进 / 后退；加密的回放录不了、截不了，说明原因]');
+  await ddGo(`/dedao/live/detail?id=${DEDAO_REPLAY.id}`);
+  await panel.getByTestId('clip-title').filter({ hasText: '何刚老师' }).waitFor({ timeout: 10000 });
+  await dd.evaluate(() => {
+    const v = /** @type {any} */ (window).__main();
+    v.pause();
+    v.currentTime = 12;
+  });
+  await dd.waitForFunction(() => !(/** @type {any} */ (window).__main().seeking), null, { timeout: 5000 });
+  await panel.getByTestId('clip-jump-step').selectOption('5');
+  await panel.getByTestId('clip-jump-back').click();
+  await dd.waitForFunction(() => Math.abs(/** @type {any} */ (window).__main().currentTime - 7) < 0.1, null, { timeout: 5000 });
+  await panel.getByTestId('clip-jump-forward').click();
+  await dd.waitForFunction(() => Math.abs(/** @type {any} */ (window).__main().currentTime - 12) < 0.1, null, { timeout: 5000 });
+  check((await dd.evaluate(() => /** @type {any} */ (window).__main().paused)) === true, '后退 5 秒、前进 5 秒：跳的是主播放器，停着的还停着');
+  await panel.getByTestId('clip-jump-step').selectOption('60');
+  const ddProtected = await dd.evaluate(() => /** @type {any} */ (window).__protect());
+  const ddSeq = await captureSeq();
+  await panel.getByTestId('clip-capture').click();
+  await panel.getByRole('alert').filter({ hasText: '浏览器不允许截图' }).waitFor({ timeout: 5000 });
+  await panel.getByTestId('clip-start').click();
+  await panel.getByRole('alert').filter({ hasText: '浏览器不允许录制' }).waitFor({ timeout: 5000 });
+  check(
+    ddProtected === true && (await captureSeq()) === ddSeq && (await panel.getByTestId('clip-live').count()) === 0 && ((await panel.locator('.clips').textContent()) ?? '').includes('直播回放和视频课'),
+    '加密的回放：不截图、不让开始录制，写明得到的回放和视频课都带保护、不绕过',
+  );
+
+  console.log('\n[得到：课节页认得出这一讲；换到下一讲（不重新加载）时这一段自动结束；只有音频的一讲照实说]');
+  await ddGo(`/dedao/course/article?id=${DEDAO_LESSON1.id}`);
+  await panel.getByTestId('clip-title').filter({ hasText: DEDAO_LESSON1.title }).waitFor({ timeout: 10000 });
+  await clipStatus.filter({ hasText: '可以开始录制' }).waitFor({ timeout: 10000 });
+  await panel.getByTestId('clip-start').click();
+  await clipStatus.filter({ hasText: '正在录制' }).waitFor({ timeout: 10000 });
+  await dd.waitForTimeout(1500);
+  const [ddSwitchDl] = await Promise.all([dd.waitForEvent('download', { timeout: 10000 }), dd.evaluate(() => /** @type {any} */ (window).__nextLesson())]);
+  await panel.getByTestId('clip-ready').filter({ hasText: '切到了别的视频' }).waitFor({ timeout: 5000 });
+  await panel.getByTestId('clip-log').filter({ hasText: ddSwitchDl.suggestedFilename() }).waitFor({ timeout: 5000 });
+  check((await clipLog())[0]?.videoId === DEDAO_LESSON1.id && ddSwitchDl.suggestedFilename().startsWith('公元1000年'), `换到下一讲时自动结束并保存，记在开录时那一讲名下：${ddSwitchDl.suggestedFilename()}`);
+  await panel.getByTestId('clip-title').filter({ hasText: DEDAO_LESSON2.title }).waitFor({ timeout: 10000 });
+  await panel.getByRole('button', { name: '释放内存' }).click();
+  await ddGo(`/dedao/course/article?id=${DEDAO_AUDIO_LESSON.id}`);
+  await clipStatus.filter({ hasText: '只有音频或文稿' }).waitFor({ timeout: 10000 });
+  check((await panel.getByTestId('clip-start').count()) === 0, '只有音频和文稿的一讲：写明没有画面可录');
+  ddClicked += await ddClicks();
+  check(ddClicked === 0, '全程没有点到得到自己的任何东西');
+  const ddPageReqs = requests.slice(ddReqStart).filter((r) => String(r.headers.referer ?? '').startsWith(`${MOCK}/dedao/`));
+  check(
+    ddPageReqs.every((r) => r.method === 'GET' && (r.path.startsWith('/dedao/') || r.path === '/favicon.ico')),
+    `得到页面上 TubeMuse 没有发出任何请求（只有页面自己取的视频）${ddPageReqs.length ? `：${[...new Set(ddPageReqs.map((r) => r.path))].join(', ')}` : ''}`,
+  );
+  await dd.close();
   await panel.bringToFront();
 
   // ───────────────────────── YouTube Shorts：片段录制 ─────────────────────────

@@ -27,6 +27,7 @@ import {
   iqiyiFreshSource,
   iqiyiTitle,
   isBiliPage,
+  isDedaoPage,
   isDouyinPage,
   isIgHomeUrl,
   isIgPage,
@@ -45,6 +46,7 @@ import {
   mp4TrackKinds,
   outputSize,
   parseBiliUrl,
+  parseDedaoUrl,
   parseDouyinUrl,
   parseIgPostUrl,
   mgtvAdStage,
@@ -2251,5 +2253,99 @@ describe('设置', () => {
     expect(DEFAULT_SETTINGS.clips).toEqual({ enabled: true, burnSubtitles: false, autoSave: true, maxMinutes: 10, jumpSec: 60, jumpUnit: 'min' });
     expect(mergeSettings({ subtitles: { enabled: false } }).clips).toEqual(DEFAULT_SETTINGS.clips);
     expect(mergeSettings({ clips: { burnSubtitles: true } }).clips).toEqual({ ...DEFAULT_SETTINGS.clips, burnSubtitles: true });
+  });
+});
+
+describe('得到网页版（www.dedao.cn）', () => {
+  // 2026-12-31 实测的长度：直播 ID 64 位、课节 ID 30 位，都是字母数字；这里的 ID 是编的
+  const LIVE = 'Lv2027'.padEnd(64, 'aB3');
+  const LESSON = 'Le1000'.padEnd(30, 'qW5');
+  const ROOM = `https://www.dedao.cn/live/detail?id=${LIVE}`;
+  const PAGE = `https://www.dedao.cn/course/article?id=${LESSON}`;
+  const record = {
+    id: 'clip_dedao',
+    videoId: LIVE,
+    title: '罗振宇2027“时间的朋友”跨年演讲',
+    mode: 'free',
+    start: 40,
+    end: 70,
+    durationSec: 30,
+    bytes: 3_800_000,
+    format: 'WebM（VP9 + Opus）',
+    fileName: '罗振宇2027“时间的朋友”跨年演讲_00m40s-01m10s.webm',
+    burned: false,
+    savedAt: 1_700_000_000_000,
+  };
+
+  it('判断站点：只认 www.dedao.cn 本身', () => {
+    for (const url of [ROOM, PAGE, 'https://www.dedao.cn/', 'https://www.dedao.cn/activity#/activity/index?aid=6b07cf83b6b0451d5549b611']) expect(isDedaoPage(url)).toBe(true);
+    for (const url of [`https://m.dedao.cn/live/detail?id=${LIVE}`, `https://dedao.cn/live/detail?id=${LIVE}`, `https://www.dedao.cn.evil.example/live/detail?id=${LIVE}`]) expect(isDedaoPage(url)).toBe(false);
+  });
+  it('直播间、课节页的网址 → ID 与规范链接：只留 id', () => {
+    expect(parseDedaoUrl(ROOM)).toEqual({ id: LIVE, url: ROOM, kind: 'live' });
+    expect(parseDedaoUrl(`https://www.dedao.cn/live/detail?from=home&id=${LIVE}&source=share#chat`)).toEqual({ id: LIVE, url: ROOM, kind: 'live' });
+    expect(parseDedaoUrl(`https://www.dedao.cn/live/detail/?id=${LIVE}`)).toEqual({ id: LIVE, url: ROOM, kind: 'live' });
+    expect(parseDedaoUrl(`${PAGE}&foo=1`)).toEqual({ id: LESSON, url: PAGE, kind: 'lesson' });
+  });
+  it('活动页、首页、课程目录、分享页、别的域名、写法不对的都不认', () => {
+    for (const url of [
+      'https://www.dedao.cn/',
+      'https://www.dedao.cn/activity#/activity/index?aid=6b07cf83b6b0451d5549b611&sceneType=h5',
+      `https://www.dedao.cn/activity?id=${LIVE}#/live/detail?id=${LIVE}`,
+      `https://www.dedao.cn/course/detail?id=${LESSON}`,
+      `https://www.dedao.cn/share/course/article?id=${LESSON}`,
+      `https://www.dedao.cn/ebook/detail?id=${LIVE}`,
+      'https://www.dedao.cn/live/detail',
+      'https://www.dedao.cn/live/detail?id=',
+      'https://www.dedao.cn/live/detail?id=abc',
+      `https://www.dedao.cn/live/detail?id=${LIVE.slice(0, 40)}%2F..%2F`,
+      'https://www.dedao.cn/constructor?id=' + LIVE,
+      `http://www.dedao.cn/live/detail?id=${LIVE}`,
+      `https://www.dedao.cn@evil.example/live/detail?id=${LIVE}`,
+      '不是网址',
+    ])
+      expect(parseDedaoUrl(url)).toBeUndefined();
+  });
+  it('标题：课节页去掉结尾的站名；全站通用的那一句（直播间、首页、刚换页时）为空', () => {
+    expect(titleFromDocumentTitle('公元1000年：宋代如何走出五代阴影？ - 得到APP', 'dedao')).toBe('公元1000年：宋代如何走出五代阴影？');
+    expect(titleFromDocumentTitle('(3) 导读 - 第一讲 - 得到APP', 'dedao')).toBe('导读 - 第一讲');
+    expect(titleFromDocumentTitle('得到APP - 知识就是力量，知识就在得到', 'dedao')).toBe('');
+    expect(titleFromDocumentTitle('得到APP', 'dedao')).toBe('');
+    expect(titleFromDocumentTitle('', 'dedao')).toBe('');
+    // 标题自己以"得到"开头的不误伤；别的站的规则不串
+    expect(titleFromDocumentTitle('得到一个好习惯的方法 - 得到APP', 'dedao')).toBe('得到一个好习惯的方法');
+    expect(titleFromDocumentTitle('导读 - 得到APP', 'mgtv')).toBe('导读 - 得到APP');
+  });
+  it('没有标题时文件名用 dedao-ID', () => {
+    expect(clipFileName(undefined, LESSON, 5, 15, 'mp4', 'dedao')).toBe(`dedao-${LESSON}_00m05s-00m15s.mp4`);
+  });
+  it('不能录的原因用人话说：不在直播间（告诉怎么进）/ 还没开播、只有音频的课', () => {
+    const away = clipUnavailable('dedao', { enabled: true, videoId: null, hasVideo: false });
+    expect(away).toContain('不是得到的直播间');
+    expect(away).toContain('查看直播');
+    const waiting = clipUnavailable('dedao', { enabled: true, videoId: LIVE, hasVideo: false });
+    expect(waiting).toContain('还没开播');
+    expect(waiting).toContain('只有音频或文稿');
+    expect(clipUnavailable('dedao', { enabled: true, videoId: LIVE, hasVideo: true })).toBeUndefined();
+  });
+  it('正在直播（时长 Infinity）：两种录法都不因时长卡住', () => {
+    const start: ClipStartContext = { site: 'dedao', enabled: true, videoId: LIVE, hasVideo: true, busy: false, duration: Number.POSITIVE_INFINITY, currentTime: 5000, ended: false, maxSec: 600 };
+    expect(checkClipStart({ mode: 'free' }, start)).toBeUndefined();
+    expect(checkClipStart({ mode: 'range', start: 4990, end: 5020 }, start)).toBeUndefined();
+  });
+  it('录制记录：ID 与链接对得上才收，链接规范化；回到这场直播（这节课）用记录里的链接，没有链接时回首页', () => {
+    const raw = { ...record, url: `${ROOM}&from=home`, site: 'youtube' };
+    expect(sanitizeClipRecord(raw, 'dedao')).toEqual({ ...record, site: 'dedao', url: ROOM });
+    expect(sanitizeClipRecord({ ...raw, url: PAGE }, 'dedao')).toBeNull();
+    expect(sanitizeClipRecord({ ...raw, url: `https://evil.example/live/detail?id=${LIVE}` }, 'dedao')).toBeNull();
+    expect(sanitizeClipRecord({ ...raw, url: undefined }, 'dedao')).toBeNull();
+    expect(sanitizeClipRecord(raw, 'mgtv')).toBeNull();
+    expect(clipWatchUrl({ site: 'dedao', videoId: LIVE, url: ROOM, start: 40 })).toBe(ROOM);
+    expect(clipWatchUrl({ site: 'dedao', videoId: LIVE, start: 40 })).toBe('https://www.dedao.cn/');
+  });
+  it('后台：得到的片段存进本地，带上站点和链接', async () => {
+    const ctx = { kv: memoryKV(), locker: memoryLocker() } as unknown as AppContext;
+    const saved = await recordSavedClip(ctx, { ...record, url: `${ROOM}&from=home` }, 'dedao');
+    expect(saved).toMatchObject({ site: 'dedao', videoId: LIVE, url: ROOM });
   });
 });

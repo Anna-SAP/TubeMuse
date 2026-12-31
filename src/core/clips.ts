@@ -3,7 +3,7 @@
 // 录制本身（画布、MediaRecorder、保存）在 content/clipper.ts；侧边栏"片段"页只经消息控制它。
 
 import { CLIPS, DEFAULT_SETTINGS } from '../config/defaults';
-import { BILI_PAGES, DOUYIN_PAGES, IG_PAGES, IQIYI_PAGES, KUBB_PAGES, MGTV_PAGES, QQ_PAGES, XHS_PAGES, X_PAGES, YOUKU_PAGES } from '../config/endpoints';
+import { BILI_PAGES, DEDAO_PAGES, DOUYIN_PAGES, IG_PAGES, IQIYI_PAGES, KUBB_PAGES, MGTV_PAGES, QQ_PAGES, XHS_PAGES, X_PAGES, YOUKU_PAGES } from '../config/endpoints';
 import { videoIdFromUrl } from './watch';
 import type { XQualityNote } from './x-quality';
 import { canonicalXhsUrl, isXhsId } from './xhs';
@@ -17,9 +17,10 @@ export type ClipMode = 'free' | 'range';
  * B 站网页版主播放器里的视频（2026-11-11 新增，见 DECISIONS §64）、优酷播放页里的视频（2026-11-18 新增，见 DECISIONS §89）、
  * 腾讯视频（v.qq.com）播放页里的视频（2026-12-02 新增，见 DECISIONS §95；站点写作 'qq'）、
  * 爱奇艺（www.iqiyi.com）播放页里的视频（2026-12-12 新增，见 DECISIONS §107）、
- * 芒果TV（www.mgtv.com）播放页里的视频（2026-12-28 新增，见 DECISIONS §153）
+ * 芒果TV（www.mgtv.com）播放页里的视频（2026-12-28 新增，见 DECISIONS §153）；
+ * 得到（www.dedao.cn）网页直播间里的直播（2026-12-31 新增，见 DECISIONS §163；直播回放和视频课带版权保护，认得出、录不了）
  */
-export type ClipSite = 'youtube' | 'xhs' | 'x' | 'kubb' | 'ig' | 'douyin' | 'bilibili' | 'youku' | 'qq' | 'iqiyi' | 'mgtv';
+export type ClipSite = 'youtube' | 'xhs' | 'x' | 'kubb' | 'ig' | 'douyin' | 'bilibili' | 'youku' | 'qq' | 'iqiyi' | 'mgtv' | 'dedao';
 
 /** 侧边栏 → 内容脚本、内容脚本 → 侧边栏 / 后台 的消息类型 */
 export const CLIP_MSG = {
@@ -282,8 +283,18 @@ function mgtvTitle(title: string): string {
 }
 
 /**
+ * 得到的页面标题 → 标题（2026-12-31 实测）：课节页是"<这一讲的名字> - 得到APP"；直播间、首页和刚换页的那几秒是全站通用的
+ * "得到APP - 知识就是力量，知识就在得到"，说明不了是哪一场，返回空——直播间的标题由录制脚本读页面上这场直播自己的标题行。
+ */
+function dedaoTitle(title: string): string {
+  const t = title.trim();
+  if (/^得到(?:APP)?(?:\s|-|$)/i.test(t)) return '';
+  return t.replace(/\s*-\s*得到APP$/i, '').trim();
+}
+
+/**
  * 页面标题 → 视频标题：去掉开头的通知数"(12) "与结尾的" - YouTube"（小红书：" - 小红书" / " - rednote"；X 见 xPostTitle；酷播见 kubbTitle；B 站见 biliTitle；优酷见 youkuTitle；腾讯视频见 qqTitle；
- * 爱奇艺见 iqiyiDocTitle——它的电视剧页面标题里没有第几集，录制脚本用的是 iqiyiTitle；芒果TV见 mgtvTitle）。
+ * 爱奇艺见 iqiyiDocTitle——它的电视剧页面标题里没有第几集，录制脚本用的是 iqiyiTitle；芒果TV见 mgtvTitle；得到见 dedaoTitle）。
  * Instagram 首页的页面标题只是"Instagram"，说明不了是哪条帖子：不用（标题来自帖子本身，见 feedPostTitle）。
  * 抖音的页面标题在划到下一条视频时不更新（2026-11-10 实测），会张冠李戴：也不用，标题来自当前这条视频上的作者和描述。
  */
@@ -297,6 +308,7 @@ export function titleFromDocumentTitle(docTitle: string, site: ClipSite = 'youtu
   if (site === 'qq') return qqTitle(title);
   if (site === 'iqiyi') return iqiyiDocTitle(title);
   if (site === 'mgtv') return mgtvTitle(title);
+  if (site === 'dedao') return dedaoTitle(title);
   return title.replace(site === 'xhs' ? /\s*[-–—]\s*(?:小红书|rednote)\s*$/i : /\s*[-–—]\s*YouTube\s*$/i, '').trim();
 }
 
@@ -477,7 +489,7 @@ export function isXProfileUrl(url: string): boolean {
 }
 
 /**
- * X 直播/回放页上，正在录的视频是不是被播放器换掉了：网址还是这一场，但录的 <video> 已经不在页面上，或者它换了片源
+ * X 直播/回放页、得到直播间里，正在录的视频是不是被播放器换掉了：网址还是这一场，但录的 <video> 已经不在页面上，或者它换了片源
  * （开录之后片源的地址变了：例如直播结束、同一个 <video> 改放回放）。接着录下去就是另一段内容，所以到此为止、照实说。
  * recordedSrc：第一次真正录到画面时的片源；还没录到时不比（点开始时片源可能还没装上）。
  */
@@ -925,6 +937,42 @@ export function mgtvAdStage(s: MgtvAdStageView): boolean {
   return s.shown && (s.hasVideo || (!s.empty && !s.countdown));
 }
 
+// ── 得到的直播间和课节页 ──
+
+/**
+ * 得到网页版里带播放器的页面（2026-12-31 实测），都是一般的路径，不是活动页那种 #/ 路由：
+ * - live：直播间 /live/detail?id=<直播ID>。预告、直播中、回放是同一个网址，ID 实测 64 位字母数字；
+ * - lesson：课节页 /course/article?id=<课节ID>（视频课的一讲；音频、文稿的也是这个网址），ID 实测 30 位。换到下一讲时网址换成那一讲的，页面不重新加载。
+ */
+export type DedaoPageKind = 'live' | 'lesson';
+const DEDAO_PATHS: Record<string, DedaoPageKind> = { 'live/detail': 'live', 'course/article': 'lesson' };
+const DEDAO_ID = /^[A-Za-z0-9]{16,100}$/;
+
+/** 这个网址是不是得到网页版（www.dedao.cn；录制脚本靠它判断自己在哪个站） */
+export function isDedaoPage(url: string): boolean {
+  return DEDAO_PAGES.some((p) => url.startsWith(p));
+}
+
+/**
+ * 得到的直播间、课节页网址 → ID 与规范链接（见 DedaoPageKind）。规范链接只留 id，来源标记等别的参数都去掉。
+ * 首页、课程目录（/course/detail）、活动页（/activity#/…）、分享页（/share/…）、电子书等别的页面返回 undefined。
+ */
+export function parseDedaoUrl(url: string): { id: string; url: string; kind: DedaoPageKind } | undefined {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return undefined;
+  }
+  const full = u.origin + u.pathname;
+  const prefix = DEDAO_PAGES.find((p) => full.startsWith(p));
+  if (!prefix) return undefined;
+  const path = full.slice(prefix.length).replace(/\/$/, '');
+  const kind = Object.hasOwn(DEDAO_PATHS, path) ? DEDAO_PATHS[path] : undefined;
+  const id = u.searchParams.get('id');
+  return kind && id && DEDAO_ID.test(id) ? { id, url: `${prefix}${path}?id=${id}`, kind } : undefined;
+}
+
 // ── 酷播的播放页 ──
 
 const KUBB_ID = /^[A-Za-z0-9_-]{6,24}$/;
@@ -1043,6 +1091,10 @@ const CLIP_UNAVAILABLE_TEXT: Record<ClipSite, { noPage: string; noVideo: string 
   qq: { noPage: '这个页面不是腾讯视频的播放页：点开一集、一部影片或一个视频再录', noVideo: '没找到播放器里的视频，等正片的画面出来后再试' },
   iqiyi: { noPage: '这个页面不是爱奇艺的播放页：点开一集、一期节目或一部影片再录', noVideo: '没找到播放器里的视频，等画面出来后再试' },
   mgtv: { noPage: '这个页面不是芒果TV的播放页：点开一集、一期节目或一部影片再录', noVideo: '没找到播放器里的视频，等正片的画面出来后再试' },
+  dedao: {
+    noPage: '这个页面不是得到的直播间：从得到首页的"精彩直播"点"查看直播"，进到网页直播间再录（活动页、课程目录上没有能录的播放器）',
+    noVideo: '没找到播放器里的视频：还没开播的等开播，页面上写着"请刷新试试"的先刷新一下页面；只有音频或文稿的课没有画面，录不了',
+  },
 };
 
 /** X 的直播/回放页上还没有视频（刚打开、还没载入，或这一场看不了） */
@@ -1464,7 +1516,7 @@ export interface ClipSample {
   duration?: number;
 }
 
-/** video-replaced：X 的直播/回放页上，网址没变、播放器换掉了正在录的视频（见 xBroadcastReplaced） */
+/** video-replaced：X 的直播/回放页、得到的直播间里，网址没变、播放器换掉了正在录的视频（见 xBroadcastReplaced） */
 export type ClipStopReason = 'user' | 'video-changed' | 'video-replaced' | 'max-duration' | 'max-bytes' | 'range-end' | 'ended' | 'error';
 export type ClipWaitReason = 'user' | 'ad' | 'hidden' | 'seeking' | 'paused' | 'before-range' | 'outside-range';
 export type ClipDecision = { kind: 'record' } | { kind: 'wait'; why: ClipWaitReason } | { kind: 'stop'; reason: ClipStopReason };
@@ -1625,7 +1677,7 @@ export interface ReadyClipInfo {
 
 export interface ClipTabState {
   site: ClipSite;
-  /** YouTube 的视频 ID、小红书的笔记 ID、X 的帖子 ID、酷播的影片 ID（剧集带分集 ID）、Instagram 的帖子短码、抖音的视频 ID、B 站的 BV 号 / ep 号（见 parseBiliUrl）、优酷的视频 ID（见 parseYoukuUrl）、腾讯视频的视频 ID（见 parseQqUrl）、爱奇艺的视频 ID（见 parseIqiyiUrl），或芒果TV的视频 ID（见 parseMgtvUrl） */
+  /** YouTube 的视频 ID、小红书的笔记 ID、X 的帖子 ID、酷播的影片 ID（剧集带分集 ID）、Instagram 的帖子短码、抖音的视频 ID、B 站的 BV 号 / ep 号（见 parseBiliUrl）、优酷的视频 ID（见 parseYoukuUrl）、腾讯视频的视频 ID（见 parseQqUrl）、爱奇艺的视频 ID（见 parseIqiyiUrl）、芒果TV的视频 ID（见 parseMgtvUrl），或得到的直播 ID / 课节 ID（见 parseDedaoUrl） */
   videoId: string | null;
   /** 视频标题（来自页面标题；X、Instagram 首页信息流上来自这条帖子的作者名和正文；爱奇艺来自页面声明的关键词，见 iqiyiTitle），只用来显示和起文件名 */
   title?: string;
@@ -1661,9 +1713,9 @@ export interface ClipTabState {
 
 export interface ClipRecord {
   id: string;
-  /** 小红书的记录带 'xhs'，X 的带 'x'，酷播的带 'kubb'，Instagram 的带 'ig'，抖音的带 'douyin'，B 站的带 'bilibili'，优酷的带 'youku'，腾讯视频的带 'qq'，爱奇艺的带 'iqiyi'，芒果TV的带 'mgtv'；没有这一项的是 YouTube（2026-11-04 之前的记录都是） */
+  /** 小红书的记录带 'xhs'，X 的带 'x'，酷播的带 'kubb'，Instagram 的带 'ig'，抖音的带 'douyin'，B 站的带 'bilibili'，优酷的带 'youku'，腾讯视频的带 'qq'，爱奇艺的带 'iqiyi'，芒果TV的带 'mgtv'，得到的带 'dedao'；没有这一项的是 YouTube（2026-11-04 之前的记录都是） */
   site?: ClipSite;
-  /** YouTube 的视频 ID、小红书的笔记 ID、X 的帖子 ID 或直播 ID、酷播的影片 ID（剧集是"影片ID.分集ID"）、Instagram 的帖子短码、抖音的视频 ID、B 站的 BV 号 / ep 号（见 parseBiliUrl）、优酷的视频 ID（见 parseYoukuUrl）、腾讯视频的视频 ID（见 parseQqUrl）、爱奇艺的视频 ID（见 parseIqiyiUrl），或芒果TV的视频 ID（见 parseMgtvUrl） */
+  /** YouTube 的视频 ID、小红书的笔记 ID、X 的帖子 ID 或直播 ID、酷播的影片 ID（剧集是"影片ID.分集ID"）、Instagram 的帖子短码、抖音的视频 ID、B 站的 BV 号 / ep 号（见 parseBiliUrl）、优酷的视频 ID（见 parseYoukuUrl）、腾讯视频的视频 ID（见 parseQqUrl）、爱奇艺的视频 ID（见 parseIqiyiUrl）、芒果TV的视频 ID（见 parseMgtvUrl），或得到的直播 ID / 课节 ID（见 parseDedaoUrl） */
   videoId: string;
   /**
    * 小红书：笔记链接（只留站点、路径与 xsec_token / xsec_source，从外面打开笔记要带 xsec_token）；
@@ -1673,7 +1725,8 @@ export interface ClipRecord {
    * 优酷：播放页链接（parseYoukuUrl 的规范链接，不带节目 ID 和来源标记）；
    * 腾讯视频：播放页链接（parseQqUrl 的规范链接，不带查询参数）；
    * 爱奇艺：播放页链接（parseIqiyiUrl 的规范链接，不带查询参数）；
-   * 芒果TV：播放页链接（parseMgtvUrl 的规范链接，不带查询参数）
+   * 芒果TV：播放页链接（parseMgtvUrl 的规范链接，不带查询参数）；
+   * 得到：直播间或课节页的链接（parseDedaoUrl 的规范链接，只留 id）
    */
   url?: string;
   title?: string;
@@ -1692,12 +1745,12 @@ export interface ClipRecord {
 
 const VIDEO_ID = /^[A-Za-z0-9_-]{6,20}$/;
 
-/** 除 YouTube 以外的站（小红书、X、酷播、Instagram、抖音、B 站、优酷、腾讯视频、爱奇艺、芒果TV）的记录要带回到原处的链接：规范化后的链接；与这条记录的 ID 对不上时 null。YouTube 不带（undefined） */
+/** 除 YouTube 以外的站（小红书、X、酷播、Instagram、抖音、B 站、优酷、腾讯视频、爱奇艺、芒果TV、得到）的记录要带回到原处的链接：规范化后的链接；与这条记录的 ID 对不上时 null。YouTube 不带（undefined） */
 function clipSourceUrl(site: ClipSite, raw: unknown, id: string | null): string | null | undefined {
   if (site === 'youtube') return undefined;
   if (typeof raw !== 'string') return null;
   if (site !== 'xhs') {
-    const page = { x: parseXItemUrl, kubb: parseKubbPlayUrl, ig: parseIgPostUrl, douyin: parseDouyinUrl, bilibili: parseBiliUrl, youku: parseYoukuUrl, qq: parseQqUrl, iqiyi: parseIqiyiUrl, mgtv: parseMgtvUrl }[site](raw);
+    const page = { x: parseXItemUrl, kubb: parseKubbPlayUrl, ig: parseIgPostUrl, douyin: parseDouyinUrl, bilibili: parseBiliUrl, youku: parseYoukuUrl, qq: parseQqUrl, iqiyi: parseIqiyiUrl, mgtv: parseMgtvUrl, dedao: parseDedaoUrl }[site](raw);
     return page?.id === id ? page.url : null;
   }
   const note = canonicalXhsUrl(raw);
@@ -1714,7 +1767,7 @@ export function sanitizeClipRecord(raw: unknown, site: ClipSite = 'youtube'): Cl
   const num = (v: unknown, max: number) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= max ? v : null);
   const str = (v: unknown, max: number) => (typeof v === 'string' && v.length > 0 ? v.slice(0, max) : null);
   const id = str(r.id, 64);
-  // X 的帖子 ID、酷播的影片 ID、Instagram 的帖子短码、抖音的视频 ID、B 站的 BV 号 / ep 号、优酷的视频 ID、腾讯视频的视频 ID、爱奇艺的视频 ID、芒果TV的视频 ID 由下面的链接核对（只能是从链接里解析出来的那个）
+  // X 的帖子 ID、酷播的影片 ID、Instagram 的帖子短码、抖音的视频 ID、B 站的 BV 号 / ep 号、优酷的视频 ID、腾讯视频的视频 ID、爱奇艺的视频 ID、芒果TV的视频 ID、得到的直播 ID / 课节 ID 由下面的链接核对（只能是从链接里解析出来的那个）
   const idFromUrl = site !== 'youtube' && site !== 'xhs';
   const videoId = typeof r.videoId === 'string' && (site === 'xhs' ? isXhsId(r.videoId) : idFromUrl || VIDEO_ID.test(r.videoId)) ? r.videoId : null;
   const sourceUrl = clipSourceUrl(site, r.url, videoId);
@@ -1753,7 +1806,7 @@ export function addClipRecord(log: ClipRecord[], rec: ClipRecord, max: number = 
   return [rec, ...log.filter((r) => r.id !== rec.id)].slice(0, max);
 }
 
-/** 回到视频里这一段的地址；小红书、X、酷播、Instagram、抖音、B 站、优酷、腾讯视频、爱奇艺、芒果TV的记录不带时间，回到这篇笔记、这条帖子、这部影片（这一集）或这个视频 */
+/** 回到视频里这一段的地址；小红书、X、酷播、Instagram、抖音、B 站、优酷、腾讯视频、爱奇艺、芒果TV、得到的记录不带时间，回到这篇笔记、这条帖子、这部影片（这一集）、这场直播（这节课）或这个视频 */
 export function clipWatchUrl(r: Pick<ClipRecord, 'videoId' | 'start' | 'site' | 'url'>): string {
   if (r.site === 'xhs') return r.url ?? `${XHS_PAGES[0]}explore/${encodeURIComponent(r.videoId)}`;
   if (r.site === 'x') return r.url ?? `${X_PAGES[0]}i/${isXBroadcastId(r.videoId) ? 'broadcasts' : 'status'}/${encodeURIComponent(r.videoId)}`;
@@ -1768,6 +1821,8 @@ export function clipWatchUrl(r: Pick<ClipRecord, 'videoId' | 'start' | 'site' | 
   if (r.site === 'iqiyi') return r.url ?? `${IQIYI_PAGES[0]}v_${encodeURIComponent(r.videoId)}.html`;
   // 芒果TV的网址里另有专辑 ID，光凭视频 ID 拼不出来；记录都带着链接，万一没有，回到芒果TV首页
   if (r.site === 'mgtv') return r.url ?? MGTV_PAGES[0]!;
+  // 得到的直播间和课节页是两种网址，光凭 ID 分不出是哪种；记录都带着链接，万一没有，回到得到首页
+  if (r.site === 'dedao') return r.url ?? DEDAO_PAGES[0]!;
   if (r.site === 'kubb') {
     const [show = '', episode] = r.videoId.split('.');
     return r.url ?? `${KUBB_PAGES[0]}play/${encodeURIComponent(show)}${episode ? `?id=${encodeURIComponent(episode)}` : ''}`;

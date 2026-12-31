@@ -78,6 +78,7 @@ describe('时间与链接', () => {
       ['qq', 'https://v.qq.com/x/page/l337688rq29.html'],
       ['iqiyi', 'https://www.iqiyi.com/v_1hgyraojqjc.html'],
       ['mgtv', 'https://www.mgtv.com/b/801520/24931282.html'],
+      ['dedao', `https://www.dedao.cn/live/detail?id=${'Lv2027'.padEnd(64, 'aB3')}`],
     ];
     for (const [site, url] of links) {
       const link = museLink({ site, videoId: 'x', url, position: 42 });
@@ -135,6 +136,13 @@ describe('这条视频 / 帖子的规范链接', () => {
     expect(museItem('qq', 'https://v.qq.com/x/cover/mzc002008uqklqb.html')).toBeUndefined();
     expect(museItem('qq', 'https://v.qq.com/channel/tv')).toBeUndefined();
     expect(museItem('qq', 'https://film.qq.com/')).toBeUndefined();
+  });
+
+  it('得到：沿用片段录制的规范链接——只留 id；活动页认不出是哪一场', () => {
+    const id = 'Lv2027'.padEnd(64, 'aB3');
+    expect(museItem('dedao', `https://www.dedao.cn/live/detail?id=${id}&from=home`)).toMatchObject({ id, url: `https://www.dedao.cn/live/detail?id=${id}` });
+    expect(museItem('dedao', 'https://www.dedao.cn/activity#/activity/index?aid=6b07cf83b6b0451d5549b611')).toBeUndefined();
+    expect(museUnavailable('dedao', { videoId: null, feed: false, hasVideo: false })).toContain('不是得到的直播间');
   });
 
   it('芒果TV：沿用片段录制的规范链接——来源标记去掉；首页认不出是哪个视频', () => {

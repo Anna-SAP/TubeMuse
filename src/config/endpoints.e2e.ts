@@ -80,6 +80,9 @@ export const IQIYI_PAGES: readonly string[] = ['https://www.iqiyi.com/', `${MOCK
 /** e2e：本机 mock 的 /mgtv/ 下是仿芒果TV网页版的页面（播放页是 /mgtv/b/<专辑ID>/<视频ID>.html） */
 export const MGTV_PAGES: readonly string[] = ['https://www.mgtv.com/', `${MOCK}/mgtv/`];
 
+/** e2e：本机 mock 的 /dedao/ 下是仿得到网页版的页面（直播间是 /dedao/live/detail?id=<直播ID>，课节是 /dedao/course/article?id=<课节ID>） */
+export const DEDAO_PAGES: readonly string[] = ['https://www.dedao.cn/', `${MOCK}/dedao/`];
+
 /** e2e：本机 mock 的 /suno/ 下是仿 Suno 网页版的页面（底部播放条照 2026-12-05 实测的结构写；歌曲页是 /suno/song/<歌曲 ID>） */
 export const SUNO_PAGES: readonly string[] = ['https://suno.com/', `${MOCK}/suno/`];
 export const SUNO_SONG_BASE = `${MOCK}/suno/song/`;
