@@ -13,7 +13,7 @@ import { QQ_AD_SECONDS, QQ_COVER, QQ_EP16, QQ_EP2, QQ_PREVIEW_SECONDS } from '..
 import { IQIYI_AD_SECONDS, IQIYI_EP1, IQIYI_EP2, IQIYI_PAUSE_AD_SECONDS, IQIYI_PREVIEW_SECONDS } from '../iqiyi-pages.mjs';
 import { MGTV_ALBUM, MGTV_EP1, MGTV_EP2, MGTV_MID_AD_SECONDS, MGTV_PREVIEW_SECONDS } from '../mgtv-pages.mjs';
 import { SHORT_A, SHORT_B, SHORTS_STALE_WATCH_SECONDS } from '../shorts-pages.mjs';
-import { X_BROADCAST, X_FEED_POST, X_GIF_POST, X_LIVE, X_POST, X_TEXT_POST } from '../x-pages.mjs';
+import { X_BROADCAST, X_FEED_POST, X_GIF_POST, X_LIVE, X_POST, X_TEXT_POST, mountXPlayer } from '../x-pages.mjs';
 import { XHS_L1, XHS_L2, XHS_L3, XHS_LATEST, XHS_N1, XHS_N2, XHS_N3, XHS_N4, XHS_PINNED, XHS_THEIRS, XHS_UID, XHS_V1 } from '../xhs-pages.mjs';
 
 /** @param {import('../harness.mjs').Harness} t */
@@ -1652,6 +1652,8 @@ export async function clips(t) {
   check(xPng.signature === '89504e470d0a1a0a' && xPng.depth === 8 && xPng.width === 720 && xPng.height === 1280, `按视频的真实尺寸存，不是页面上显示的 286×508：${xPng.width}×${xPng.height}`);
   check(xPng.left[0] > 150 && xPng.left[2] < 90 && xPng.right[2] > 150 && xPng.right[0] < 90, `存下的是主帖视频的这一帧，左红右蓝，不是黑帧（左 ${xPng.left.join(',')}，右 ${xPng.right.join(',')}）`);
   check(((await panel.getByTestId('clip-capture-saved').textContent()) ?? '').includes('720×1280'), '侧边栏写明文件名和实际尺寸');
+  const xNoMenuNote = (await panel.getByTestId('clip-capture-quality').allTextContents()).join('|');
+  check(xNoMenuNote.includes('未能切到最高档') && xNoMenuNote.includes('720×1280') && xNoMenuNote.includes('没能从 X 播放器的设置里读到清晰度列表'), `这个页面上找不到播放器的齿轮：照现在的画面截，写明未能切到最高档和实际尺寸（${xNoMenuNote}）`);
   await panel.getByTestId('clip-capture-saved').filter({ hasText: '也已放进剪贴板' }).waitFor({ timeout: 10000 });
   const xPasted = await pasteImage();
   check(
@@ -1779,6 +1781,115 @@ export async function clips(t) {
   check(
     replayShot.suggestedFilename().startsWith('Nimdzi - Live session Vibe Coding for Localization_00-00-0') && replayPng.width === 720 && replayPng.height === 1280 && replayPng.left[0] > 150 && replayPng.right[2] > 150,
     `回放页上 Capture：${replayShot.suggestedFilename()}（${replayPng.width}×${replayPng.height}）`,
+  );
+
+  // 用户 2026-12-31 要求（DECISIONS §162）
+  console.log('\n[X：Capture 先把播放器的 Quality 切到最高档再截，截完恢复档位和播放状态；只点齿轮、Quality 和那一档]');
+  /** 三档：180p、360p、720p @type {[number, number][]} */
+  const xLevels = [[320, 180], [640, 360], [1280, 720]];
+  /** @typedef {{ quality: string, width: number, height: number, paused: boolean, time: number, src: string, menus: number, clicks: string[] }} XPlayerState */
+  const xState = () => /** @type {Promise<XPlayerState>} */ (xPage.evaluate(() => /** @type {any} */ (window).__xState()));
+  const qualityNote = async () => (await panel.getByTestId('clip-capture-quality').allTextContents()).join('|');
+  /** 截一张，等侧边栏写明存好了；档位恢复是在截到之前做完的，再等一会儿让菜单收起 */
+  const xCapture = async () => {
+    const before = await xState();
+    const d = await capture();
+    await panel.getByTestId('clip-capture-saved').filter({ hasText: d.suggestedFilename() }).waitFor({ timeout: 10000 });
+    const png = await readPng(/** @type {string} */ (await d.path()), xPage);
+    await xPage.waitForTimeout(400);
+    return { before, png, after: await xState(), note: await qualityNote(), name: d.suggestedFilename() };
+  };
+  const redBlue = (/** @type {Awaited<ReturnType<typeof readPng>>} */ png) => png.left[0] > 150 && png.left[2] < 90 && png.right[2] > 150 && png.right[0] < 90;
+  const switchClicks = (/** @type {string} */ shown, /** @type {string} */ back) => ['Settings', `Quality${shown}`, '720p', 'Settings', 'Quality720p', back].join(' > ');
+
+  await openReplay();
+  await xPage.evaluate(mountXPlayer, { selector: '#broadcast video', levels: xLevels, auto: 1 });
+  await xPage.evaluate(`(() => { const v = ${broadcastVideo}; v.currentTime = 1; return new Promise((r) => v.addEventListener('seeked', r, { once: true })); })()`);
+  const xq1 = await xCapture();
+  check(
+    xq1.before.width === 640 && xq1.before.height === 360 && xq1.png.width === 1280 && xq1.png.height === 720 && redBlue(xq1.png),
+    `回放页，暂停着，Auto 正放 360p：截下来的是最高档（播放器里 ${xq1.before.width}×${xq1.before.height}，PNG ${xq1.png.width}×${xq1.png.height}）`,
+  );
+  check(
+    xq1.after.quality === 'Auto' && xq1.after.paused && xq1.after.time === xq1.before.time && xq1.after.src === xq1.before.src && xq1.after.menus === 0 && xq1.note === '',
+    `截完 Quality 恢复成 Auto，仍然暂停在原来那一刻，菜单关上了，没有多余的提示（${JSON.stringify(xq1.after)}）`,
+  );
+  check(xq1.name.includes('_00-00-01-000_'), `暂停着时截的就是停着的那一帧：${xq1.name}`);
+  check(xq1.after.clicks.join(' > ') === switchClicks('Auto (360p)', 'Auto'), `只点了齿轮、Quality 和档位：${xq1.after.clicks.join(' > ')}`);
+
+  await xPage.evaluate(() => /** @type {any} */ (window).__xChoose('720p'));
+  await xPage.waitForTimeout(800);
+  await xPage.evaluate(`(() => { const v = ${broadcastVideo}; v.currentTime = 1.5; return new Promise((r) => v.addEventListener('seeked', r, { once: true })); })()`);
+  const xq2 = await xCapture();
+  check(
+    xq2.png.width === 1280 && xq2.after.quality === '720p' && xq2.after.clicks.length === 0 && xq2.note === '',
+    `你自己选了最高档：直接截，不打开任何菜单，也不动你的选择（${xq2.png.width}×${xq2.png.height}，点击 ${xq2.after.clicks.length} 次）`,
+  );
+
+  await openReplay();
+  await xPage.evaluate(mountXPlayer, { selector: '#broadcast video', levels: xLevels, auto: 2 });
+  const xq3 = await xCapture();
+  check(
+    xq3.png.width === 1280 && xq3.after.quality === 'Auto' && xq3.after.clicks.join(' > ') === 'Settings > QualityAuto (720p) > Settings' && xq3.note === '',
+    `第一次截这个视频、它已经在最高档：看一眼列表就关上，不切档（${xq3.after.clicks.join(' > ')}）`,
+  );
+
+  await openReplay();
+  await xPage.evaluate(mountXPlayer, { selector: '#broadcast video', levels: xLevels, auto: 1, stuck: true });
+  const xq4 = await xCapture();
+  check(
+    xq4.png.width === 640 && xq4.png.height === 360 && xq4.note.includes('未能切到最高档') && xq4.note.includes('640×360') && xq4.note.includes('720p') && xq4.after.quality === 'Auto',
+    `选了最高档画面却没升上去：到时间就按实际的画面截，不放大，写明未能切到最高档和实际尺寸，档位照样恢复（${xq4.note}）`,
+  );
+
+  await openReplay();
+  await xPage.evaluate(mountXPlayer, { selector: '#broadcast video', levels: xLevels, auto: 1, noQuality: true });
+  const xq5 = await xCapture();
+  check(
+    xq5.png.width === 640 && xq5.note.includes('未能切到最高档') && xq5.after.menus === 0 && xq5.after.clicks.every((c) => c === 'Settings'),
+    `菜单里没有 Quality：关上菜单照实截，不点别的项（${xq5.after.clicks.join(' > ')}）`,
+  );
+
+  // 帖子页、全屏视图、首页：在放的时候齿轮不在页面上
+  await xPage.goto(`${MOCK}/xpage/home`);
+  await xPage.evaluate(() => /** @type {any} */ (window).__openPost());
+  await clipStatus.filter({ hasText: '可以开始录制' }).waitFor({ timeout: 10000 });
+  await xPage.evaluate(mountXPlayer, { selector: '#main video', levels: xLevels, auto: 1, hoverOnly: true });
+  await xPage.evaluate(() => /** @type {any} */ (window).__xChoose('180p'));
+  await xPage.waitForTimeout(800);
+  await onXVideos('main.currentTime = 0.5; return main.play();');
+  await xPage.waitForFunction(() => /** @type {HTMLVideoElement} */ (document.querySelector('#main video')).videoWidth === 320 && !document.querySelector('#main [role="slider"]'), null, { timeout: 5000 });
+  const xq6 = await xCapture();
+  check(
+    xq6.before.width === 320 && !xq6.before.paused && xq6.png.width === 1280 && xq6.png.height === 720 && redBlue(xq6.png),
+    `帖子页，正在放，你选的是 180p，齿轮不在页面上：照样切到最高档再截（${xq6.before.width}×${xq6.before.height} → ${xq6.png.width}×${xq6.png.height}）`,
+  );
+  check(!xq6.after.paused && xq6.after.quality === '180p', `截完恢复成你选的 180p，继续播放（${JSON.stringify(xq6.after)}）`);
+  check(xq6.after.clicks.join(' > ') === switchClicks('180p', '180p'), `没有点到转帖、分享、更多：${xq6.after.clicks.join(' > ')}`);
+  const xLate = (await panel.getByTestId('clip-capture-late').allTextContents()).join('');
+  check(xLate.includes('切清晰度要等一会儿') && /晚了 \d+\.\d 秒/.test(xLate), `正在放的画面晚了多少照实写：${xLate}`);
+
+  await xPage.goto(`${xStatusUrl}/video/1`);
+  await clipStatus.filter({ hasText: '可以开始录制' }).waitFor({ timeout: 10000 });
+  await xPage.evaluate(mountXPlayer, { selector: '[role="dialog"] video', levels: xLevels, auto: 0, hoverOnly: true });
+  await xPage.evaluate((sel) => /** @type {HTMLVideoElement} */ (document.querySelector(sel)).play(), dialogVideo);
+  await xPage.waitForFunction(() => !document.querySelector('[role="dialog"] [role="slider"]'), null, { timeout: 5000 });
+  const xq7 = await xCapture();
+  check(
+    xq7.png.width === 1280 && !xq7.after.paused && xq7.after.quality === 'Auto' && xq7.after.clicks.join(' > ') === switchClicks('Auto (180p)', 'Auto'),
+    `全屏视图（转帖、分享和播放器在同一个弹层里）：同样切到最高档，只点播放器自己的（${xq7.after.clicks.join(' > ')}）`,
+  );
+
+  await xPage.goto(`${MOCK}/xpage/home`);
+  await xPage.waitForFunction(() => !!document.querySelector('#feed-post video'), null, { timeout: 10000 });
+  await xPage.evaluate(mountXPlayer, { selector: '#feed-post video', levels: xLevels, auto: 1, hoverOnly: true });
+  await onXFeed('ad.pause(); v.muted = false; return v.play();');
+  await panel.getByTestId('clip-title').filter({ hasText: 'Feed 作者' }).waitFor({ timeout: 10000 });
+  await clipStatus.filter({ hasText: '可以开始录制' }).waitFor({ timeout: 10000 });
+  const xq8 = await xCapture();
+  check(
+    xq8.png.width === 1280 && !xq8.after.paused && xq8.after.quality === 'Auto' && xq8.after.clicks.join(' > ') === switchClicks('Auto (360p)', 'Auto') && xq8.name.startsWith('Feed 作者 - '),
+    `首页信息流：锁定的那个视频切到最高档再截，文件名还是那条帖子的（${xq8.png.width}×${xq8.png.height}，${xq8.name}）`,
   );
 
   await openReplay();

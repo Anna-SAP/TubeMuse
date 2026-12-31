@@ -27,7 +27,7 @@
 // 3. 录好的片段只在这个页面的内存里；你点"保存"（或开着"停止后直接保存"）时由浏览器存进下载文件夹，
 //    之后只把文件名、时间段、大小交给扩展后台记一笔。录制中（或暂停着）点"取消"时这一段直接丢掉：不保存、不下载、不记一笔（见 cancelRecording）。
 //    本脚本不发任何网络请求、不改动页面
-//    （画布和下载链接都不放进页面），除了自己的下载链接不点击任何东西，构建时自动检查。
+//    （画布和下载链接都不放进页面），除了自己的下载链接和下面第 5 点里 X 播放器的清晰度菜单，不点击任何东西，构建时自动检查。
 // 4. 读取的页面信息只有：播放器状态、页面标题（只用来显示和起文件名）、开启字幕烧录时播放器里当时显示的字幕文字；
 //    X、Instagram 首页信息流上另读锁定的视频所在那一条帖子的链接、作者名和正文（显示、起文件名、记下回到帖子的链接），别的帖子不读；
 //    抖音另读当前这条视频上的作者昵称和描述（页面标题在划到下一条时不更新，不能用），别的视频不读。
@@ -40,6 +40,8 @@
 // 5. Capture 截图（用户 2026-11-06 要求，见 DECISIONS §50、§52）：只在你点按钮时，把这一帧按视频的真实尺寸
 //    画到不放进页面的画布上，送回侧边栏，在本机编成 PNG 交给浏览器保存（见 DECISIONS §159；这里不保存：从这个页面连续下载，
 //    第二次起会被 Chrome 拦下）。不录声音、不带字幕和播放器控件，广告时不截。
+//    只在 X 上：截之前把播放器自己的 Quality 切到菜单里最高的一档，截完切回原来那一档（用户 2026-12-31 批准的红线变更，见 DECISIONS §162）。
+//    为此只点这个视频的齿轮、Quality 和其中一档，全部在 x-quality.ts 的一处；页面上别的东西一律不点。
 // 6. 「问 muse」（用户 2026-11-11 要求，见 DECISIONS §60）：只在你点侧边栏顶部的「问 muse」时，把当前这条视频 / 帖子的
 //    链接、标题、作者、正文（或描述）和这一刻的播放位置读一次，交给侧边栏拼成一段文字（咨询包），由你自己粘贴到 Muse。
 //    不暂停视频、不改页面、不发网络请求；读的都是当前这一条：第 4 点里已经在读的那些，外加小红书这篇笔记的作者名和正文；
@@ -127,6 +129,7 @@ import {
   youtubePlayerId,
   type BurnBox,
   type BurnLine,
+  type ClipCaptureCaught,
   type ClipCaptureReply,
   type ClipCaptureRequest,
   type ClipFormat,
@@ -144,6 +147,7 @@ import {
 import { videoIdFromUrl } from '../core/watch';
 import { IS_FIREFOX } from '../platform';
 import { CAPTURE_UNSUPPORTED, captureVideoStream, ownBytes } from './capture-stream';
+import { atKnownTop, withTopQuality } from './x-quality';
 
 type ClipSettings = typeof DEFAULT_SETTINGS.clips;
 
@@ -1363,6 +1367,42 @@ function saveReady(): void {
 
 const PNG_DATA_URL = 'data:image/png;base64,';
 
+interface CapturedFrame {
+  caught: ClipCaptureCaught;
+  canvas: HTMLCanvasElement;
+  /** 没压缩的像素（Chrome）；Firefox 上图还在画布里 */
+  pixels?: Uint8Array;
+}
+
+/** 画下这个视频现在的这一帧；画不成时返回原因 */
+function drawFrameNow(video: HTMLVideoElement, videoId: string, at: unknown): CapturedFrame | { problem: string } {
+  const width = video.videoWidth;
+  const height = video.videoHeight;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const g = canvas.getContext('2d', { alpha: false });
+  if (!g) return { problem: '浏览器没能创建画布，无法截图' };
+  // 同一拍里读时间、取画面：文件名里的时间就是这一帧
+  const time = video.currentTime;
+  const lateMs = captureLateMs(at, Date.now(), !video.paused && !video.ended);
+  g.drawImage(video, 0, 0, width, height);
+  let pixels: Uint8Array | undefined;
+  try {
+    // 来自别的网站、又没放行的视频：画得上去，读不出来（浏览器在这里抛错）。Firefox 用不着整张，只读一个点
+    const { data } = g.getImageData(0, 0, IS_FIREFOX ? 1 : width, IS_FIREFOX ? 1 : height);
+    if (!IS_FIREFOX) pixels = dropAlpha(data);
+  } catch (e) {
+    return { problem: (e as { name?: string } | undefined)?.name === 'SecurityError' ? (SITE === 'x' ? `${UNREADABLE}（${X_GIF_NOTE}）` : UNREADABLE) : `浏览器没能读出 ${width}×${height} 的画面` };
+  }
+  // 画布占的内存（显存）马上还回去，不等垃圾回收：可能正在连点
+  if (pixels) canvas.width = canvas.height = 0;
+  const title = pageTitle();
+  return { caught: { type: 'caught', videoId, ...(title ? { title } : {}), time, width, height, lateMs }, canvas, ...(pixels ? { pixels } : {}) };
+}
+
+const pictureReady = (v: HTMLVideoElement) => v.readyState >= 2 && !v.seeking && v.videoWidth > 0 && v.videoHeight > 0;
+
 /**
  * 截下当前这一帧，经侧边栏连上来的那条连接送回去（DECISIONS §159）：按视频的真实尺寸（不是播放器在页面上显示的尺寸）画到不放进页面的画布上。
  *
@@ -1385,34 +1425,31 @@ async function captureFrame(port: chrome.runtime.Port, at: unknown): Promise<voi
     prerollOnly: prerollOnly(video),
     ad: adShowing(),
     drm: !!video && drmProtected(video),
-    ready: !!video && video.readyState >= 2 && !video.seeking && video.videoWidth > 0 && video.videoHeight > 0,
+    ready: !!video && pictureReady(video),
   });
   if (problem || !video || !videoId) return post({ type: 'failed', message: problem ?? '没找到播放器里的视频' });
-  const width = video.videoWidth;
-  const height = video.videoHeight;
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const g = canvas.getContext('2d', { alpha: false });
-  if (!g) return post({ type: 'failed', message: '浏览器没能创建画布，无法截图' });
-  // 同一拍里读时间、取画面：文件名里的时间就是这一帧
-  const time = video.currentTime;
-  const lateMs = captureLateMs(at, Date.now(), !video.paused && !video.ended);
-  g.drawImage(video, 0, 0, width, height);
-  let pixels: Uint8Array | undefined;
-  try {
-    // 来自别的网站、又没放行的视频：画得上去，读不出来（浏览器在这里抛错）。Firefox 用不着整张，只读一个点
-    const { data } = g.getImageData(0, 0, IS_FIREFOX ? 1 : width, IS_FIREFOX ? 1 : height);
-    if (!IS_FIREFOX) pixels = dropAlpha(data);
-  } catch (e) {
-    return post({ type: 'failed', message: (e as { name?: string } | undefined)?.name === 'SecurityError' ? (SITE === 'x' ? `${UNREADABLE}（${X_GIF_NOTE}）` : UNREADABLE) : `浏览器没能读出 ${width}×${height} 的画面` });
+  let frame = drawFrameNow(video, videoId, at);
+  if ('problem' in frame) return post({ type: 'failed', message: frame.problem });
+  if (SITE === 'x' && !atKnownTop(video)) {
+    // X（DECISIONS §162）：先切到最高档，再截一张换掉上面这一张。上面这一张只在它本来就是最高档、或者没能切时才用，并且照实写明
+    let wanted = true;
+    port.onDisconnect.addListener(() => (wanted = false));
+    const src = video.currentSrc;
+    const { shot, top, missed, stuck } = await withTopQuality(video, frame.caught.width, frame.caught.height, () => wanted, () => {
+      if (!pictureReady(video) || video.currentSrc !== src || drmProtected(video)) return undefined;
+      const next = drawFrameNow(video, videoId, at);
+      return 'problem' in next ? undefined : next;
+    });
+    if (!wanted) return;
+    // 标题用按下去那一刻读的：信息流上等的这一会儿，"正在放的那条帖子"可能已经是别的了
+    if (shot) frame = { ...shot, caught: { ...frame.caught, time: shot.caught.time, width: shot.caught.width, height: shot.caught.height, lateMs: shot.caught.lateMs } };
+    if (shot || missed || stuck) frame.caught.quality = { ...(shot ? { switched: true as const } : {}), ...(missed ? { missed } : {}), ...(top ? { top } : {}), ...(stuck ? { stuck } : {}) };
   }
-  const title = pageTitle();
+  const { caught, canvas, pixels } = frame;
+  const { width, height } = caught;
   // 先说截到了，再送图：侧边栏马上就能显示，你马上就能点下一张
-  post({ type: 'caught', videoId, ...(title ? { title } : {}), time, width, height, lateMs });
+  post(caught);
   if (pixels) {
-    // 画布占的内存（显存）马上还回去，不等垃圾回收：可能正在连点
-    canvas.width = canvas.height = 0;
     for (const part of captureParts(pixels, 'rgb')) post(part);
     return;
   }

@@ -322,9 +322,22 @@ for (const bad of [/\bfetch\(/, /XMLHttpRequest/, /\bWebSocket\b/, /sendBeacon/,
 }
 // 红线（2026-11-01 变更，DECISIONS §36）：片段录制脚本可以录这个视频的画面与声音、交给浏览器保存，
 // 但不得发网络请求、不得往页面里插入任何元素（画布和下载链接都不放进页面）、不得用 HTML 字符串写页面、不得读写 Cookie。
-// 2026-11-04 起它也注入小红书（DECISIONS §43），2026-11-06 起也注入 X（DECISIONS §52），2026-11-10 起也注入酷播（DECISIONS §54）、Instagram（DECISIONS §56）和抖音（DECISIONS §57），2026-11-11 起也注入 B 站（DECISIONS §64）：不得模拟事件；唯一的 .click() 是它自己不放进页面的下载链接
+// 2026-11-04 起它也注入小红书（DECISIONS §43），2026-11-06 起也注入 X（DECISIONS §52），2026-11-10 起也注入酷播（DECISIONS §54）、Instagram（DECISIONS §56）和抖音（DECISIONS §57），2026-11-11 起也注入 B 站（DECISIONS §64）：不得模拟事件。
+// .click() 只许有两处：它自己不放进页面的下载链接；用户 2026-12-31 批准的例外（DECISIONS §162）——X 上 Capture 前后切 X 播放器自己的 Quality，
+// 只经 pressXQuality 一处点，点之前当场再认一遍是不是这个视频的齿轮、齿轮菜单里的 Quality 或其中一档
 const clipper = readFileSync(join(outdir, 'content-clipper.js'), 'utf8');
-if ((clipper.match(/\.click\(\)/g) ?? []).length !== 1) fail('片段录制脚本只能有一处 .click()（它自己的下载链接），不得点击页面上的任何东西。');
+{
+  const body = (/** @type {string} */ name) => new RegExp(`function ${name}\\([^)]*\\) \\{\\n([\\s\\S]*?)\\n  \\}`).exec(clipper)?.[1] ?? '';
+  const press = body('pressXQuality');
+  if ((clipper.match(/\.click\b/g) ?? []).length !== 2 || !/\ba\.click\(\);/.test(body('saveReady')) || !/\btarget\.click\(\);/.test(press)) {
+    fail('片段录制脚本只能有两处 .click()：saveReady 里它自己的下载链接，和 pressXQuality 里 X 播放器的清晰度菜单（DECISIONS §162）；不得点击页面上的别的东西。');
+  }
+  if (!/if \(!ours\)\s*return false;\s*target\.click\(\);/.test(press) || !['xGear(video)', 'openMenu(gear)', 'qualityRadios(menu)', 'isXQualityItem('].every((x) => press.includes(x))) {
+    fail('pressXQuality 点之前必须当场认一遍：只能是这个视频的齿轮、齿轮菜单里的 Quality，或 Quality 列表里的一档（DECISIONS §162）。');
+  }
+  // 只有 X 走得到：captureFrame 里先看站点，别的站的 Capture 不碰播放器的菜单
+  if ((clipper.match(/\bwithTopQuality\(/g) ?? []).length !== 2 || !/SITE === "x" && !atKnownTop\(video\)/.test(body('captureFrame'))) fail('切清晰度只许在 X 的 Capture 里用（DECISIONS §162）。');
+}
 for (const bad of [
   /\bfetch\(/,
   /XMLHttpRequest/,

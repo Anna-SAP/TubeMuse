@@ -18,7 +18,7 @@ import { driveFiles, putDriveFile } from '../drive-mock.mjs';
 import { SUNO_SONGS } from '../suno-pages.mjs';
 import { QQ_MUSIC_SONGS, qqMusicSongPath } from '../qqmusic-pages.mjs';
 import { X_ADS_HIDE, X_ADS_KEEP, X_ADS_PATH } from '../x-ads-page.mjs';
-import { X_BROADCAST } from '../x-pages.mjs';
+import { X_BROADCAST, mountXPlayer } from '../x-pages.mjs';
 import { X_POST_A, X_POST_PATHS } from '../x-post-pages.mjs';
 import { X_TF, X_TF_PATH, X_TG, X_TG_PATH, X_TR, X_TR_PATH, xTipFrame, xTipFrameOk, xTipSpot } from '../x-translate-page.mjs';
 import { X_TL, X_TL_ALT, X_TL_ALT_PATH, X_TL_BARE, X_TL_BARE_PATH, X_TL_CONV, X_TL_CONV_PATH, X_TL_PATH } from '../x-timeline-pages.mjs';
@@ -718,6 +718,34 @@ try {
   check(
     xbFile.startsWith('Nimdzi - Live session Vibe Coding for Localization_00m0') && xbLog.site === 'x' && xbLog.videoId === X_BROADCAST.id && xbLog.url === `${MOCK}/xpage/i/broadcasts/${X_BROADCAST.id}` && xbLog.durationSec > 1.5,
     `离开这场直播时自动结束，由 Firefox 存下：${xbFile}（${xbLog.durationSec} 秒）`,
+  );
+
+  // 用户 2026-12-31 要求（DECISIONS §162）
+  console.log('\n[Capture：X 上先切到播放器的最高档再截，截完恢复；Firefox 里同样只点齿轮、Quality 和那一档]');
+  await b.switchTo(xb);
+  await b.exec(`history.pushState(null, '', arguments[0]); return true;`, [`/xpage/i/broadcasts/${X_BROADCAST.id}`]);
+  await b.run(`return (${mountXPlayer.toString()})({ selector: '#broadcast video', levels: [[320, 180], [1280, 720]], auto: 0 });`);
+  await b.run(`const v = document.querySelector('#broadcast video'); const done = new Promise((r) => v.addEventListener('seeked', r, { once: true })); v.currentTime = 1; await done; return true;`);
+  const xqBefore = await b.exec(`return window.__xState();`);
+  await b.switchTo(handles.panel);
+  await b.waitFor(`document.querySelector('[data-testid=clip-status]')?.textContent.includes('已保存') || document.querySelector('[data-testid=clip-status]')?.textContent.includes('可以开始录制')`, { what: 'X 回放页：可以截图' });
+  before = downloaded();
+  await tap('[data-testid=clip-capture]');
+  const xqFile = await waitDownload(before, /\.png$/);
+  await b.waitFor(`document.querySelector('[data-testid=clip-capture-saved]')?.textContent.includes(arguments[0])`, { args: [xqFile], what: '侧边栏写明存好的截图' });
+  const xqBytes = readFileSync(join(downloads, xqFile));
+  const xqNotes = await b.exec(`return document.querySelectorAll('[data-testid=clip-capture-quality]').length;`);
+  await sleep(400);
+  await b.switchTo(xb);
+  const xqAfter = await b.exec(`return window.__xState();`);
+  await b.switchTo(handles.panel);
+  check(
+    xqBefore.width === 320 && xqBytes.readUInt32BE(16) === 1280 && xqBytes.readUInt32BE(20) === 720 && xqNotes === 0,
+    `播放器里是 ${xqBefore.width}×${xqBefore.height}，截下来的是最高档 ${xqBytes.readUInt32BE(16)}×${xqBytes.readUInt32BE(20)}`,
+  );
+  check(
+    xqAfter.quality === 'Auto' && xqAfter.paused && Math.abs(xqAfter.time - xqBefore.time) < 0.001 && xqAfter.clicks.join(' > ') === 'Settings > QualityAuto (180p) > 720p > Settings > Quality720p > Auto',
+    `截完恢复成 Auto，仍暂停在原处；只点了 ${xqAfter.clicks.join(' > ')}`,
   );
   await closeTab(xb);
 
