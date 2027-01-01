@@ -1,0 +1,204 @@
+// @ts-check
+// 英文视频学习包（DECISIONS §164）：在仿 YouTube 播放页上走一遍——点之前不花钱、生成中能看能点能取消、失败只补没做的、四个视图、
+// 点了跳回原片、中文显隐、逐个存术语、导出 Markdown、再打开不再调大模型；没有英文字幕、原声不是英文、没填 Key 时怎么说。
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { check, FAKE_KEY, MOCK, shots } from '../harness.mjs';
+import { STUDY_CHUNKS, STUDY_SENTENCES, STUDY_TEXT, STUDY_VIDEO, studyPace } from '../study-pages.mjs';
+
+/** @param {import('../harness.mjs').Harness} t */
+export async function study(t) {
+  const { context, requests, consoleErrors, sw } = t;
+  const panel = await t.openPanel();
+  const id = STUDY_VIDEO.id;
+  const calls = () => requests.filter((r) => r.path === '/anthropic/v1/messages');
+  const captions = () => requests.filter((r) => r.path === '/api/timedtext' && r.query.v === id && r.headers['x-mock-player'] !== '1');
+  const text = async (/** @type {string} */ tid) => (await panel.getByTestId(tid).first().textContent()) ?? '';
+  const stored = (/** @type {string} */ key) => /** @type {Promise<any>} */ (sw.evaluate(async (k) => (await /** @type {any} */ (globalThis).chrome.storage.local.get(k))[k], key));
+  const open = async (/** @type {string} */ vid) => {
+    const [page] = await Promise.all([context.waitForEvent('page'), panel.evaluate((u) => /** @type {any} */ (globalThis).chrome.tabs.create({ url: u, active: true }), `${MOCK}/watch?v=${vid}`)]);
+    page.on('pageerror', (e) => consoleErrors.push(`study page pageerror: ${e.message}`));
+    await page.waitForLoadState('load');
+    return page;
+  };
+  const state = (/** @type {string} */ want) => panel.getByTestId('study-state').filter({ hasText: want }).waitFor({ timeout: 30_000 });
+
+  // ───────────────────────── 初始状态 ─────────────────────────
+  console.log('\n[学习包：「字幕」页顶上切过去；点生成之前只认视频和字幕，不取字幕、不调大模型]');
+  // 同一组前面的部分可能已经把今天的大模型预算用完了：这里先调高，最后改回去
+  const settings = (await stored('settings')) ?? {};
+  const setBudget = (/** @type {any} */ s) => sw.evaluate((x) => /** @type {any} */ (globalThis).chrome.storage.local.set({ settings: x }), s);
+  await setBudget({ ...settings, llm: { ...settings.llm, dailyBudgetUsd: 50 } });
+  await panel.getByRole('tab', { name: '字幕' }).click();
+  await panel.getByTestId('multicc-panel').waitFor({ timeout: 5000 });
+  check((await panel.getByTestId('subs-mode-show').getAttribute('aria-pressed')) === 'true' && (await panel.getByTestId('multicc-panel').isVisible()), '「字幕」页默认还是字幕显示，原来的内容都在');
+  const watch = await open(id);
+  await watch.waitForFunction(() => (document.querySelector('video')?.readyState ?? 0) >= 2);
+  await watch.evaluate(() => document.querySelector('video')?.pause());
+  const before = calls().length;
+  await panel.getByTestId('subs-mode-study').click();
+  await panel.getByTestId('study-generate').waitFor({ timeout: 15_000 });
+  const card = await text('study-video');
+  check(card.includes(STUDY_VIDEO.title) && card.includes(STUDY_VIDEO.author) && card.includes('5:30'), `认出当前视频：${card}`);
+  check((await text('study-source')).includes('人工英文字幕'), `有人工英文字幕就不用自动生成的：${await text('study-source')}`);
+  check(['概览', '章节', '双语', '词汇'].every((x) => card !== x) && /约 \d+ 个/.test(await text('study-plan')), `生成清单：${await text('study-plan')}`);
+  await panel.getByTestId('study-cost').filter({ hasText: '预算还剩' }).waitFor({ timeout: 5000 });
+  check(/约 \$0\.0\d+/.test(await text('study-cost')) && (await text('study-cost')).includes('预算还剩'), `预计花费：${await text('study-cost')}`);
+  check((await text('study-disclosure')).includes('Anthropic') && (await text('study-disclosure')).includes('不进跨浏览器同步'), '说明点了之后字幕发给谁、结果存哪');
+  await panel.screenshot({ path: join(shots, '95-study-start.png'), fullPage: true });
+  await panel.getByTestId('subs-mode-show').click();
+  await panel.getByTestId('multicc-panel').waitFor({ timeout: 5000 });
+  check((await panel.getByTestId('multicc-panel').isVisible()) && (await panel.getByTestId('study').count()) === 0, '切回「字幕显示」：原来的内容还在');
+  await panel.getByTestId('subs-mode-study').click();
+  await panel.getByTestId('study-generate').waitFor({ timeout: 15_000 });
+  check(calls().length === before && captions().length === 0, '到这里没有调用大模型，也没有取字幕');
+
+  // ───────────────────────── 生成中、取消、失败 ─────────────────────────
+  console.log('\n[学习包：生成中——真实进度，做好的部分马上能看、能点；取消不丢]');
+  // 只放行通读和第一段：别的都压着，直到点了取消
+  studyPace.allow = 2;
+  await panel.getByTestId('study-generate').click();
+  await panel.getByTestId('study-tab-overview').waitFor({ timeout: 20_000 });
+  check((await panel.getByTestId('study-state').textContent()) === '生成中' && (await text('study-overview')).includes('很难让人明白'), '分好章就能看概览，双语还在做');
+  check((await text('study-overview')).includes('Zanny Minton Beddoes') && !(await text('study-overview')).includes('Invented Person'), '说话人：标题里有名字的才标，编出来的不收');
+  const progress = await text('study-progress');
+  check(/正在做第 .*章（共 3 章）/.test(progress) && /双语 [01]\/9 段/.test(progress), `进度是真的：${progress}`);
+  await panel.getByTestId('study-tab-bilingual').click();
+  await panel.getByTestId('study-sentence').first().waitFor({ timeout: 20_000 });
+  check((await panel.getByTestId('study-pending').count()) > 0, '没做好的段写着"还没生成 / 正在生成"');
+  const third = panel.getByTestId('study-sentence').nth(2);
+  const at = (await third.getByTestId('study-time').textContent()) ?? '';
+  await third.locator('.study-en').click();
+  await watch.waitForFunction(() => Math.abs((document.querySelector('video')?.currentTime ?? 0) - 3.2) < 0.05, undefined, { timeout: 5000 });
+  check(at === '0:03' && (await watch.evaluate(() => document.querySelector('video')?.paused)) === true, '生成中点一句：原片跳到那一句，暂停着的还是暂停');
+  await panel.screenshot({ path: join(shots, '96-study-running.png'), fullPage: true });
+  await panel.getByTestId('study-cancel').click();
+  studyPace.allow = Infinity;
+  await panel.getByTestId('study-partial').waitFor({ timeout: 15_000 });
+  const afterCancel = calls().length;
+  await panel.waitForTimeout(1500);
+  check(calls().length === afterCancel && afterCancel - before < STUDY_CHUNKS + 1, `取消后不再发新的（发了 ${afterCancel - before} 次）`);
+  const kept = (await stored(`studyPack:${id}`)).chunks.filter((/** @type {any} */ c) => c.state === 'ok').length;
+  check(kept > 0 && kept === afterCancel - before - 1 && (await panel.getByTestId('study-sentence').count()) > 0, `已经发出去的 ${kept} 段收下了，照常能看`);
+
+  console.log('\n[学习包：接着生成只补没做的；一段交回来的对不上就标成没做成，别的照做，再点只补这一段]');
+  studyPace.fail = 'number 199 ';
+  await panel.getByTestId('study-continue').click();
+  await panel.getByTestId('study-partial').filter({ hasText: '1 段没做成' }).waitFor({ timeout: 20_000 });
+  const afterFail = calls().length;
+  check(afterFail - afterCancel === STUDY_CHUNKS - kept, `只补没做的 ${STUDY_CHUNKS - kept} 段，没有重新分章`);
+  check((await panel.getByTestId('study-pending').textContent())?.includes('对不上') === true, `那一段写明原因：${await text('study-pending')}`);
+  studyPace.fail = '';
+  await panel.getByTestId('study-continue').click();
+  await state('已缓存在本机');
+  check(calls().length === afterFail + 1 && captions().length === 1, '再点只补那一段；整条字幕从头到尾只取了一次');
+
+  // ───────────────────────── 发了什么 ─────────────────────────
+  const sent = calls().slice(before).map((r) => r.body);
+  check(sent.every((b) => !b.includes(id) && !b.includes('youtube.com') && !b.includes(FAKE_KEY)), '发给大模型的只有标题、频道、字幕和提示：没有视频 ID、链接和 Key');
+  check(sent.every((b) => !b.includes('should not be used') && !b.includes('不该用这一条')), '自动生成的和中文的字幕没有发出去');
+
+  // ───────────────────────── 四个视图 ─────────────────────────
+  console.log('\n[学习包：完成——概览、章节、双语、词汇；点了跳回原片]');
+  const english = (await panel.locator('.study-en').allTextContents()).join(' ');
+  check(english === STUDY_TEXT, `双语里的英文和字幕一个字符不差（大模型改过的大小写和 it is 没有混进来）：${english.length} / ${STUDY_TEXT.length}`);
+  check((await panel.locator('.study-zh').count()) === STUDY_SENTENCES && (await panel.locator('.study-gap').count()) === 0, '每一句都有中文');
+  check((await panel.locator('.study-speaker', { hasText: '（？）' }).count()) > 0, '拿不准的说话人带问号');
+  check((await panel.locator('.study-en mark').allTextContents()).includes('get across to people'), '重点词在原句里高亮');
+  await panel.getByTestId('study-zh').uncheck();
+  check((await panel.locator('.study-zh').count()) === 0 && (await panel.locator('.study-en').count()) === STUDY_SENTENCES, '中文一键隐藏，英文还在');
+  await panel.getByTestId('study-zh').check();
+  await watch.evaluate(() => {
+    const v = document.querySelector('video');
+    if (v) v.currentTime = 81;
+  });
+  await panel.locator('.study-row.now', { hasText: 'Reason number 51 ' }).waitFor({ timeout: 8000 });
+  check(true, '跟着播放位置标出正在说的那一句');
+  await panel.screenshot({ path: join(shots, '97-study-bilingual.png') });
+  await panel.getByTestId('study-tab-chapters').click();
+  const chapters = panel.getByTestId('study-chapter');
+  check((await chapters.count()) === 3 && ((await chapters.nth(1).textContent()) ?? '').includes('Chapter title 2') && ((await chapters.nth(1).textContent()) ?? '').includes('第 2 章标题') && ((await chapters.nth(1).textContent()) ?? '').includes('What is the point of part 2?'), `章节：中英标题、时间、主旨、复述问题：${await chapters.nth(1).textContent()}`);
+  await chapters.nth(0).getByTestId('study-time').click();
+  await watch.waitForFunction(() => (document.querySelector('video')?.currentTime ?? 99) < 0.05, undefined, { timeout: 5000 });
+  check(true, '点章节：跳到这一章的开头');
+  await panel.screenshot({ path: join(shots, '98-study-chapters.png'), fullPage: true });
+  await panel.getByTestId('study-tab-vocab').click();
+  const terms = await panel.getByTestId('study-term').allTextContents();
+  check(terms.filter((x) => x.startsWith('profound')).length === 1 && terms.filter((x) => x.startsWith('get across to people')).length === 1, `各段都交来的词只留一个：共 ${terms.length} 个`);
+  check(!terms.some((x) => x.includes('not in the captions')), '字幕里找不到的词不收');
+  check(terms.some((x) => x.includes('/prəˈfaʊnd/') && x.includes('约 C1') && x.includes('深刻的、影响深远的') && x.includes('Reason number')), '词汇带音标、词性、估计的等级、语境义和原句');
+  const profound = panel.getByTestId('study-term').filter({ hasText: '深刻的' });
+  await profound.getByTestId('study-time').click();
+  await watch.waitForFunction(() => {
+    const now = document.querySelector('video')?.currentTime ?? 0;
+    return now > 0.5 && now < 1.6;
+  }, undefined, { timeout: 5000 });
+  check(true, '点词汇：跳到说到它的那一刻');
+
+  // ───────────────────────── 存术语、导出 ─────────────────────────
+  console.log('\n[学习包：词汇逐个确认才存进术语表；整包导出 Markdown]');
+  const glossary = async () => Object.keys((await stored('xGlossary'))?.items ?? {});
+  const had = await glossary();
+  await profound.getByTestId('study-save').click();
+  check((await profound.getByTestId('study-save-form').locator('input').nth(1).inputValue()) === '深刻的' && (await glossary()).length === had.length, '先打开小表单、填好第一个说法；没确认就没存');
+  await profound.getByTestId('study-save-ok').click();
+  await profound.getByTestId('study-saved').waitFor({ timeout: 5000 });
+  const now = await glossary();
+  check(now.length === had.length + 1 && now.includes('zh|profound'), `确认后只多了这一个：${now.filter((k) => !had.includes(k)).join('、')}`);
+  await panel.screenshot({ path: join(shots, '99-study-vocab.png'), fullPage: true });
+  const [dl] = await Promise.all([panel.waitForEvent('download'), panel.getByTestId('study-export').click()]);
+  const md = readFileSync(await dl.path(), 'utf8');
+  check(dl.suggestedFilename() === `${STUDY_VIDEO.title} 学习包.md`, `导出的文件名：${dl.suggestedFilename()}`);
+  check(md.includes('## 概览') && md.includes('### 2. Chapter title 2 / 第 2 章标题') && md.includes('Reason number 200 is that') && md.includes('## 词汇与表达') && md.includes(`watch?v=${id}&t=0s`) && md.includes('生成或估计'), `Markdown 里四部分都有，时间能点回原片（${md.length} 字）`);
+
+  // ───────────────────────── 再打开 ─────────────────────────
+  console.log('\n[学习包：关掉再打开同一个视频——直接用本机存的，不再调用大模型]');
+  const total = calls().length;
+  const taken = captions().length;
+  await watch.close();
+  await panel.reload();
+  await panel.getByRole('tab', { name: '字幕' }).click();
+  await panel.getByTestId('subs-mode-study').click();
+  const again = await open(id);
+  await state('已缓存在本机');
+  await panel.getByTestId('study-tab-vocab').click();
+  check((await panel.getByTestId('study-term').count()) === terms.length, '词汇一个不少');
+  await panel.getByTestId('study-again').click();
+  check((await text('study-again-box')).includes('会再花一次钱'), '重新生成要先确认，写明会再花钱');
+  await panel.waitForTimeout(1500);
+  check(calls().length === total && captions().length === taken, '没有新的大模型调用，也没有再取字幕');
+  check((await again.evaluate(() => /** @type {any} */ (window).__foreign.length)) === 0, '播放页面没有被改动');
+  await again.close();
+
+  // ───────────────────────── 做不了的时候 ─────────────────────────
+  console.log('\n[学习包：没有英文字幕、原声不是英文、没填 Key——说清为什么、下一步怎么办]');
+  const none = await open('ccNoTrack003');
+  await panel.getByTestId('study-problem').filter({ hasText: '没有字幕' }).waitFor({ timeout: 15_000 });
+  check((await panel.getByTestId('study-generate').count()) === 0 && (await panel.getByTestId('study-asr').isVisible()) && (await text('study-start')).includes('不会下载视频'), '没有字幕：说明原因，转写要你自己点');
+  const subs = async () => /** @type {any} */ (await panel.evaluate(async () => {
+    const c = /** @type {any} */ (globalThis).chrome;
+    const [tab] = await c.tabs.query({ active: true, currentWindow: true });
+    return c.tabs.sendMessage(tab.id, { type: 'tubemuse:subtitles:get-state' });
+  }));
+  check((await subs())?.active === false, '没点之前没有开始转写');
+  await panel.screenshot({ path: join(shots, '99-study-none.png'), fullPage: true });
+  await none.close();
+  const korean = await open('ccMulti0001');
+  await panel.getByTestId('study-problem').filter({ hasText: '韩语' }).waitFor({ timeout: 15_000 });
+  check((await panel.getByTestId('study-generate').count()) === 0 && (await text('study-start')).includes('只支持英文原声'), `原声是韩语（有人工英文字幕也不做）：${await text('study-problem')}`);
+  await korean.close();
+  const secrets = await stored('secrets');
+  await sw.evaluate((s) => /** @type {any} */ (globalThis).chrome.storage.local.set({ secrets: { ...s, anthropicApiKey: '' } }), secrets);
+  const noKey = await open('ccNative0002');
+  await panel.getByTestId('study-nokey').waitFor({ timeout: 15_000 });
+  check((await panel.getByTestId('study-generate').isDisabled()) && (await text('study-nokey')).includes('API Key'), `没填 Key：${await text('study-nokey')}`);
+  await sw.evaluate((s) => /** @type {any} */ (globalThis).chrome.storage.local.set({ secrets: s }), secrets);
+  await noKey.close();
+  check(calls().length === total, '这几种情况都没有调用大模型');
+  await panel.getByTestId('subs-mode-show').click();
+  await setBudget(settings);
+  // 存进去的那个词拿掉：别的部分要数术语表
+  const g = await stored('xGlossary');
+  delete g.items['zh|profound'];
+  await sw.evaluate((x) => /** @type {any} */ (globalThis).chrome.storage.local.set({ xGlossary: x }), { ...g, rev: g.rev + 1 });
+}

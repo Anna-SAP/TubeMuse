@@ -370,6 +370,8 @@ if ((multicc.match(/\bfetch\(/g) ?? []).length !== 1 || !multicc.includes('/api/
 for (const bad of [/XMLHttpRequest/, /\bWebSocket\b/, /sendBeacon/, /\bEventSource\b/, /\.innerHTML\s*=/, /outerHTML\s*=/, /insertAdjacentHTML/, /document\.cookie/, /\.download\s*=/, /credentials:\s*["']include/]) {
   if (bad.test(multicc)) fail(`多语字幕脚本里出现了不允许的操作（${bad}）：它只能取当前视频的字幕、画字幕层。`);
 }
+// 学习包（DECISIONS §164）：你点章节、句子、词汇时才跳，只有一处改播放位置；不替你播放、暂停，不改倍速和音量
+if ((multicc.match(/\.currentTime\s*=[^=]/g) ?? []).length !== 1 || /\.(?:play|pause)\(\)|\.(?:playbackRate|volume|muted)\s*=[^=]/.test(multicc)) fail('多语字幕脚本只能有一处改播放位置（学习包的跳转），不能播放、暂停、改倍速或音量。');
 // 页面内助手跑在 YouTube 页面自己的环境里：只读播放器的字幕轨列表、开关播放器自己的字幕；
 // 不得发网络请求、不得往页面插元素或写 HTML、不得读页面文字、不得读写 Cookie / 本地存储、不得动态执行代码、不得用扩展接口
 const bridge = readFileSync(join(outdir, 'content-multicc-bridge.js'), 'utf8');

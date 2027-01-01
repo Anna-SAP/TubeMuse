@@ -1,4 +1,5 @@
-// 字幕页：多语字幕（YouTube 原生字幕叠加）的语言与开关；自动字幕的状态与开关、今日花费、已生成的字幕。
+// 字幕页，顶上切「字幕显示 / 学习包」（DECISIONS §164；学习包见 StudyPack.tsx）。
+// 字幕显示：多语字幕（YouTube 原生字幕叠加）的语言与开关；自动字幕的状态与开关、今日花费、已生成的字幕。
 // 状态来自注入 YouTube 页面的字幕脚本（只在本扩展内部传递）；字幕文字来自本机存储。
 
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
@@ -12,13 +13,46 @@ import { appCtx, useStore, useSubtitleSpend } from '../shared/app';
 import { Notice } from '../shared/components';
 import { useActiveTabState } from '../shared/tab-state';
 import { IS_FIREFOX, SHORTCUTS_PAGE, SPEECH_PLATFORM } from '../../platform';
+import { StudyPack } from './StudyPack';
 
 const CAPTION_LABELS = { available: '有', unavailable: '没有', unknown: '还没判断出来' } as const;
 
 /** 识别语言是怎么定的 */
 const LANG_SOURCE_LABELS = { setting: '设置里指定', video: '按视频的语言', title: '按标题文字推断', default: '默认', manual: '你选的' } as const;
 
+/** 上次停在哪一边：切到别的功能页再回来还是它，关掉侧边栏才忘 */
+let side: 'show' | 'study' = 'show';
+
 export function SubtitlesView() {
+  const [mode, setMode] = useState(side);
+  const pick = (m: typeof side) => {
+    side = m;
+    setMode(m);
+  };
+  return (
+    <>
+      <div class="seg" role="group" aria-label="字幕页的两部分">
+        {(
+          [
+            ['show', '字幕显示'],
+            ['study', '学习包'],
+          ] as const
+        ).map(([k, label]) => (
+          <button class={`seg-btn${mode === k ? ' on' : ''}`} aria-pressed={mode === k} data-testid={`subs-mode-${k}`} onClick={() => pick(k)}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {/* 切走时只是藏起来：字幕显示里开着的开关、展开的列表、没存的选择都还在 */}
+      <div hidden={mode !== 'show'}>
+        <SubtitleDisplay />
+      </div>
+      {mode === 'study' && <StudyPack />}
+    </>
+  );
+}
+
+function SubtitleDisplay() {
   const settings = useStore(stores.settings);
   const secrets = useStore(stores.secrets);
   const spend = useSubtitleSpend();

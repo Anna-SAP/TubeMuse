@@ -29,6 +29,7 @@ import { optionPins } from './parts/option-pins.mjs';
 import { qqmusic } from './parts/qqmusic.mjs';
 import { settings } from './parts/settings.mjs';
 import { story } from './parts/story.mjs';
+import { study } from './parts/study.mjs';
 import { subtitles } from './parts/subtitles.mjs';
 import { suno } from './parts/suno.mjs';
 import { today } from './parts/today.mjs';
@@ -45,7 +46,7 @@ import { xTranslate } from './parts/x-translate.mjs';
 import { xyz } from './parts/xyz.mjs';
 
 /** @type {Record<string, (t: import('./harness.mjs').Harness) => Promise<void>>} */
-const PARTS = { core, subtitles, clips, emails, hackernews, muse, 'muse-chats': museChats, 'muse-pin': musePin, 'option-pins': optionPins, settings, xyz, dub, 'dub-full': dubFull, 'cloud-sync': cloudSync, story, bili, suno, qqmusic, favorites, today, 'voice-swap': voiceSwap, 'x-context': xContext, 'x-ads': xAds, 'x-post': xPost, 'x-translate': xTranslate, 'x-glossary': xGlossary, 'x-slang': xSlang, 'x-tip': xTip, 'x-author': xAuthor, 'x-save': xSave };
+const PARTS = { core, subtitles, clips, emails, hackernews, muse, 'muse-chats': museChats, 'muse-pin': musePin, 'option-pins': optionPins, settings, xyz, dub, 'dub-full': dubFull, 'cloud-sync': cloudSync, story, study, bili, suno, qqmusic, favorites, today, 'voice-swap': voiceSwap, 'x-context': xContext, 'x-ads': xAds, 'x-post': xPost, 'x-translate': xTranslate, 'x-glossary': xGlossary, 'x-slang': xSlang, 'x-tip': xTip, 'x-author': xAuthor, 'x-save': xSave };
 /** @type {Record<string, string[]>} */
 const SHARDS = JSON.parse(readFileSync(new URL('./shards.json', import.meta.url), 'utf8'));
 
