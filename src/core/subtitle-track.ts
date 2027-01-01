@@ -218,7 +218,7 @@ export function mp4Language(code: string | undefined): string {
 
 /**
  * 这个视频的"原声字幕"是哪一条轨：和原声同一种语言的字幕——作者上传的优先，没有就用 YouTube 自动生成的。
- * 原声是什么语言：有自动生成的字幕时就是它的语言（YouTube 按说话声音识别的），否则用官方数据里的音频语言；
+ * 原声是什么语言见 originalLangOf；
  * 都不知道时，视频只有一种语言的字幕就用它，有英文的用英文（用户的视频多半是英文的）。别的情况返回 undefined，不乱猜
  */
 export function pickOriginalTrack(list: CcTrackList, videoLang?: string): CcTrack | undefined {

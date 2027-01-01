@@ -380,6 +380,23 @@ describe('选轨', () => {
     ]);
   });
 
+  it('带自动配音的视频（DECISIONS §166）：原声按播放器标的音轨认，不拿第一条自动字幕；机翻也从原声那一条译', () => {
+    const dubbed: CcTrackList = { videoId: 'H43e72-2aAs', tracks: ['ar', 'bn', 'en', 'fr'].map((lang): CcTrack => ({ lang, kind: 'asr', name: '', label: lang, vssId: '', translatable: true })), translationLangs: [{ code: 'zh-Hans', label: '简体中文' }], native: null, audioLang: 'en-US' };
+    const r = resolveSources(dubbed, ['original', 'en', 'zh-Hans'], { autoTranslate: true, videoLang: 'ar' });
+    expect(r.originalLang).toBe('en-US');
+    expect(r.sources.map((s) => [s.pref, s.track.lang, s.tlang])).toEqual([
+      ['original', 'en', undefined],
+      ['zh-Hans', 'en', 'zh-Hans'],
+    ]);
+    // 没标原声音轨：几种自动字幕里不猜，问官方数据；也没有就说看不出来
+    const { audioLang: _none, ...unknown } = dubbed;
+    expect(resolveSources(unknown, ['original'], { autoTranslate: true, videoLang: 'en' }).sources.map((s) => s.track.lang)).toEqual(['en']);
+    expect(resolveSources(unknown, ['original'], { autoTranslate: true }).missing[0]?.reason).toContain('看不出视频原声');
+    // 有人工字幕时照旧先从人工字幕译
+    const manual = { ...dubbed, tracks: [...dubbed.tracks, { lang: 'fr', kind: '' as const, name: '', label: 'fr', vssId: '', translatable: true }] };
+    expect(resolveSources(manual, ['zh-Hans'], { autoTranslate: true }).sources[0]!.track).toMatchObject({ lang: 'fr', kind: '' });
+  });
+
   it('没有原生轨：用 YouTube 自动翻译补上（标注机翻），源轨优先原声语言的人工字幕', () => {
     const r = resolveSources(TALK, ['en', 'zh-Hans', 'ja'], { autoTranslate: true });
     const zh = r.sources[1]!;

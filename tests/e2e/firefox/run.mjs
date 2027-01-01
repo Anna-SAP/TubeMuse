@@ -870,6 +870,10 @@ try {
   await b.switchTo(handles.panel);
   await b.waitFor(`document.querySelector('[data-testid=study-state]')?.textContent === '已缓存在本机'`, { timeout: 15_000, what: '再打开：直接用本机存的' });
   check(studyLlm() === studyAtStart + 1 + STUDY_CHUNKS, '再打开同一个视频：没有新的大模型调用');
+  // 这个视频带自动配音，阿拉伯语的自动字幕排第一：多语字幕认出的原声是英语（DECISIONS §166）
+  await tap('[data-testid=subs-mode-show]');
+  const ccOrigin = String(await b.waitFor(`return [...document.querySelectorAll('[data-testid=multicc-langs] li')].map((x) => x.textContent).find((x) => x.includes('原声')) ?? false;`, { timeout: 10_000, what: '多语字幕里标着原声的一行' }));
+  check(ccOrigin.includes('English') && !ccOrigin.includes('Arabic'), `多语字幕里标着原声的是英语，不是阿拉伯语：${ccOrigin}`);
   await closeTab(sp2);
   await tap('[data-testid=subs-mode-show]');
 

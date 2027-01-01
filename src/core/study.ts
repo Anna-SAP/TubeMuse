@@ -7,7 +7,7 @@
 // 2. 缺的就是缺的。没译到的原文单独成句、没有 zh，界面写"缺译文"，不补造。
 
 import { STUDY } from '../config/defaults';
-import { langMatchKey, type CcCue, type CcTrack, type CcTrackList } from './multi-captions';
+import { langMatchKey, originalLangOf, type CcCue, type CcTrack, type CcTrackList } from './multi-captions';
 import { clip } from './text';
 
 // ── 当前视频与字幕来源 ──
@@ -47,21 +47,11 @@ export function studyFit(p: Pick<StudyPage, 'ready' | 'live' | 'original' | 'tra
   return p.original || p.labels.length <= 1 ? 'ok' : 'unsure';
 }
 
-/**
- * 原声是什么语言。带自动配音的视频，每种配音都有一条"自动生成"的字幕，列表里第一条不一定是原声：
- * 先看播放器标的原声音轨；没有时，只有一种语言有自动生成的字幕才算数；再不行用官方数据里的音频语言。都不知道就不猜。
- */
-export function studyOriginal(list: CcTrackList, videoLang?: string): string | undefined {
-  if (list.audioLang) return list.audioLang;
-  const asr = [...new Set(list.tracks.filter((t) => t.kind === 'asr').map((t) => langMatchKey(t.lang)))];
-  return asr.length === 1 ? asr[0] : videoLang && /^[A-Za-z]{2,3}(-|$)/.test(videoLang) ? videoLang : undefined;
-}
-
 /** 用哪条英文字幕：人工字幕优先（不带别名的先），没有才用 YouTube 自动生成的。不用 YouTube 的自动翻译：那不是原话 */
 export function studyTrack(list: CcTrackList, videoLang?: string): { track?: CcTrack; original?: string } {
   const en = list.tracks.filter((t) => langMatchKey(t.lang) === 'en');
   const track = en.find((t) => t.kind === '' && !t.name) ?? en.find((t) => t.kind === '') ?? en[0];
-  const original = studyOriginal(list, videoLang);
+  const original = originalLangOf(list, videoLang);
   return { ...(track ? { track } : {}), ...(original ? { original } : {}) };
 }
 
