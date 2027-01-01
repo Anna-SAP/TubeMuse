@@ -54,13 +54,14 @@ export async function study(t) {
 
   // ───────────────────────── 生成中、取消、失败 ─────────────────────────
   console.log('\n[学习包：生成中——真实进度，做好的部分马上能看、能点；取消不丢]');
-  studyPace.delayMs = 2500;
+  // 只放行通读和第一段：别的都压着，直到点了取消
+  studyPace.allow = 2;
   await panel.getByTestId('study-generate').click();
   await panel.getByTestId('study-tab-overview').waitFor({ timeout: 20_000 });
   check((await panel.getByTestId('study-state').textContent()) === '生成中' && (await text('study-overview')).includes('很难让人明白'), '分好章就能看概览，双语还在做');
   check((await text('study-overview')).includes('Zanny Minton Beddoes') && !(await text('study-overview')).includes('Invented Person'), '说话人：标题里有名字的才标，编出来的不收');
   const progress = await text('study-progress');
-  check(/正在做第 .*章（共 3 章）/.test(progress) && /双语 \d\/9 段/.test(progress), `进度是真的：${progress}`);
+  check(/正在做第 .*章（共 3 章）/.test(progress) && /双语 [01]\/9 段/.test(progress), `进度是真的：${progress}`);
   await panel.getByTestId('study-tab-bilingual').click();
   await panel.getByTestId('study-sentence').first().waitFor({ timeout: 20_000 });
   check((await panel.getByTestId('study-pending').count()) > 0, '没做好的段写着"还没生成 / 正在生成"');
@@ -71,15 +72,15 @@ export async function study(t) {
   check(at === '0:03' && (await watch.evaluate(() => document.querySelector('video')?.paused)) === true, '生成中点一句：原片跳到那一句，暂停着的还是暂停');
   await panel.screenshot({ path: join(shots, '96-study-running.png'), fullPage: true });
   await panel.getByTestId('study-cancel').click();
+  studyPace.allow = Infinity;
   await panel.getByTestId('study-partial').waitFor({ timeout: 15_000 });
   const afterCancel = calls().length;
-  await panel.waitForTimeout(3000);
+  await panel.waitForTimeout(1500);
   check(calls().length === afterCancel && afterCancel - before < STUDY_CHUNKS + 1, `取消后不再发新的（发了 ${afterCancel - before} 次）`);
   const kept = (await stored(`studyPack:${id}`)).chunks.filter((/** @type {any} */ c) => c.state === 'ok').length;
   check(kept > 0 && kept === afterCancel - before - 1 && (await panel.getByTestId('study-sentence').count()) > 0, `已经发出去的 ${kept} 段收下了，照常能看`);
 
   console.log('\n[学习包：接着生成只补没做的；一段交回来的对不上就标成没做成，别的照做，再点只补这一段]');
-  studyPace.delayMs = 0;
   studyPace.fail = 'number 199 ';
   await panel.getByTestId('study-continue').click();
   await panel.getByTestId('study-partial').filter({ hasText: '1 段没做成' }).waitFor({ timeout: 20_000 });

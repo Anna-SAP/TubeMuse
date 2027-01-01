@@ -29,8 +29,16 @@ export const STUDY_SENTENCES = SENTENCES;
 /** 分三章、每章三段 */
 export const STUDY_CHUNKS = 9;
 
-/** 假大模型的脾气：每次多久才答；哪一段（字幕里含有 fail 这串字的）交回对不上的东西 */
-export const studyPace = { delayMs: 0, fail: '' };
+/**
+ * 假大模型的脾气。allow：还能马上答几次，用完就压着不答，调大了再放（"生成中"不靠掐时间，机器再慢也停在那一步）；
+ * fail：字幕里含有这串字的那一段，交回对不上的东西
+ */
+export const studyPace = { allow: Infinity, fail: '' };
+/** 轮到这一次可以答了才返回 */
+export async function studyTurn() {
+  while (studyPace.allow <= 0) await new Promise((r) => setTimeout(r, 50));
+  studyPace.allow--;
+}
 
 /** 通读分章，或者一段双语；不是学习包的提示词返回 undefined */
 export function studyAnswer(/** @type {string} */ system, /** @type {string} */ user) {

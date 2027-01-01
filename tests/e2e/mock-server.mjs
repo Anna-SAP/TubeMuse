@@ -19,7 +19,7 @@ import { xhsMediaSeconds, xhsPage } from './xhs-pages.mjs';
 import { gmailPage } from './email-pages.mjs';
 import { hnAnswer, hnPage } from './hn-pages.mjs';
 import { storyBriefAnswer, storyPage, storyResearchContent } from './story-pages.mjs';
-import { STUDY_VIDEO, studyAnswer, studyPace } from './study-pages.mjs';
+import { STUDY_VIDEO, studyAnswer, studyTurn } from './study-pages.mjs';
 import { xyzImage, xyzMedia, xyzPage, xyzToneIndex } from './xyz-pages.mjs';
 import { youkuMediaSeconds, youkuPage } from './youku-pages.mjs';
 import { qqMediaSeconds, qqPage } from './qq-pages.mjs';
@@ -1079,8 +1079,8 @@ export function startMockServer() {
         });
         // 俚语的「解释」：测试放行了才答
         if (String(b.system ?? '').includes('X 俚语解释员')) return void xSlangGate.ready.then(reply);
-        // 学习包的每一段：测试可以让它慢一点，好看清"生成中"
-        return studyPace.delayMs && String(b.system ?? '').includes('英文视频学习助手') ? void setTimeout(reply, studyPace.delayMs) : reply();
+        // 学习包：测试可以先压着不答，好看清"生成中"
+        return String(b.system ?? '').includes('英文视频学习助手') ? void studyTurn().then(reply) : reply();
       }
       if (p === '/e2e/token-mode') {
         if (url.searchParams.get('mode') === 'revoked') liveRefresh.clear();
