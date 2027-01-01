@@ -147,17 +147,24 @@ export function bestTrack(tracks: readonly CcTrack[], want: string): CcTrack | u
   return best;
 }
 
-/** 视频原声的语言：自动生成字幕的语言（YouTube 按说话声音识别）；没有时用官方数据里的音频语言 */
+/**
+ * 视频原声的语言（多语字幕、学习包、导出的原声字幕都用这一处；DECISIONS §166）：
+ * 1. 播放器标明的原声音轨；
+ * 2. 自动生成的字幕只有一种语言时，就是它（YouTube 按说话声音识别）。带自动配音的视频每种配音各有一条，第一条不一定是原声，不拿它猜；
+ * 3. 官方数据里的音频语言。都不知道就返回 undefined
+ */
 export function originalLangOf(list: CcTrackList, videoLang?: string): string | undefined {
-  const asr = list.tracks.find((t) => t.kind === 'asr');
-  if (asr) return asr.lang;
+  if (list.audioLang) return list.audioLang;
+  const asr = list.tracks.filter((t) => t.kind === 'asr');
+  if (asr[0] && asr.every((t) => sameLang(t.lang, asr[0]!.lang))) return asr[0].lang;
   return isLangCode(videoLang) ? videoLang : undefined;
 }
 
-/** 自动翻译的源轨：原声语言的人工字幕 > 其他人工字幕 > 自动生成的字幕（都要 YouTube 标了可翻译） */
+/** 自动翻译的源轨：原声语言的人工字幕 > 其他人工字幕 > 原声语言自动生成的 > 别的自动生成的（都要 YouTube 标了可翻译） */
 export function translationBase(list: CcTrackList, originalLang: string | undefined): CcTrack | undefined {
   const ok = list.tracks.filter((t) => t.translatable);
-  return (originalLang ? ok.find((t) => t.kind === '' && sameLang(t.lang, originalLang)) : undefined) ?? ok.find((t) => t.kind === '') ?? ok[0];
+  const spoken = originalLang ? ok.filter((t) => sameLang(t.lang, originalLang)) : [];
+  return spoken.find((t) => t.kind === '') ?? ok.find((t) => t.kind === '') ?? spoken[0] ?? ok[0];
 }
 
 /** 要显示的一行（一种语言） */
@@ -194,7 +201,7 @@ export function resolveSources(list: CcTrackList, langs: readonly string[], opts
     const isOriginal = pref === ORIGINAL;
     const want = isOriginal ? originalLang : pref;
     if (!want) {
-      missing.push({ pref, reason: '看不出视频原声是什么语言（没有自动生成的字幕，YouTube 数据里也没写）' });
+      missing.push({ pref, reason: '看不出视频原声是什么语言（从字幕和音轨看不出来，YouTube 数据里也没写）' });
       continue;
     }
     if (sources.some((s) => sameLang(s.want, want))) continue;

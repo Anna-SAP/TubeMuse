@@ -49,6 +49,10 @@ export async function study(t) {
   await panel.getByTestId('subs-mode-show').click();
   await panel.getByTestId('multicc-panel').waitFor({ timeout: 5000 });
   check((await panel.getByTestId('multicc-panel').isVisible()) && (await panel.getByTestId('study').count()) === 0, '切回「字幕显示」：原来的内容还在');
+  // 这个视频带自动配音，阿拉伯语的自动字幕排第一：多语字幕认出的原声是英语（DECISIONS §166）
+  const origin = panel.getByTestId('multicc-langs').locator('li', { hasText: '原声' });
+  await origin.waitFor({ timeout: 10_000 });
+  check(/English/.test((await origin.textContent()) ?? '') && !/Arabic/.test((await origin.textContent()) ?? ''), `多语字幕里标着原声的是英语，不是阿拉伯语：${await origin.textContent()}`);
   await panel.getByTestId('subs-mode-study').click();
   await panel.getByTestId('study-generate').waitFor({ timeout: 15_000 });
   check(calls().length === before && captions().length === 0, '到这里没有调用大模型，也没有取字幕');

@@ -35,6 +35,7 @@ import {
   fitLine,
   joinCueLines,
   langMatchKey,
+  bestTrack,
   originalLangOf,
   parseJson3,
   primeTrack,
@@ -58,7 +59,7 @@ import {
   type MultiCcPhase,
   type MultiCcTabState,
 } from '../core/multi-captions';
-import { studyOriginal, studyTrack, type StudyCaptionReply, type StudyPage } from '../core/study';
+import { studyTrack, type StudyCaptionReply, type StudyPage } from '../core/study';
 import { pickOriginalTrack, type ExportCaptionReply } from '../core/subtitle-track';
 import { videoIdFromUrl } from '../core/watch';
 
@@ -236,7 +237,7 @@ function resolution(): CcResolution | undefined {
   return resolveSources(list, effectiveLangs(), { autoTranslate: settings.autoTranslate, ...(videoLang?.lang ? { videoLang: videoLang.lang } : {}) });
 }
 
-/** 偏好里有"原声语言"、而字幕轨里看不出来（没有自动生成的字幕）：问后台（官方 videos.list，与自动字幕共用缓存） */
+/** 偏好里有"原声语言"、而字幕轨里看不出来（没有自动生成的字幕，或者有好几种、又没标原声音轨）：问后台（官方 videos.list，与自动字幕共用缓存） */
 function askVideoLang(): void {
   if (videoLangAsked || !videoId) return;
   videoLangAsked = true;
@@ -794,12 +795,12 @@ async function waitUntil(done: () => boolean, deadline: number): Promise<boolean
 
 /**
  * 「问 muse」取哪一种字幕：按你排的语言顺序，这个视频自带的第一种（不用 YouTube 自动翻译：译文不是原话）；
- * 你选的语言它都没有时，用它的第一条字幕轨（多半是自动生成的原声字幕）。
+ * 你选的语言它都没有时，用原声那种语言的；看不出原声就用第一条字幕轨。
  */
 function museSource(l: CcTrackList): CcSource | undefined {
   const res = resolveSources(l, effectiveLangs(), { autoTranslate: false, maxLines: 1, ...(videoLang?.lang ? { videoLang: videoLang.lang } : {}) });
   if (res.sources[0]) return res.sources[0];
-  const track = l.tracks.find((x) => !x.name) ?? l.tracks[0];
+  const track = (res.originalLang ? bestTrack(l.tracks, res.originalLang) : undefined) ?? l.tracks.find((x) => !x.name) ?? l.tracks[0];
   return track ? { key: trackKey(track), want: track.lang, pref: track.lang, label: track.label, track, autoTranslated: false } : undefined;
 }
 
@@ -954,7 +955,7 @@ async function exportCaptions(): Promise<ExportCaptionReply | undefined> {
   if (gone()) return undefined;
   if (!l) return none('没读到播放器的字幕列表（播放器还没准备好，或者这个页面是扩展更新之前打开的：刷新一下）');
   if (!l.tracks.length) return none('这个视频在 YouTube 上没有字幕');
-  // 原声是什么语言：有自动生成的字幕就看得出来；看不出来、字幕又不止一种语言时问一下后台（官方 videos.list）
+  // 原声是什么语言：多半从音轨、自动生成的字幕就看得出来；看不出来、字幕又不止一种语言时问一下后台（官方 videos.list）
   if (needsVideoLang(l)) {
     askVideoLang();
     await waitUntil(() => videoLang !== undefined || gone(), Math.min(deadline, Date.now() + 2000));
@@ -976,7 +977,7 @@ function studyPage(): StudyPage {
   const l = list && list.videoId === videoId ? list : undefined;
   // 多语字幕关着时主循环不读字幕轨列表：这里自己读（读不到时每隔一会儿再试）
   if (videoId && !l && Date.now() - listAt >= 1000) void refreshList();
-  const asking = !!l && !studyOriginal(l) && new Set(l.tracks.map((t) => langMatchKey(t.lang))).size > 1 && videoLang === undefined;
+  const asking = !!l && !originalLangOf(l) && new Set(l.tracks.map((t) => langMatchKey(t.lang))).size > 1 && videoLang === undefined;
   if (asking) askVideoLang();
   const { track, original } = l ? studyTrack(l, videoLang?.lang) : {};
   const labels = new Map<string, string>();
