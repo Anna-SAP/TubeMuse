@@ -50,6 +50,10 @@ export class FakeDrive {
     }
     if (url.pathname.startsWith(`${api}/files/`)) {
       const f = files.get(url.pathname.slice(`${api}/files/`.length));
+      if (f && method === 'DELETE') {
+        files.delete(f.id);
+        return new Response(null, { status: 204 });
+      }
       return f ? new Response(f.text) : json(404, {});
     }
     let saved: Stored | undefined;

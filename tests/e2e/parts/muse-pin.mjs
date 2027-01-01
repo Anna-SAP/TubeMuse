@@ -62,7 +62,8 @@ export async function musePin(t) {
     }
   };
   const pinStatus = (/** @type {string} */ s) => panel.locator(`[data-testid="muse-pin-status"][data-status="${s}"]`).waitFor({ timeout: 10_000 });
-  const clickRow = (/** @type {string} */ title) => page.locator('[data-tubemuse="muse-pin"] .row', { hasText: title }).click();
+  // 上一次点的还没收尾（.busy，变淡）时再点不算数：等它好了再点
+  const clickRow = (/** @type {string} */ title) => page.locator('[data-tubemuse="muse-pin"] .box:not(.busy) .row', { hasText: title }).click();
   const titles = ['Main chat', ...ALL.map((x) => x.title)];
 
   console.log('\n[Muse 固定列表：默认不固定——页面原样，Muse 的列表照旧一离开就收起]');

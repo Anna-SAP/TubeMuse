@@ -7,6 +7,7 @@ import { packTerms, studyProgress } from '../../src/core/study';
 import type { AppContext } from '../../src/services/context';
 import { mergeSettings, stores, studyPackStore, subtitleTrackStore } from '../../src/services/repo';
 import { memoryKV, memoryLocker } from '../../src/services/storage';
+import { packRev } from '../../src/services/study-sync';
 import { deleteStudy, estimateStudy, localTranscript, restoreStudy, runStudy, type StudyMaterial, type StudyStep } from '../../src/services/study-service';
 import { fakeSecret } from './fake-secrets';
 
@@ -92,6 +93,9 @@ describe('生成学习包', () => {
     expect(p.usd).toBeCloseTo(t.calls.length * 0.0006, 6);
     const ledger = await stores.llmLedger.read(t.kv);
     expect(Object.values(ledger.days)[0]!.spentUsd).toBeCloseTo(p.usd, 6);
+    // 目录里记下做完的是哪一版：跨浏览器同步照它传（DECISIONS §165）
+    const rev = await packRev((await t.pack())!);
+    expect((await stores.studyIndex.read(t.kv))[VID]).toMatchObject({ rev, here: rev, title: p.title, createdAt: p.createdAt, terms: packTerms(p).length });
     const before = t.calls.length;
     expect(await t.run()).toEqual(p);
     expect(t.calls.length).toBe(before);
@@ -196,11 +200,19 @@ describe('生成学习包', () => {
     expect(studyProgress(b).phase).toBe('partial');
     expect(b.createdAt).toBeGreaterThan(a.createdAt);
     expect(b.prev?.createdAt).toBe(a.createdAt);
+    // 没做完的不换版本：同步出去的还是上一份
+    expect((await stores.studyIndex.read(t.kv))[VID]!.rev).toBe(await packRev(a));
     await restoreStudy(t.ctx, VID);
     expect(await t.pack()).toEqual(a);
     const c = await t.run({ force: true, signal: new AbortController().signal });
     expect(studyProgress(c).phase).toBe('done');
     expect(c).not.toHaveProperty('prev');
+  });
+
+  it('生成到一半换了 Google 账号（目录被收走）：做完的内容留在本机，不记成现在这个账号的', async () => {
+    const t = setup({ reply: async (_c, n) => void (n === 3 && (await t.kv.remove('studyIndex'))) });
+    expect(studyProgress(await t.run()).phase).toBe('done');
+    expect(await stores.studyIndex.read(t.kv)).toEqual({});
   });
 
   it('两个窗口同时点：只做一份', async () => {
@@ -220,7 +232,7 @@ describe('生成学习包', () => {
 
   it('超过保留上限：删掉最久没动的；手动删除', async () => {
     const t = setup();
-    await stores.studyIndex.write(t.kv, Object.fromEntries(Array.from({ length: STUDY.maxKept }, (_, i) => [`old${i}`, i])));
+    await t.kv.set('studyIndex', Object.fromEntries(Array.from({ length: STUDY.maxKept }, (_, i) => [`old${i}`, i])));
     await t.kv.set('studyPack:old0', { v: 1 });
     await t.run();
     expect(await t.kv.get('studyPack:old0')).toBeUndefined();
@@ -237,7 +249,7 @@ describe('预计花费', () => {
     const s = mergeSettings(undefined);
     const e = estimateStudy(s, { durationSec: 2700 });
     expect(e.usd).toBeGreaterThan(0.01);
-    expect(e.usd).toBeLessThan(0.05);
+    expect(e.usd).toBeLessThan(0.07);
     expect(e.estimatedPrice).toBe(false);
     const t = setup({ reply: (_c, n) => void (n === 3 && t.abort.abort()) });
     const p = await t.run();

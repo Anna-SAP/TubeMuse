@@ -706,7 +706,7 @@ export function startMockServer() {
       const cors = {
         'access-control-allow-origin': '*',
         'access-control-allow-headers': '*',
-        'access-control-allow-methods': 'GET,POST,PATCH,OPTIONS',
+        'access-control-allow-methods': 'GET,POST,PATCH,DELETE,OPTIONS',
       };
       const send = (/** @type {number} */ status, /** @type {unknown} */ data) => {
         res.writeHead(status, { 'content-type': 'application/json', ...cors });

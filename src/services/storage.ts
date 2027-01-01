@@ -20,6 +20,8 @@ export interface SyncArea {
 
 export interface Locker {
   withLock<T>(name: string, fn: () => Promise<T>): Promise<T>;
+  /** 现在没人占着才做，返回做了没有；占着就不等 */
+  tryLock(name: string, fn: () => Promise<void>): Promise<boolean>;
 }
 
 export function chromeKV(area: chrome.storage.StorageArea = chrome.storage.local): KV {
@@ -57,6 +59,7 @@ export function chromeSyncArea(area: chrome.storage.StorageArea = chrome.storage
 export function webLocker(): Locker {
   return {
     withLock: (name, fn) => navigator.locks.request(`tubemuse:${name}`, fn),
+    tryLock: (name, fn) => navigator.locks.request(`tubemuse:${name}`, { ifAvailable: true }, async (lock) => (lock ? (await fn(), true) : false)),
   };
 }
 
@@ -88,15 +91,19 @@ export function memoryKV(initial: Record<string, unknown> = {}): KV & { data: Ma
 
 export function memoryLocker(): Locker {
   const tails = new Map<string, Promise<unknown>>();
-  return {
+  const held = new Map<string, number>();
+  const locker: Locker = {
     withLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
+      held.set(name, (held.get(name) ?? 0) + 1);
       const prev = tails.get(name) ?? Promise.resolve();
-      const run = prev.then(fn, fn);
+      const run = prev.then(fn, fn).finally(() => held.set(name, held.get(name)! - 1));
       tails.set(
         name,
         run.catch(() => undefined),
       );
       return run;
     },
+    tryLock: async (name, fn) => (held.get(name) ? false : locker.withLock(name, async () => (await fn(), true))),
   };
+  return locker;
 }

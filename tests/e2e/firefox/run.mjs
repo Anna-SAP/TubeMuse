@@ -15,7 +15,7 @@ import { spawnSync } from 'node:child_process';
 import { FIREFOX_E2E_ADDON_ID, firefoxRedirectUrl } from '../../../scripts/firefox.mjs';
 import { E2E_CLIENT_SECRET, PORT, dubTranscribes, startMockServer } from '../mock-server.mjs';
 import { driveFiles, putDriveFile } from '../drive-mock.mjs';
-import { STUDY_CHUNKS, STUDY_SENTENCES, STUDY_TEXT, STUDY_VIDEO } from '../study-pages.mjs';
+import { STUDY_CHUNKS, STUDY_SENTENCES, STUDY_TEXT, STUDY_VIDEO, studyPackRev, studyPackSample } from '../study-pages.mjs';
 import { SUNO_SONGS } from '../suno-pages.mjs';
 import { QQ_MUSIC_SONGS, qqMusicSongPath } from '../qqmusic-pages.mjs';
 import { X_ADS_HIDE, X_ADS_KEEP, X_ADS_PATH } from '../x-ads-page.mjs';
@@ -1402,6 +1402,14 @@ try {
     app: 'TubeMuse', kind: 'cloud-sync', format: 1, collection: 'articles', device: 'comet1', label: 'Comet', nonce: 'n2', at: 1_760_000_000_000,
     doc: { ctx: { comet1: 1 }, cells: { [`article/${cloudHn.id}`]: [{ v: cloudHn, d: ['comet1', 1], t: 1_760_000_000_000 }] } },
   });
+  // 学习包（DECISIONS §165）：Comet 上做好的一份，内容单独一个文件
+  const cloudPack = { ...studyPackSample(), videoId: 'cometStudy1' };
+  const cloudRev = studyPackRev(cloudPack);
+  putDriveFile('anna', `tubemuse-study.cometStudy1.${cloudRev}.json`, { app: 'TubeMuse', kind: 'study-pack', format: 1, pack: cloudPack });
+  putDriveFile('anna', 'tubemuse-sync.study.comet1.json', {
+    app: 'TubeMuse', kind: 'cloud-sync', format: 1, collection: 'study', device: 'comet1', label: 'Comet', nonce: 'n3', at: 1_760_000_000_000,
+    doc: { ctx: { comet1: 1 }, cells: { 'pack/cometStudy1': [{ v: { rev: cloudRev, title: cloudPack.title, channel: cloudPack.channel, createdAt: cloudPack.createdAt, model: cloudPack.model, terms: 1 }, d: ['comet1', 1], t: cloudPack.createdAt }] } },
+  });
   const articlesBefore = await b.run(`return (await browser.storage.local.get('emailSaved')).emailSaved ?? null;`);
   const cloudBefore = await b.run(`return (await browser.storage.local.get('bili')).bili ?? null;`);
   await b.run(`await browser.storage.local.set({ bili: { videos: { [args[0].bvid]: args[0] } } });`, [cloudVideo('BV1GJ411x7h7')]);
@@ -1413,6 +1421,10 @@ try {
   await tap('[data-testid=cloud-enable]');
   await b.waitFor(`document.querySelector('[data-testid=cloud-status]').textContent === '已同步'`, { timeout: 30_000, what: '同步状态变成"已同步"' });
   const cloudHave = () => b.run(`return Object.keys((await browser.storage.local.get('bili')).bili.videos).sort();`);
+  const ffPacks = await b.run(`const all = await browser.storage.local.get(null); return { got: all['studyPack:cometStudy1'], ids: Object.entries(all.studyIndex ?? {}).filter(([, e]) => e.rev && e.rev === e.here).map(([id]) => id).sort() };`);
+  check(studyPackRev(ffPacks.got) === cloudRev, 'Comet 上做好的学习包收到了，内容一模一样');
+  const ffUp = driveFiles('anna').filter((f) => f.name.startsWith(`tubemuse-study.${STUDY_VIDEO.id}.`));
+  check(ffUp.length === 1 && studyPackRev(JSON.parse(ffUp[0]?.text ?? '{}').pack) === ffUp[0]?.name.split('.')[2] && ffPacks.ids.join() === [STUDY_VIDEO.id, 'cometStudy1'].sort().join(), `Firefox 里做好的学习包也传上去了，单独一个文件：${ffUp.map((f) => f.name).join()}`);
   const cloudUi = await b.exec(`const q = (id) => document.querySelector('[data-testid=' + id + ']')?.textContent ?? ''; return { account: q('cloud-account'), ok: q('cloud-last-ok'), browsers: q('cloud-browsers') };`);
   check(JSON.stringify(await cloudHave()) === JSON.stringify(['BV1GJ411x7h7', 'BV1xx411c7mD']), 'Comet 传上去的收到了，自己的也在');
   check(cloudUi.account === 'anna@example.com' && !cloudUi.ok.includes('还没有') && cloudUi.browsers.includes('Comet'), `写明账号、最近成功时间、一起同步的浏览器：${JSON.stringify(cloudUi)}`);

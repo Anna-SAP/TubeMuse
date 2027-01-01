@@ -8,9 +8,10 @@ import { MULTICC_MSG } from '../../core/multi-captions';
 import { SOURCE_NAMES, chapterTarget, sentenceAt, stamp, studyFit, studyMarkdown, studyProgress, vocabTarget, type StudyCaptionReply, type StudyPack as Pack, type StudyPage, type StudySource } from '../../core/study';
 import { asrPrice, formatUsd, type SubtitleTabState } from '../../core/subtitles';
 import { formatDuration } from '../../core/time';
+import { sendCloudOp } from '../../services/cloud-sync-service';
 import { AppError } from '../../services/errors';
 import { taskModel } from '../../services/llm-factory';
-import { stores, studyPackStore, subtitleTrackStore, type Settings } from '../../services/repo';
+import { cloudDocStore, stores, studyPackStore, subtitleTrackStore, type Settings } from '../../services/repo';
 import { deleteStudy, estimateStudy, localTranscript, restoreStudy, type StudyMaterial } from '../../services/study-service';
 import { appCtx, useLlmSpend, useStore } from '../shared/app';
 import { ErrorBox, Notice, Spinner } from '../shared/components';
@@ -30,6 +31,18 @@ const langName = (code: string): string => {
 /** 带自动配音的视频能有二十来种字幕：只列前几种 */
 const labelList = (labels: readonly string[]): string => (labels.length > 4 ? `${labels.slice(0, 3).join('、')}等 ${labels.length} 种` : labels.join('、'));
 const openSettings = () => chrome.runtime.openOptionsPage();
+
+const studyDoc = cloudDocStore('study');
+/** 这个视频的学习包同步到哪一步（DECISIONS §165）。没开同步时 undefined：界面和没有这个功能时一样 */
+function useStudySync(videoId: string): 'synced' | 'waiting' | 'elsewhere' | 'on' | undefined {
+  const cloud = useStore(stores.cloudSync);
+  const entry = useStore(stores.studyIndex)?.[videoId];
+  const packs = useStore(studyDoc)?.packs;
+  if (!cloud?.enabled) return undefined;
+  if (!entry?.rev || entry.gone) return 'on';
+  if (entry.here !== entry.rev) return 'elsewhere';
+  return packs?.[entry.rev] ? 'synced' : 'waiting';
+}
 
 /** 你确认过"原声是英文"的视频（看不出原声时）；关掉侧边栏就忘 */
 const confirmed = new Set<string>();
@@ -170,6 +183,7 @@ function Cost({ settings, src }: { settings: Settings; src: { durationSec: numbe
 function Start({ page, tabId, settings, noKey, job, busyElsewhere }: Shared) {
   const [, again] = useState(0);
   const videoId = page.videoId!;
+  const sync = useStudySync(videoId);
   let fit = studyFit(page);
   if (fit === 'unsure' && confirmed.has(videoId)) fit = 'ok';
   const [slow, setSlow] = useState(false);
@@ -184,6 +198,15 @@ function Start({ page, tabId, settings, noKey, job, busyElsewhere }: Shared) {
     <section class="panel" data-testid="study-start">
       <h2>为当前视频生成学习包</h2>
       <VideoCard page={page} />
+      {sync === 'elsewhere' && (
+        <Notice>
+          <strong data-testid="study-elsewhere">这个视频在另一个浏览器里已经有学习包，内容还没下载到这里。</strong>
+          <div>同步好了会直接出现，不用再花钱生成。</div>
+          <button class="btn small" onClick={() => void sendCloudOp({ op: 'sync' }).catch(() => undefined)}>
+            立即同步
+          </button>
+        </Notice>
+      )}
       {fit === 'loading' &&
         (slow ? (
           <Notice kind="warn">
@@ -273,10 +296,11 @@ function Plan({ durationSec }: { durationSec: number }) {
 }
 
 function Disclosure({ settings }: { settings: Settings }) {
+  const cloud = useStore(stores.cloudSync);
   const { provider, model } = taskModel(settings, 'studyChunk');
   return (
     <p class="muted small" data-testid="study-disclosure">
-      点「生成学习包」之前不调用大模型、不花钱。点了之后，这个视频的英文字幕、标题和频道名会发送给你配置的大模型（{PROVIDERS[provider]} · {model}）；结果只存在这个浏览器里，不进跨浏览器同步。
+      点「生成学习包」之前不调用大模型、不花钱。点了之后，这个视频的英文字幕、标题和频道名会发送给你配置的大模型（{PROVIDERS[provider]} · {model}）；{cloud?.enabled ? '结果存在这个浏览器里，做完后随跨浏览器同步另存一份在你自己的 Google Drive，别的浏览器同步后也能看' : '结果只存在这个浏览器里'}。
     </p>
   );
 }
@@ -373,6 +397,7 @@ function Ready({ page, tabId, settings, noKey, job, busyElsewhere, pack, seek }:
   const [jump, setJump] = useState<{ chapter: number }>();
   const [ask, setAsk] = useState<'again' | 'delete'>();
   const g = studyProgress(pack);
+  const sync = useStudySync(pack.videoId);
   const working = job?.phase === 'running' || job?.phase === 'stopping';
   const running = working && job.step?.at === 'chunks' ? job.step.running : [];
   const local = pack.source.kind === 'local';
@@ -414,6 +439,11 @@ function Ready({ page, tabId, settings, noKey, job, busyElsewhere, pack, seek }:
               没做完，已缓存做好的部分
             </span>
           )}
+          {!working && g.phase === 'done' && sync && (
+            <span class="badge" data-testid="study-sync" title={sync === 'synced' ? '云端也有这一份：别的浏览器同步后打开这个视频，看到的是同样的学习包' : '几秒后自动传，也可以点顶上的「立即同步」'}>
+              {sync === 'synced' ? '已同步' : sync === 'elsewhere' ? '有更新的一份，等待同步' : '等待同步'}
+            </span>
+          )}
           <span class="badge" data-testid="study-source">
             {SOURCE_NAMES[pack.source.kind]}
           </span>
@@ -429,6 +459,7 @@ function Ready({ page, tabId, settings, noKey, job, busyElsewhere, pack, seek }:
           <div data-testid="study-partial">
             <Notice kind="warn">
               {g.phase === 'outline' ? '还没分好章就停下了。' : `${g.total} 段里做好了 ${g.ok} 段${g.failed ? `，${g.failed} 段没做成` : ''}。做好的照常能用，接着生成只补没做的。`}
+              {sync && '没做完的只在这个浏览器里，做完才同步。'}
             </Notice>
             <Cost settings={settings} src={pack} />
             {noKey && <NoKey settings={settings} />}
@@ -457,7 +488,7 @@ function Ready({ page, tabId, settings, noKey, job, busyElsewhere, pack, seek }:
         </div>
         {ask === 'again' && !working && (
           <div class="study-ask-box" data-testid="study-again-box">
-            <p>从头再做一份，会再花一次钱。现在这份留到新的做完；没做完可以换回来。</p>
+            <p>从头再做一份，会再花一次钱。现在这份留到新的做完；没做完可以换回来。{sync && '做完以后，别的浏览器里的也会换成新的。'}</p>
             <Cost settings={settings} src={{ durationSec: pack.durationSec }} />
             {noKey && <NoKey settings={settings} />}
             <div class="row wrap">
@@ -472,7 +503,7 @@ function Ready({ page, tabId, settings, noKey, job, busyElsewhere, pack, seek }:
         )}
         {ask === 'delete' && !working && (
           <div class="study-ask-box">
-            <p>删掉这个视频的学习包？删了就没有了，再要得重新花钱生成。已经存进术语表的词不受影响。</p>
+            <p>删掉这个视频的学习包？删了就没有了，再要得重新花钱生成。{sync && '别的浏览器里同步过去的也会一起删掉。'}已经存进术语表的词不受影响。</p>
             <div class="row wrap">
               <button class="btn small danger" data-testid="study-delete-ok" onClick={() => void deleteStudy(appCtx(), pack.videoId).then(() => studyJob.clear())}>
                 确认删除

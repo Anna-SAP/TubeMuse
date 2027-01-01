@@ -1818,8 +1818,9 @@ export const STUDY = {
   fullCoverage: 0.9,
   /** 还没取到字幕时按每分钟多少词估花费（英文访谈的常见语速） */
   wordsPerMin: 150,
-  /** 估花费用的用量（token）：outline、chunk 里的 in / out 是固定部分，perWord 是每个英文词 */
-  estimate: { outlineIn: 1_200, outlineInPerWord: 1.5, outlineOut: 2_500, chunkIn: 1_500, chunkInPerWord: 1.4, chunkOut: 600, chunkOutPerWord: 5.5 },
+  /** 估花费用的用量（token）：outline、chunk 里的 in / out 是固定部分，perWord 是每个英文词。
+   * 每词输出 14 是照第一次真实生成校准的（2027-01-02，67 分钟的访谈实际约 $0.091，按原来的 5.5 只估到约 $0.04） */
+  estimate: { outlineIn: 1_200, outlineInPerWord: 1.5, outlineOut: 2_500, chunkIn: 1_500, chunkInPerWord: 1.4, chunkOut: 600, chunkOutPerWord: 14 },
   /** 各种文字最多多少字 */
   limits: { title: 200, chapterTitle: 120, gist: 600, point: 300, question: 300, en: 1_200, zh: 800, term: 80, ipa: 80, pos: 20, gloss: 80, name: 80, role: 80, points: 8, speakers: 8 },
   /** 本机最多留多少个视频的学习包 */
@@ -2098,6 +2099,10 @@ export const CLOUD_SYNC = {
   /** 云端文件的格式版本：比这里新的不读，请你先更新这个浏览器里的 TubeMuse */
   formatVersion: 1,
   filePrefix: 'tubemuse-sync.',
+  /** 学习包的内容：一版一个文件，写好就不再改（DECISIONS §165）。开头和上面的不一样，旧版本的 TubeMuse 不会把它当成记录文件 */
+  packPrefix: 'tubemuse-study.',
+  /** 同时下载几个学习包 */
+  packConcurrency: 3,
   /** 你改了东西以后等这么久再传（连着改几下只传一次） */
   pushDelayMs: 4_000,
   /** 没有改动时，隔这么久看一次另一个浏览器有没有新的（分钟） */

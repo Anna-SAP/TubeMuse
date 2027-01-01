@@ -199,7 +199,7 @@ describe('收听记录与学到的偏好：各记各的，加起来', () => {
 
 describe('不带走的', () => {
   it('同步的键只有这些：没有 Key、令牌、设置、观看记录、Muse、账本、缓存', () => {
-    expect([...CLOUD_KEYS].sort()).toEqual(['adjustments', 'bili', 'corrections', 'douban', 'emailSaved', 'qqMusic', 'rankingModel', 'ratings', 'searchSessions', 'suno', 'xGlossary', 'xhs', 'xyzFollows', 'xyzListens', 'xyzSaved', 'xyzSnapshots'].sort());
+    expect([...CLOUD_KEYS].sort()).toEqual(['adjustments', 'bili', 'corrections', 'douban', 'emailSaved', 'qqMusic', 'rankingModel', 'ratings', 'searchSessions', 'studyIndex', 'suno', 'xGlossary', 'xhs', 'xyzFollows', 'xyzListens', 'xyzSaved', 'xyzSnapshots'].sort());
   });
 
   it('快照里的字幕文字、豆瓣评论、博主最新笔记、节目最近几集、收听会话记号都不进文档', () => {

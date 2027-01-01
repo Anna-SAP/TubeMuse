@@ -28,6 +28,8 @@ export interface Drive {
   create(name: string, text: string): Promise<DriveFile>;
   /** 文件已经不在了返回 undefined */
   update(id: string, text: string): Promise<DriveFile | undefined>;
+  /** 删掉一个自己传的文件；已经不在了也算成 */
+  remove(id: string): Promise<void>;
 }
 
 /** 界面上除了说原因，还给什么按钮 */
@@ -143,6 +145,10 @@ export function googleDrive(d: { http: typeof fetch; endpoints: Pick<Endpoints, 
     async update(id, text) {
       const res = await call(`${d.endpoints.driveUpload}/files/${encodeURIComponent(id)}?uploadType=media&fields=${FIELDS}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json; charset=UTF-8' }, body: text });
       return res.status === 404 ? undefined : written(res);
+    },
+    async remove(id) {
+      const res = await call(`${d.endpoints.drive}/files/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (!res.ok && res.status !== 404) throw await bad(res);
     },
   };
 }

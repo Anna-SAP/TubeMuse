@@ -1,5 +1,6 @@
 // @ts-check
 // 英文视频学习包（DECISIONS §164）的测试素材：一个约 4000 词的"英文访谈"（人工英文、自动英文、中文三种字幕），和假大模型的两种回答。
+import { createHash } from 'node:crypto';
 
 /** 一句 20 个词、1.6 秒；编号让每一句都不一样 */
 const SENTENCES = 200;
@@ -39,6 +40,30 @@ export async function studyTurn() {
   while (studyPace.allow <= 0) await new Promise((r) => setTimeout(r, 50));
   studyPace.allow--;
 }
+
+/** 一份做完的学习包：跨浏览器同步的测试直接放进存储（DECISIONS §165） */
+export const studyPackSample = () => ({
+  v: 1,
+  videoId: STUDY_VIDEO.id,
+  title: STUDY_VIDEO.title,
+  channel: STUDY_VIDEO.author,
+  durationSec: STUDY_VIDEO.seconds,
+  source: { kind: 'manual', label: 'English', words: 40 },
+  punctuated: true,
+  createdAt: 1_767_200_000_000,
+  updatedAt: 1_767_200_100_000,
+  provider: 'anthropic',
+  model: 'claude-haiku-5-5',
+  usd: 0.09,
+  calls: 2,
+  outline: { gist: '同步过来的主旨。', points: [{ claim: '同步过来的观点', support: '理由', t: 1.6 }], speakers: [], chapters: [{ t: 0, end: STUDY_VIDEO.seconds, en: 'Synced chapter', zh: '同步过来的一章', gist: '主旨', ask: 'Why?', askZh: '为什么？' }] },
+  chunks: [{ ch: 0, t: 0, end: STUDY_VIDEO.seconds, words: 40, quota: 1, from: 0, to: 40, state: 'ok', sents: [0, 1].map((i) => ({ t: i * 1.6, end: i * 1.6 + 1.5, en: line(i), zh: `同步过来的译文 ${i + 1}` })), terms: [{ term: 'profound', said: 'profound', ipa: '/prəˈfaʊnd/', pos: 'adj.', level: 'C1', gloss: '深刻的', t: 0, s: 0 }] }],
+});
+
+/** 键排过序的 JSON（和 src/core/text.ts 的 canonicalJson 一样） @param {any} v @returns {string} */
+const canonical = (v) => (Array.isArray(v) ? `[${v.map(canonical).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}` : JSON.stringify(v));
+/** 这一份是哪一版（和 services/study-sync.ts 的 packRev 一样） */
+export const studyPackRev = (/** @type {unknown} */ pack) => createHash('sha256').update(canonical(pack)).digest('hex').slice(0, 32);
 
 /** 通读分章，或者一段双语；不是学习包的提示词返回 undefined */
 export function studyAnswer(/** @type {string} */ system, /** @type {string} */ user) {

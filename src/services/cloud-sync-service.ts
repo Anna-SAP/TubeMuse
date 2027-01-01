@@ -1,4 +1,4 @@
-// 跨浏览器同步（2026-12-26 新增，用户要求，见 DECISIONS §146）：把九类记录放进你自己 Google Drive 的应用数据文件夹，各浏览器登录同一个 Google 账号就一样。
+// 跨浏览器同步（2026-12-26 新增，用户要求，见 DECISIONS §146）：把十类记录放进你自己 Google Drive 的应用数据文件夹，各浏览器登录同一个 Google 账号就一样。
 //
 // 本机存储是第一现场：各页照旧只读写它，断网、没登录都不影响。后台在你改了东西之后、和每隔几分钟，做一次：
 //   1. 问清楚现在这个令牌是哪个 Google 账号；和本机记录绑定的不是同一个，就停下等你选，什么都不传、不下载
@@ -10,6 +10,7 @@
 import { CLOUD_SYNC } from '../config/defaults';
 import { docText, emptyDoc, mergeDocs, parseDoc, rekeyDoc, type CloudDoc } from '../core/cloud-merge';
 import { capture, clashes, CLOUD_COLLECTIONS, CLOUD_KEYS, collectionOf, fillAbsent, project, settleClash, type CloudCollection, type CloudCollectionId, type CloudKey, type CloudParts } from '../core/cloud-records';
+import { sha256 } from '../core/digest';
 import { revertChanges } from '../core/learning';
 import { canonicalJson } from '../core/text';
 import type { AppContext } from './context';
@@ -17,6 +18,7 @@ import { connectYouTube } from './auth-service';
 import { DriveError, googleDrive, type Drive, type DriveFile } from './drive';
 import { AppError, toAppError, type ErrorKind } from './errors';
 import { cloudDocStore, cloudStashStore, stores, type CloudDocState, type CloudNotes, type CloudSyncState } from './repo';
+import { adoptPacks, exchangePacks, isPackKey, sweepPacks } from './study-sync';
 
 export const CLOUD_MESSAGE = 'tubemuse:cloud';
 /** 设置页、侧边栏发给后台的 */
@@ -56,11 +58,6 @@ function parseName(name: string): { c: CloudCollection; dev: string } | undefine
 }
 
 const newDev = (): string => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(36).padStart(2, '0')).join('').slice(0, 14);
-
-async function digest(text: string): Promise<string> {
-  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
-}
 
 // ── 锁 ──
 
@@ -195,7 +192,8 @@ interface Remote {
 
 /** 一趟：下载变了的 → 合并 → 传自己的。返回跳过了哪些 */
 async function pass(ctx: AppContext, drive: Drive, s: Session, label: string, force: boolean): Promise<{ s: Session; problems: string[]; devices: NonNullable<CloudSyncState['devices']> }> {
-  const listed = (await drive.list()).flatMap((file): Remote[] => {
+  const files = await drive.list();
+  const listed = files.flatMap((file): Remote[] => {
     const n = parseName(file.name);
     return n ? [{ ...n, file }] : [];
   });
@@ -261,6 +259,7 @@ async function pass(ctx: AppContext, drive: Drive, s: Session, label: string, fo
       }),
   );
 
+  await adoptPacks(ctx);
   for (const c of CLOUD_COLLECTIONS) {
     if (blocked.has(c)) continue;
     // 合并进本机
@@ -268,20 +267,27 @@ async function pass(ctx: AppContext, drive: Drive, s: Session, label: string, fo
       await check(ctx, s);
       const l = await load(ctx, c, s.dev);
       const before = docText(l.st.doc);
-      for (const { file, doc } of got.get(c) ?? []) {
-        if (doc) l.st.doc = mergeDocs(l.st.doc, doc);
-        l.st.seen[file.id] = file.ver;
-      }
+      // 先放回开头核对过的，再记这一趟下载的：次序反了，刚下载的版本会被旧的盖掉，以后每一趟都重下一遍
       const known = states.get(c.id)!;
       if (!stranger) {
         if (known.own) l.st.own = known.own;
         Object.assign(l.st.seen, known.seen);
       }
+      for (const { file, doc } of got.get(c) ?? []) {
+        if (doc) l.st.doc = mergeDocs(l.st.doc, doc);
+        l.st.seen[file.id] = file.ver;
+      }
       const merged = docText(l.st.doc) !== before;
       await save(ctx, c, l, l.dirty || merged || !!got.get(c)?.length);
       const text = docText(l.st.doc);
-      return { st: l.st, text, hash: await digest(text) };
+      return { st: l.st, text, hash: await sha256(text) };
     });
+    // 学习包的内容另外存：先把内容补齐，再传说"有这一版"的目录
+    if (c.id === 'study') {
+      const got = await exchangePacks(ctx, drive, files, { refs: packRefs(up.st.doc), packs: up.st.packs ?? {}, alive: () => check(ctx, s) });
+      problems.push(...got.problems);
+      if (canonicalJson(got.packs) !== canonicalJson(up.st.packs ?? {})) await record(ctx, c, s, { packs: got.packs });
+    }
     // 传自己的
     const own = listed.find((r) => r.c === c && r.file.id === up.st.own?.id);
     // 你在 Google 那边把应用数据删了：照本机的重新传一份。刚传完的可能还没列出来，等几分钟再算
@@ -300,8 +306,20 @@ async function pass(ctx: AppContext, drive: Drive, s: Session, label: string, fo
     const file = (up.st.own && (await drive.update(up.st.own.id, json))) || (await drive.create(cloudFileName(c.id, s.dev), json));
     await record(ctx, c, s, { own: { id: file.id, ver: file.ver }, nonce, pending: undefined, sent: up.hash, upAt: ctx.now() });
   }
+  // 目录传好了才清：别的浏览器先看到"不用了"，再看到内容没了
+  const study = collectionOf('study')!;
+  if (!blocked.has(study)) {
+    const st = await cloudDocStore('study').read(ctx.kv);
+    if (st.packs && st.sent === (await sha256(docText(st.doc)))) {
+      const left = await sweepPacks(drive, files, st.packs, packRefs(st.doc));
+      if (Object.keys(left).length !== Object.keys(st.packs).length) await record(ctx, study, s, { packs: left });
+    }
+  }
   return { s, problems, devices };
 }
+
+/** 目录里提到的各版学习包；两边各有一份、等你挑的时候，两份都算 */
+const packRefs = (doc: CloudDoc): Set<string> => new Set(Object.values(doc.cells).flatMap((writes) => writes.map((w) => (w.v as { rev?: unknown } | null)?.rev).filter((rev): rev is string => typeof rev === 'string')));
 
 /** 只改文档旁边的记号，不动内容 */
 async function record(ctx: AppContext, c: CloudCollection, s: Session, patch: Partial<CloudDocState>): Promise<void> {
@@ -432,11 +450,11 @@ export async function chooseAccount(ctx: AppContext, choice: 'separate' | 'merge
       const st = await stores.cloudSync.read(ctx.kv);
       if (!st.enabled || !st.account || st.other?.id !== to) throw new AppError('input', '现在连的已经不是刚才那个 Google 账号了', '看一下现在显示的账号再选');
       const docKeys = CLOUD_COLLECTIONS.map((c) => cloudDocStore(c.id).key);
-      const keys = [...CLOUD_KEYS.map((k) => stores[k].key), ...docKeys];
+      const all = await ctx.kv.getAll();
+      const keys = [...CLOUD_KEYS.map((k) => stores[k].key), ...docKeys, ...Object.keys(all).filter(isPackKey)];
       const next: CloudSyncState = { ...omitState(st, 'other', 'lastOkAt', 'devices', 'problems', 'error', 'fails', 'nextAt'), account: st.other, dev: newDev() };
       if (choice === 'separate') {
         next.glossaryOwner = st.glossaryOwner ?? st.account.id;
-        const all = await ctx.kv.getAll();
         await cloudStashStore(st.account.id).write(ctx.kv, { account: st.account, at: ctx.now(), ...(st.dev ? { dev: st.dev } : {}), data: Object.fromEntries(keys.filter((k) => all[k] !== undefined).map((k) => [k, all[k]])) });
         const back = await cloudStashStore(st.other.id).read(ctx.kv);
         if (back?.dev) next.dev = back.dev;

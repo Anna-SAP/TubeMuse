@@ -58,8 +58,8 @@ export function CloudSync() {
   return (
     <div data-testid="cloud-sync">
       <p class="muted small">
-        开启后，找片、豆瓣、小红书、B 站、小宇宙、Suno、QQ 音乐、文章的收藏（邮件和 Hacker News）和术语表的记录，在登录同一个 Google 账号的各个浏览器里自动保持一致：新增、修改、删除都会传过去。数据放在<strong>你自己的 Google Drive</strong>里一个只有 TubeMuse 看得见的应用数据文件夹，不经过别的服务器；本机的一份仍是主的，断网、没登录都照常用，联网后再补上。
-        不同步的：Muse、API Key 和各种令牌、设置、观看记录、字幕与转写、文章里没收藏的评分和译名、缓存、花费记录。
+        开启后，找片、豆瓣、小红书、B 站、小宇宙、Suno、QQ 音乐、文章的收藏（邮件和 Hacker News）、术语表的记录和做完的学习包，在登录同一个 Google 账号的各个浏览器里自动保持一致：新增、修改、删除都会传过去。数据放在<strong>你自己的 Google Drive</strong>里一个只有 TubeMuse 看得见的应用数据文件夹，不经过别的服务器；本机的一份仍是主的，断网、没登录都照常用，联网后再补上。
+        不同步的：Muse、API Key 和各种令牌、设置、观看记录、字幕与转写、文章里没收藏的评分和译名、缓存、花费记录、没做完的学习包。
       </p>
       <dl class="kv">
         <dt>Google 账号</dt>

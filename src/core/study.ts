@@ -358,6 +358,58 @@ export function studyProgress(p: StudyPack): StudyProgress {
 
 export const chunkGaps = (c: StudyChunk): number => (c.sents ?? []).filter((s) => !s.zh).length;
 
+// ── 目录（哪些视频有学习包）与跨浏览器同步 ──
+
+/**
+ * 目录里的一条。包本身按视频分键存放；目录里只记做完的那一份是哪一版、叫什么，同步靠它认新旧（DECISIONS §165）。
+ * 没做完的没有 rev：只在本机，不同步。
+ */
+export interface StudyEntry {
+  /** 最近一次在这个浏览器里动它的时间（只在本机） */
+  at: number;
+  /** 做完的那一份的版本：内容的摘要。内容一样版本就一样，换一份就是另一个版本 */
+  rev?: string;
+  title?: string;
+  channel?: string;
+  createdAt?: number;
+  model?: string;
+  terms?: number;
+  /** 本机现在存着的是哪一版（只在本机）：和 rev 不一样 = 内容还没下载到 */
+  here?: string;
+  /** 别的浏览器删了它，本机的内容还没收走（只在本机） */
+  gone?: true;
+}
+export type StudyIndex = Record<string, StudyEntry>;
+export type StudyDone = Required<Pick<StudyEntry, 'rev' | 'title' | 'channel' | 'createdAt' | 'model' | 'terms'>>;
+
+const isRev = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{32}$/.test(v);
+
+/** 存储里的、云端来的都过这一道。0.1.0.148 的目录只有一个时间（数字），照样认 */
+export function sanitizeStudyIndex(raw: unknown): StudyIndex {
+  const out: StudyIndex = {};
+  for (const [id, v] of Object.entries(raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {})) {
+    if (!/^[\w-]{1,32}$/.test(id) || id === '__proto__') continue;
+    const e = (typeof v === 'number' ? { at: v } : v) as Partial<StudyEntry> | null;
+    if (!e || typeof e !== 'object' || typeof e.at !== 'number' || !Number.isFinite(e.at)) continue;
+    out[id] = {
+      at: e.at,
+      ...(isRev(e.rev) ? { rev: e.rev, title: str(e.title, L.title), channel: str(e.channel, L.name), createdAt: count(e.createdAt), model: str(e.model, L.name), terms: count(e.terms) } : {}),
+      ...(isRev(e.here) ? { here: e.here } : {}),
+      ...(e.gone === true ? { gone: true as const } : {}),
+    };
+  }
+  return out;
+}
+const count = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
+
+/** 做完的那一份（不带续跑用的字幕原词和留着的上一份）。正在重新生成、还没做完时是留着的上一份；一份都没做完过时 undefined */
+export function finishedPack(p: StudyPack | null | undefined): StudyPack | undefined {
+  const done = [p, p?.prev].find((x) => x && x.chunks.length > 0 && studyProgress(x).phase === 'done');
+  if (!done) return undefined;
+  const { src: _src, prev: _prev, ...pack } = done;
+  return pack;
+}
+
 /** 存储里读出来的：版本不对、缺关键字段的当没有 */
 export function readPack(raw: unknown, videoId: string): StudyPack | null {
   const p = raw as StudyPack | null | undefined;

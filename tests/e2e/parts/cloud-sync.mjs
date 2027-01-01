@@ -1,11 +1,12 @@
 // @ts-check
 // 跨浏览器同步（DECISIONS §146）：两个真的浏览器（两个用户目录）连同一个（假的）Google 账号，存储、后台、授权、Drive 请求都是真的跑。
-// 首次合并、改动自动传过去、删除不复活、「文章」的收藏在另一个浏览器里看得到（§158）、离线后各自的都在、换账号时停下、API 没启用时说清楚、断开后不再发请求。
+// 首次合并、改动自动传过去、删除不复活、「文章」的收藏在另一个浏览器里看得到（§158）、学习包在另一个浏览器里打开同一个视频就有（§165）、离线后各自的都在、换账号时停下、API 没启用时说清楚、断开后不再发请求。
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { check, shots } from '../harness.mjs';
+import { check, MOCK, shots } from '../harness.mjs';
 import { E2E_CLIENT_SECRET } from '../mock-server.mjs';
+import { STUDY_VIDEO, studyPackRev, studyPackSample } from '../study-pages.mjs';
 import { DRIVE_SCOPE, driveFiles, driveMode, YT_SCOPE } from '../drive-mock.mjs';
 
 /** @param {import('../harness.mjs').Harness} t */
@@ -182,6 +183,41 @@ export async function cloudSync(t) {
   await now(options);
   await now(b);
   check(!(hnArticle.id in (await articles(sw2))) && JSON.stringify(Object.keys(await articles(sw)).sort()) === JSON.stringify(Object.keys(articlesBefore).sort()), '再来回同步也没有活过来，原来收藏的都还在');
+
+  console.log('\n[跨浏览器同步：学习包（DECISIONS §165）——在一边做好的，另一边同步后打开同一个视频就有，不调大模型；删掉两边都没有]');
+  const packKey = `studyPack:${STUDY_VIDEO.id}`;
+  const packOf = async (/** @type {Worker} */ w) => /** @type {any} */ ((await w.evaluate((k) => /** @type {any} */ (globalThis).chrome.storage.local.get(k), packKey))[packKey]);
+  const packFiles = () => driveFiles('anna').filter((f) => f.name.startsWith(`tubemuse-study.${STUDY_VIDEO.id}.`));
+  const sample = studyPackSample();
+  check(((await options.getByTestId('cloud-sync').textContent()) ?? '').includes('做完的学习包'), '设置页第 26 节的范围里有学习包');
+  // 0.1.0.148 留下的样子：目录里只有一个时间
+  await sw.evaluate(([k, pack, id, at]) => /** @type {any} */ (globalThis).chrome.storage.local.set({ [/** @type {string} */ (k)]: pack, studyIndex: { [/** @type {string} */ (id)]: at } }), /** @type {const} */ ([packKey, sample, STUDY_VIDEO.id, Date.now()]));
+  await now(options);
+  check(packFiles().length === 1, `更新前生成的也传上去了，单独一个文件：${packFiles().map((f) => f.name).join()}`);
+  const llmBefore = requests.filter((r) => r.path.startsWith('/anthropic')).length;
+  await now(b);
+  check(studyPackRev((await packOf(sw2)) ?? null) === studyPackRev(sample), '另一个浏览器里存下的是一模一样的一份');
+  await page2.bringToFront();
+  await page2.getByRole('tab', { name: '字幕' }).click();
+  const [watch2] = await Promise.all([other.waitForEvent('page'), page2.evaluate((u) => /** @type {any} */ (globalThis).chrome.tabs.create({ url: u, active: true }), `${MOCK}/watch?v=${STUDY_VIDEO.id}`)]);
+  await watch2.waitForLoadState('load');
+  await page2.getByTestId('subs-mode-study').click();
+  await page2.getByTestId('study-sync').filter({ hasText: '已同步' }).waitFor({ timeout: 20_000 });
+  const head = (await page2.getByTestId('study-head').textContent()) ?? '';
+  check(head.includes('已缓存在本机') && head.includes(sample.title), `另一个浏览器打开同一个视频：学习包直接出现：${head.slice(0, 90)}`);
+  await page2.getByTestId('study-tab-bilingual').click();
+  check(((await page2.getByTestId('study-sentence').first().textContent()) ?? '').includes(sample.chunks[0]?.sents[0]?.zh ?? '？'), '双语对照里的中文也在');
+  await page2.screenshot({ path: join(shots, 'cloud-study.png') });
+  check(requests.filter((r) => r.path.startsWith('/anthropic')).length === llmBefore, '从头到尾没有调用大模型');
+  await page2.getByTestId('study-head').getByRole('button', { name: '删除…' }).click();
+  await page2.getByTestId('study-delete-ok').click();
+  await until(async () => (await packOf(sw2)) === undefined);
+  await now(b);
+  await now(options);
+  check((await packOf(sw)) === undefined && packFiles().length === 0, '在一边删掉：另一边也没了，云端的内容也删了');
+  await now(b);
+  check((await packOf(sw2)) === undefined, '再同步也没有活过来');
+  await watch2.close();
   await page2.close();
 
   console.log('\n[跨浏览器同步：没连上时各改各的，恢复后都在；失败说得清原因]');
