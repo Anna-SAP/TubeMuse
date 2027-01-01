@@ -44,7 +44,7 @@ export async function study(t) {
   check(['概览', '章节', '双语', '词汇'].every((x) => card !== x) && /约 \d+ 个/.test(await text('study-plan')), `生成清单：${await text('study-plan')}`);
   await panel.getByTestId('study-cost').filter({ hasText: '预算还剩' }).waitFor({ timeout: 5000 });
   check(/约 \$0\.0\d+/.test(await text('study-cost')) && (await text('study-cost')).includes('预算还剩'), `预计花费：${await text('study-cost')}`);
-  check((await text('study-disclosure')).includes('Anthropic') && (await text('study-disclosure')).includes('不进跨浏览器同步'), '说明点了之后字幕发给谁、结果存哪');
+  check((await text('study-disclosure')).includes('Anthropic') && (await text('study-disclosure')).includes('结果只存在这个浏览器里'), '说明点了之后字幕发给谁、结果存哪');
   await panel.screenshot({ path: join(shots, '95-study-start.png'), fullPage: true });
   await panel.getByTestId('subs-mode-show').click();
   await panel.getByTestId('multicc-panel').waitFor({ timeout: 5000 });

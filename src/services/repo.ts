@@ -1,7 +1,7 @@
 // 类型化的本地数据仓库：每个键一个 Store，读时补默认值，改时加锁。
 
 import { emptyStoryState, sanitizeStoryState, type StoryState } from '../core/story';
-import { readPack, type StudyPack } from '../core/study';
+import { readPack, sanitizeStudyIndex, type StudyIndex, type StudyPack } from '../core/study';
 import { emptyXAuthorState, sanitizeXAuthorState, type XAuthorState } from '../core/x-author';
 import { DEFAULT_FACTOR_WEIGHTS, DEFAULT_SETTINGS, DOUBAN, X_DEFAULTS_VERSION } from '../config/defaults';
 import { EMPTY_LEDGER, type QuotaLedger } from '../core/quota';
@@ -309,8 +309,8 @@ export const stores = {
   xGlossary: new Store<XGlossaryState>('xGlossary', emptyXGlossary, sanitizeXGlossary),
   /** 术语表最近一次同步的结果；还没同步过是空的 */
   xGlossarySync: new Store<XGlossarySync | null>('xGlossarySync', () => null),
-  /** 英文视频学习包（DECISIONS §164）：哪些视频有学习包、最近一次是什么时候（包本身按视频分键存放，见 studyPackStore）。不进跨浏览器同步 */
-  studyIndex: new Store<Record<string, number>>('studyIndex', () => ({}), (v) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, number>) : {})),
+  /** 英文视频学习包的目录（DECISIONS §164、§165）：哪些视频有学习包、做完的是哪一版。包本身按视频分键存放，见 studyPackStore */
+  studyIndex: new Store<StudyIndex>('studyIndex', () => ({}), sanitizeStudyIndex),
   /** 跨浏览器同步的状态（DECISIONS §146）：开没开、连的哪个 Google 账号、上次成功和失败（不进导出） */
   cloudSync: new Store<CloudSyncState>('cloudSync', () => ({ enabled: false }), (v) => (v && typeof v === 'object' ? { enabled: false, ...(v as object) } : { enabled: false })),
   /** 跨浏览器同步：两边同时改过、要你挑的，和放不下的条数，按类存（不进导出） */
@@ -327,8 +327,9 @@ export function subtitleTrackStore(videoId: string): Store<SubtitleTrack | null>
 }
 
 /** 一个视频的英文学习包（DECISIONS §164）：每个视频一个键，做完一段写一次。再打开同一个视频直接用，不再花钱 */
+export const STUDY_PACK = 'studyPack:';
 export function studyPackStore(videoId: string): Store<StudyPack | null> {
-  return new Store<StudyPack | null>(`studyPack:${videoId}`, () => null, (v) => readPack(v, videoId));
+  return new Store<StudyPack | null>(`${STUDY_PACK}${videoId}`, () => null, (v) => readPack(v, videoId));
 }
 
 /** 一个配音的字幕（按配音自己的时间；DECISIONS §86）：每个视频一个键，调偏移、加对齐点时不必重写 */
@@ -361,6 +362,8 @@ export interface CloudDocState {
   nonce?: string;
   pending?: string;
   upAt?: number;
+  /** 只有「学习包」这一类用（DECISIONS §165）：已经在云端的各版内容 → 知道它在那里的时间。不再有人用的凭它认出来、从云端删掉 */
+  packs?: Record<string, number>;
 }
 const emptyCloudDocState = (): CloudDocState => ({ doc: emptyDoc(), started: false, seen: {} });
 const CLOUD_DOC = 'cloudDoc:';

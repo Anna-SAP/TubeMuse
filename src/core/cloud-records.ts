@@ -1,12 +1,12 @@
-// 跨浏览器同步的内容（DECISIONS §146；2026-12-30 加了「文章」的收藏，§158）：九类记录各自怎么拆成一条条、怎么合、怎么变回本机存储里的样子。纯逻辑。
+// 跨浏览器同步的内容（DECISIONS §146；2026-12-30 加了「文章」的收藏，§158；2027-01-02 加了学习包，§165）：十类记录各自怎么拆成一条条、怎么合、怎么变回本机存储里的样子。纯逻辑。
 //
 // 本机存储不认识同步：各页照旧读写自己的那几个键。同步时拿现在的内容和上次合并完的样子比（capture），多了的是新加，变了的是改过，
 // 少了的是删了，记进 core/cloud-merge.ts 的文档；和别的浏览器的文档合并后，再变回本机存储的样子（project）。
 //
 // 不在这里的就不同步：Key、令牌、设置、观看记录、Muse、缓存（豆瓣评论、节目最近几集、博主最新笔记）、字幕与转写（快照里的字幕文字也去掉）、
-// 账本、收听会话的去重记号、「文章」页没收藏的评分和译名、总体结论、收藏里的邮件摘要。每一类只挑写明的几项，不是整个键搬上去再删。
+// 账本、收听会话的去重记号、没做完的学习包、「文章」页没收藏的评分和译名、总体结论、收藏里的邮件摘要。每一类只挑写明的几项，不是整个键搬上去再删。
 
-import { CLOUD_SYNC, DEFAULT_FACTOR_WEIGHTS, DOUBAN, LEARNING, STORAGE_LIMITS, XYZ, XYZ_FOLLOW } from '../config/defaults';
+import { CLOUD_SYNC, DEFAULT_FACTOR_WEIGHTS, DOUBAN, LEARNING, STORAGE_LIMITS, STUDY, XYZ, XYZ_FOLLOW } from '../config/defaults';
 import { sanitizeBiliState, type BiliState } from './bili';
 import { dropCell, writeCell, type CloudDoc, type CloudWrite } from './cloud-merge';
 import { cleanText, tagKey } from './collection';
@@ -18,6 +18,7 @@ import { sanitizeSunoState, type SunoState } from './suno';
 import { canonicalJson } from './text';
 import type { Adjustment, ChannelPref, DoubanState, DoubanSubject, FactorKey, RankingModel, RatingRecord, SearchSession, UnderstandingCorrection } from './types';
 import { mergeIntervals } from './watch';
+import { sanitizeStudyIndex, type StudyEntry, type StudyIndex } from './study';
 import { newer, sanitizeXGlossary, type XGlossaryState, type XTermRecord } from './x-glossary';
 import { sanitizeXhsState, type XhsSavedNote, type XhsState } from './xhs';
 import { sanitizeXyzSaved, type XyzListen, type XyzSaved, type XyzSnapshotRecord } from './xyz';
@@ -41,12 +42,13 @@ export interface CloudStates {
   qqMusic: QqMusicState;
   emailSaved: EmailState;
   xGlossary: XGlossaryState;
+  studyIndex: StudyIndex;
 }
 export type CloudKey = keyof CloudStates;
 export type CloudParts = Partial<CloudStates>;
 
 /** 每一类在 Drive 里一个文件：改了哪一类只传哪一类 */
-export type CloudCollectionId = 'find' | 'sessions' | 'douban' | 'xhs' | 'bili' | 'xyz' | 'listens' | 'suno' | 'qq' | 'articles' | 'glossary';
+export type CloudCollectionId = 'find' | 'sessions' | 'douban' | 'xhs' | 'bili' | 'xyz' | 'listens' | 'suno' | 'qq' | 'articles' | 'glossary' | 'study';
 
 type Rec = Record<string, unknown>;
 /** 摊平了的内容：键 → 一条记录 */
@@ -252,7 +254,19 @@ const KINDS: Record<string, Kind> = {
     title: (v) => str(v.source),
     brief: (v) => (v.state === 'set' ? `译成「${str(v.target)}」` : v.state === 'gone' ? '删了' : '用预置的译法'),
   },
+  // ── 学习包 ── 记录里只有"做完的是哪一版"，内容另存一个文件（services/study-sync.ts）。两边各生成过一份的，先用后生成的，另一份列出来给你挑
+  pack: {
+    label: '学习包',
+    time: (v) => num(v.createdAt),
+    clash: (a, b) => a.rev !== b.rev,
+    gone: 'delete',
+    max: STUDY.maxKept,
+    title: (v) => str(v.title) || '（无标题）',
+    brief: (v) => `${formatWhen(num(v.createdAt))} 用 ${str(v.model)} 生成的，${num(v.terms)} 个词`,
+  },
 };
+
+const formatWhen = (t: number): string => new Date(t).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 
 /** 0 = 预置的、没有加入时间 */
 function earliestAdded(a: unknown, b: unknown): number {
@@ -329,7 +343,7 @@ function prune(doc: CloudDoc): boolean {
 
 export interface CloudCollection {
   id: CloudCollectionId;
-  /** 界面上属于哪一类（Anna 列的九类） */
+  /** 界面上属于哪一类（Anna 列的十类） */
   label: string;
   keys: readonly CloudKey[];
   /** 本机存储 → 一条条记录（只挑要同步的几项） */
@@ -508,6 +522,23 @@ export const CLOUD_COLLECTIONS: readonly CloudCollection[] = [
     build: (flat) => ({ xGlossary: sanitizeXGlossary({ items: asRecord(flat, 'term') }) }),
     // 版本号加一，页面上译过的才会重译
     localize: (next, prev) => ({ xGlossary: { ...next.xGlossary!, rev: (prev.xGlossary?.rev ?? 0) + (same(next.xGlossary!.items, prev.xGlossary?.items ?? {}) ? 0 : 1) } }),
+  },
+  {
+    id: 'study',
+    label: '学习包',
+    keys: ['studyIndex'],
+    extract: (p) => new Map(Object.entries(p.studyIndex ?? {}).flatMap(([id, e]): [string, Rec][] => (e.rev && !e.gone ? [[`pack/${id}`, omit(e, 'at', 'here', 'gone')]] : []))),
+    build: (flat) => ({ studyIndex: Object.fromEntries(Object.entries(sanitizeStudyIndex(Object.fromEntries(of<Rec>(flat, 'pack').map(([id, v]) => [id, { ...omit(v, 'here', 'gone'), at: num(v.createdAt) }])))).filter(([, e]) => e.rev)) }),
+    // 本机有没有这一版的内容只有本机知道。没做完的只在本机，原样留着；别处删了的先做个记号，内容随后收走
+    localize: (next, prev) => {
+      const out: StudyIndex = {};
+      for (const [id, e] of Object.entries(prev.studyIndex ?? {})) if (!next.studyIndex![id]) out[id] = e.rev || e.gone ? { at: e.at, ...(e.here ? { here: e.here } : {}), gone: true } : e;
+      for (const [id, e] of Object.entries(next.studyIndex!)) {
+        const mine: StudyEntry | undefined = prev.studyIndex?.[id];
+        out[id] = { ...e, at: mine?.at ?? e.at, ...(mine?.here ? { here: mine.here } : {}) };
+      }
+      return { studyIndex: out };
+    },
   },
 ];
 

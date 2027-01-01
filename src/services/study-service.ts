@@ -11,6 +11,7 @@ import { STUDY_CHUNK_SCHEMA, STUDY_OUTLINE_SCHEMA, buildStudyChunkPrompt, buildS
 import {
   blockStarts,
   chapterTarget,
+  finishedPack,
   isPunctuated,
   looksEnglish,
   packTerms,
@@ -23,6 +24,8 @@ import {
   vocabTarget,
   wordsOf,
   wordsText,
+  type StudyDone,
+  type StudyEntry,
   type StudyPack,
   type StudySource,
 } from '../core/study';
@@ -32,6 +35,7 @@ import type { AppContext } from './context';
 import { AppError, toAppError } from './errors';
 import { getLlm, taskModel, type TaskLlm, type TaskRequest } from './llm-factory';
 import { stores, studyPackStore, subtitleTrackStore, type Settings } from './repo';
+import { doneEntry, studyRun } from './study-sync';
 
 /** 生成要用的材料：视频信息和英文字幕 */
 export interface StudyMaterial {
@@ -112,13 +116,25 @@ async function save(ctx: AppContext, pack: StudyPack): Promise<void> {
   await studyPackStore(pack.videoId).write(ctx.kv, pack);
 }
 
-/** 记进目录；超过 maxKept 个时删掉最久没动的 */
-async function remember(ctx: AppContext, videoId: string): Promise<void> {
+/**
+ * 记进目录。done：刚做完的一份是哪一版，同步照它传（DECISIONS §165）。
+ * 做完的、没做完的各留 maxKept 个：超过时删掉最早生成的、最久没动的
+ */
+async function remember(ctx: AppContext, videoId: string, done?: StudyDone): Promise<void> {
   const drop: string[] = [];
   await stores.studyIndex.update(ctx.kv, ctx.locker, (m) => {
-    const ids = Object.entries({ ...m, [videoId]: ctx.now() }).sort((a, b) => b[1] - a[1]);
-    drop.push(...ids.slice(STUDY.maxKept).map(([id]) => id));
-    return Object.fromEntries(ids.slice(0, STUDY.maxKept));
+    // 生成到一半换了 Google 账号、清空了数据：目录里已经没有它了。内容留在本机，但不算现在这个账号的
+    if (done && !m[videoId]) return m;
+    const { gone: _gone, ...old } = m[videoId] ?? { at: 0 };
+    const next = { ...m, [videoId]: { ...old, at: ctx.now(), ...(done ? { ...done, here: done.rev } : {}) } };
+    const over = (finished: boolean, time: (e: StudyEntry) => number) =>
+      Object.entries(next)
+        .filter(([id, e]) => id !== videoId && !!e.rev === finished)
+        .sort(([, x], [, y]) => time(y) - time(x))
+        .slice(STUDY.maxKept - (!!next[videoId]!.rev === finished ? 1 : 0))
+        .map(([id]) => id);
+    drop.push(...over(true, (e) => e.createdAt ?? 0), ...over(false, (e) => e.at));
+    return Object.fromEntries(Object.entries(next).filter(([id]) => !drop.includes(id)));
   });
   for (const id of drop) await ctx.kv.remove(studyPackStore(id).key);
 }
@@ -225,7 +241,7 @@ const FATAL = new Set(['llm_key', 'llm_quota', 'llm_budget', 'llm_rate', 'input'
 export async function runStudy(ctx: AppContext, videoId: string, material: () => Promise<StudyMaterial>, opts: StudyRunOptions): Promise<StudyPack> {
   const store = studyPackStore(videoId);
   const before = (await store.read(ctx.kv))?.createdAt;
-  return ctx.locker.withLock(`run:study:${videoId}`, async () => {
+  return ctx.locker.withLock(studyRun(videoId), async () => {
     const { signal } = opts;
     const step = (at: StudyStep['at'], running: number[] = []) => opts.onStep?.({ at, running });
     let old = await store.read(ctx.kv);
@@ -242,14 +258,14 @@ export async function runStudy(ctx: AppContext, videoId: string, material: () =>
       pack = newPack(ctx, videoId, m, chunkLlm);
       // 预算连通读这一次都不够：旧的那份原样留着
       await planLlm.assertAffordable(pack.src!.reduce((n, w) => n + w.w.length + 1, 4_000));
-      // 重新生成：留着上一份，新的做完才丢掉；上一份自己还一段都没做成时，留再上一份
+      // 重新生成：留着上一份，新的做完才丢掉。有做完的就留做完的；没有就留做成过几段的
       old = await store.read(ctx.kv);
       const { prev, ...last } = old ?? {};
-      const keep = old && studyProgress(old).ok ? (last as StudyPack) : prev;
+      const keep = finishedPack(old) ?? (old && studyProgress(old).ok ? (last as StudyPack) : prev);
       if (keep) pack.prev = keep;
       await save(ctx, pack);
-      await remember(ctx, videoId);
     }
+    await remember(ctx, videoId);
     const p = pack;
     if (!p.outline) {
       step('outline');
@@ -315,6 +331,7 @@ export async function runStudy(ctx: AppContext, videoId: string, material: () =>
       delete p.prev;
     }
     await persist();
+    if (studyProgress(p).phase === 'done') await remember(ctx, videoId, await doneEntry(p));
     if (fatal) throw fatal;
     return p;
   });
@@ -322,14 +339,14 @@ export async function runStudy(ctx: AppContext, videoId: string, material: () =>
 
 /** 重新生成没做完：换回留着的上一份 */
 export async function restoreStudy(ctx: AppContext, videoId: string): Promise<void> {
-  await ctx.locker.withLock(`run:study:${videoId}`, async () => {
+  await ctx.locker.withLock(studyRun(videoId), async () => {
     const p = await studyPackStore(videoId).read(ctx.kv);
     if (p?.prev) await studyPackStore(videoId).write(ctx.kv, p.prev);
   });
 }
 
 export async function deleteStudy(ctx: AppContext, videoId: string): Promise<void> {
-  await ctx.locker.withLock(`run:study:${videoId}`, async () => {
+  await ctx.locker.withLock(studyRun(videoId), async () => {
     await ctx.kv.remove(studyPackStore(videoId).key);
     await stores.studyIndex.update(ctx.kv, ctx.locker, ({ [videoId]: _gone, ...rest }) => rest);
   });

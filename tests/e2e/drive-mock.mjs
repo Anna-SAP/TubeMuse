@@ -42,6 +42,11 @@ export function driveMock(method, url, headers, body) {
   if (p === '/drive/v3/files' && method === 'GET') return url.searchParams.get('spaces') === 'appDataFolder' ? { status: 200, json: { files: [...files.values()].map(meta) } } : { status: 403, json: {} };
   const old = files.get(p.split('/').at(-1) ?? '');
   if (p.startsWith('/drive/v3/files/') && method === 'GET') return old ? { status: 200, text: old.text } : { status: 404, json: {} };
+  if (p.startsWith('/drive/v3/files/') && method === 'DELETE') {
+    if (!old) return { status: 404, json: {} };
+    files.delete(old.id);
+    return { status: 200, text: '' };
+  }
   if (p === '/upload/drive/v3/files' && method === 'POST') {
     const cut = /boundary=(.+)$/.exec(String(headers['content-type']))?.[1];
     const [head = '{}', text = ''] = body
