@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { check, MOCK, shots } from '../harness.mjs';
 import { E2E_CLIENT_SECRET } from '../mock-server.mjs';
-import { STUDY_VIDEO, studyPackSample } from '../study-pages.mjs';
+import { STUDY_VIDEO, studyPackRev, studyPackSample } from '../study-pages.mjs';
 import { DRIVE_SCOPE, driveFiles, driveMode, YT_SCOPE } from '../drive-mock.mjs';
 
 /** @param {import('../harness.mjs').Harness} t */
@@ -196,7 +196,7 @@ export async function cloudSync(t) {
   check(packFiles().length === 1, `更新前生成的也传上去了，单独一个文件：${packFiles().map((f) => f.name).join()}`);
   const llmBefore = requests.filter((r) => r.path.startsWith('/anthropic')).length;
   await now(b);
-  check(JSON.stringify(await packOf(sw2)) === JSON.stringify(sample) || JSON.stringify(Object.entries((await packOf(sw2)) ?? {}).sort()) === JSON.stringify(Object.entries(sample).sort()), '另一个浏览器里存下的是一模一样的一份');
+  check(studyPackRev((await packOf(sw2)) ?? null) === studyPackRev(sample), '另一个浏览器里存下的是一模一样的一份');
   await page2.bringToFront();
   await page2.getByRole('tab', { name: '字幕' }).click();
   const [watch2] = await Promise.all([other.waitForEvent('page'), page2.evaluate((u) => /** @type {any} */ (globalThis).chrome.tabs.create({ url: u, active: true }), `${MOCK}/watch?v=${STUDY_VIDEO.id}`)]);
