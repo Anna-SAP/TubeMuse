@@ -3309,3 +3309,238 @@ div.dub-subs-asr {
     overflow-wrap: anywhere;
   }
 }
+
+/* ── 英文视频学习包（DECISIONS §164）── */
+.study h3,
+[data-testid='study-start'] h3 {
+  font-size: 13px;
+  margin: 0 0 4px;
+}
+.study ol,
+.study ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.study p {
+  margin: 6px 0;
+}
+.study-video {
+  overflow-wrap: anywhere;
+}
+.study .study-plan,
+.study .study-points,
+.study .study-speakers {
+  padding-left: 18px;
+  list-style: disc;
+}
+.study .study-points {
+  list-style: decimal;
+}
+.study-points li {
+  margin: 6px 0;
+}
+.study-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+.study-local,
+.study-asr,
+.study-ask-box {
+  border-top: 1px solid var(--border);
+  margin-top: 10px;
+  padding-top: 8px;
+}
+.study-progress progress {
+  width: 100%;
+  height: 8px;
+  margin: 6px 0;
+  accent-color: var(--accent);
+}
+.study-progress .row {
+  justify-content: space-between;
+}
+/* 往下滚长长的双语时，视图切换和「中文 / 跟随播放」吸在头部（和固定着的导航栏）下面 */
+.study-tabs-box,
+.study-bar {
+  position: sticky;
+  top: calc(var(--top-h, 0px) + var(--nav-h, 0px));
+  z-index: 3;
+  background: var(--bg);
+  padding: 4px 0;
+}
+.study-bar {
+  top: calc(var(--top-h, 0px) + var(--nav-h, 0px) + 39px);
+  z-index: 2;
+}
+.seg.study-tabs {
+  display: flex;
+  margin: 0;
+}
+.study-tabs .seg-btn {
+  flex: 1;
+  padding: 5px 4px;
+}
+.study-time {
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  border: 0;
+  background: none;
+  color: var(--info);
+  padding: 1px 2px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.study-time:hover {
+  text-decoration: underline;
+}
+.study-chapter,
+.study-row,
+.study-term {
+  cursor: pointer;
+}
+.study-chapter.now,
+.study-term.now {
+  border-color: var(--accent);
+}
+.study-chapter-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+.study .study-chapter h3 {
+  font-size: 14px;
+  margin: 2px 0 0;
+}
+.study-ask {
+  background: var(--surface-2);
+  border-radius: 6px;
+  padding: 6px 8px;
+  margin: 6px 0;
+}
+.study-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+.study-nowch {
+  flex: 1 1 130px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.study-nowch > .muted {
+  white-space: nowrap;
+}
+.study-dots {
+  flex: 1;
+  display: flex;
+  gap: 2px;
+}
+.study-dots i {
+  flex: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border);
+}
+.study-dots i.on {
+  background: var(--accent);
+}
+.study-section {
+  scroll-margin-top: calc(var(--top-h, 0px) + var(--nav-h, 0px) + 72px);
+}
+.study-row {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  padding: 5px 6px;
+  margin: 0 -6px;
+  border-radius: 6px;
+}
+.study-row:hover {
+  background: var(--surface-2);
+}
+.study-row.now {
+  background: var(--accent-soft);
+}
+.study-row .study-time {
+  flex: none;
+  min-width: 42px;
+  text-align: right;
+}
+.study-line {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.study-en {
+  font-size: 14px;
+}
+.study-zh {
+  color: var(--muted);
+}
+.study-row.now .study-zh {
+  color: var(--text);
+}
+.study-speaker {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+}
+.study mark {
+  background: none;
+  color: var(--warn);
+  font-weight: 600;
+}
+.study-gap {
+  color: var(--warn);
+}
+.study-pending {
+  border-left: 3px solid var(--border);
+  padding-left: 8px;
+}
+.study-pending.failed {
+  border-color: var(--warn);
+}
+.study-count {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 12px;
+}
+.study-term {
+  margin: 6px 0;
+  padding: 8px 12px;
+}
+.study-term-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+.study-term-head strong {
+  font-size: 14px;
+}
+.study-term-head .study-time {
+  margin-left: auto;
+}
+.study-quote {
+  color: var(--muted);
+  margin: 2px 0;
+}
+.study-save {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 6px;
+  cursor: default;
+}
+.study-save > :not(.input) {
+  grid-column: 1 / -1;
+}

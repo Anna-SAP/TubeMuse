@@ -19,6 +19,7 @@ import { xhsMediaSeconds, xhsPage } from './xhs-pages.mjs';
 import { gmailPage } from './email-pages.mjs';
 import { hnAnswer, hnPage } from './hn-pages.mjs';
 import { storyBriefAnswer, storyPage, storyResearchContent } from './story-pages.mjs';
+import { STUDY_VIDEO, studyAnswer, studyPace } from './study-pages.mjs';
 import { xyzImage, xyzMedia, xyzPage, xyzToneIndex } from './xyz-pages.mjs';
 import { youkuMediaSeconds, youkuPage } from './youku-pages.mjs';
 import { qqMediaSeconds, qqPage } from './qq-pages.mjs';
@@ -151,7 +152,7 @@ export const SUBTITLE_VIDEOS = [
  * replies：TubeMuse（不是播放器）第 1、2、3…次取这条轨时字幕接口怎么回——'ok'、HTTP 状态码、或 'slow:毫秒'（等这么久再正常回）；
  * 用完后一律 'ok'（模拟 2026-11-03 实测的 YouTube 字幕接口：慢、时不时 502）。
  * @typedef {{ lang: string; kind?: 'asr'; label: string; cues: [number, number, string][]; empty?: boolean; replies?: (string | number)[] }} MockCcTrack
- * @type {{ id: string; seconds: number; lang?: string; initial?: string; sticky?: string; adMs?: number; stale?: boolean; shorts?: boolean; tracks: MockCcTrack[]; translationLangs: string[] }[]}
+ * @type {{ id: string; title?: string; author?: string; audioTracks?: string[]; seconds: number; lang?: string; initial?: string; sticky?: string; adMs?: number; stale?: boolean; shorts?: boolean; tracks: MockCcTrack[]; translationLangs: string[] }[]}
  */
 export const CC_VIDEOS = [
   {
@@ -268,6 +269,8 @@ export const CC_VIDEOS = [
     ],
     translationLangs: ['zh-Hans'],
   },
+  // 英文视频学习包（DECISIONS §164）：一段约 4000 词的英文访谈
+  STUDY_VIDEO,
 ];
 
 /**
@@ -299,8 +302,8 @@ function mockPlayer(cfg, stickyDelayMs) {
     `${location.origin}/api/timedtext?v=${cfg.id}&ei=mock&caps=asr&opi=1&xoaf=5&hl=en&ip=0.0.0.0&ipbits=0&expire=9999999999&sparams=ip,ipbits,expire,v,ei,caps,opi,xoaf&signature=MOCKSIG&key=yt8&lang=${t.lang}${t.kind ? '&kind=asr' : ''}`;
   const captionTracks = cfg.tracks.map((t) => ({ baseUrl: base(t), name: { simpleText: t.label }, vssId: `${t.kind ? 'a' : ''}.${t.lang}`, languageCode: t.lang, ...(t.kind ? { kind: 'asr' } : {}), isTranslatable: true }));
   const response = {
-    videoDetails: { videoId: cfg.id },
-    ...(cfg.tracks.length ? { captions: { playerCaptionsTracklistRenderer: { captionTracks, translationLanguages: cfg.translationLangs.map((c) => ({ languageCode: c, languageName: { simpleText: `lang:${c}` } })) } } } : {}),
+    videoDetails: { videoId: cfg.id, ...(cfg.title ? { title: cfg.title, author: cfg.author, lengthSeconds: String(cfg.seconds) } : {}) },
+    ...(cfg.tracks.length ? { captions: { playerCaptionsTracklistRenderer: { captionTracks, ...(cfg.audioTracks ? { audioTracks: cfg.audioTracks.map((audioTrackId) => ({ audioTrackId })) } : {}), translationLanguages: cfg.translationLangs.map((c) => ({ languageCode: c, languageName: { simpleText: `lang:${c}` } })) } } } : {}),
   };
   const draw = () => {
     const t = video.currentTime * 1000;
@@ -513,6 +516,8 @@ function llmAnswer(/** @type {string} */ system, /** @type {string} */ user) {
   }
   const hn = hnAnswer(system, user);
   if (hn) return hn;
+  const study = studyAnswer(system, user);
+  if (study) return study;
   if (system.includes('故事整理员')) return storyBriefAnswer();
   if (system.includes('X 帖子解读员')) return xContextAnswer(user);
   if (system.includes('X 俚语解释员')) return xSlangAnswer(user);
@@ -1073,7 +1078,9 @@ export function startMockServer() {
           usage: { input_tokens: 100, output_tokens: 100 },
         });
         // 俚语的「解释」：测试放行了才答
-        return String(b.system ?? '').includes('X 俚语解释员') ? void xSlangGate.ready.then(reply) : reply();
+        if (String(b.system ?? '').includes('X 俚语解释员')) return void xSlangGate.ready.then(reply);
+        // 学习包的每一段：测试可以让它慢一点，好看清"生成中"
+        return studyPace.delayMs && String(b.system ?? '').includes('英文视频学习助手') ? void setTimeout(reply, studyPace.delayMs) : reply();
       }
       if (p === '/e2e/token-mode') {
         if (url.searchParams.get('mode') === 'revoked') liveRefresh.clear();

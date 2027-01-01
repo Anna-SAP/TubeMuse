@@ -19,6 +19,12 @@ export const MULTICC_MSG = {
   videoLang: 'tubemuse:multicc:video-lang',
   /** 侧边栏 → 内容脚本：取这个视频原声语言的那一种字幕，整条（"保存完整双语视频"带上原声字幕时，DECISIONS §84）；回复 ExportCaptionReply */
   exportCaptions: 'tubemuse:multicc:export-captions',
+  /** 侧边栏「学习包」→ 内容脚本（DECISIONS §164）：现在是哪个视频、有没有英文字幕、放到哪了；回复 StudyPage */
+  studyState: 'tubemuse:multicc:study-state',
+  /** 取这个视频的英文字幕，整条；只在你点「生成学习包」之后才来问。回复 StudyCaptionReply */
+  studyCaptions: 'tubemuse:multicc:study-captions',
+  /** 跳到第几秒（点学习包里的章节、句子、词汇时） */
+  studySeek: 'tubemuse:multicc:study-seek',
 } as const;
 
 /** 语言偏好里的"视频原声语言" */
@@ -67,10 +73,24 @@ export interface CcTrackList {
   translationLangs: { code: string; label: string }[];
   /** null = 原生字幕关着 */
   native: NativeState | null;
+  /** 标题、频道、时长（秒，不知道时 0）、是不是正在直播 */
+  details?: { title: string; author: string; lengthSec: number; live: boolean };
+  /** 播放器标明的原声音轨是什么语言；只有带多条音轨（配音）的视频才有 */
+  audioLang?: string;
 }
 
 const str = (x: unknown, max: number): string => (typeof x === 'string' ? x.trim().slice(0, max) : '');
 const kindOf = (x: unknown): TrackKind => (x === 'asr' ? 'asr' : '');
+
+/**
+ * 播放器的音轨编号是"语言.种类"：.4 是原声，.10 是 YouTube 自动配音，.3 是作者上传的配音（2026-12-31 在
+ * 用户给的访谈上实测：一条 en-US.4 加二十条 .10，每条配音各有一条自动生成的字幕，阿拉伯语排在最前面）
+ */
+function originalAudioLang(raw: unknown): string | undefined {
+  const ids = Array.isArray(raw) ? raw.slice(0, 100) : [];
+  const lang = ids.map((x) => (typeof x === 'string' ? /^([A-Za-z0-9-]{2,20})\.4$/.exec(x)?.[1] : undefined)).find(Boolean);
+  return isLangCode(lang) ? lang : undefined;
+}
 
 /** 页面内助手报来的字幕轨列表（不可信）：逐项校验，格式不对的丢掉；整体不对时返回 undefined */
 export function sanitizeTrackList(raw: unknown): CcTrackList | undefined {
@@ -92,7 +112,11 @@ export function sanitizeTrackList(raw: unknown): CcTrackList | undefined {
   let native: NativeState | null = null;
   const n = r.native as Record<string, unknown> | null | undefined;
   if (n && typeof n === 'object' && isLangCode(n.lang)) native = { lang: n.lang, kind: kindOf(n.kind), ...(isLangCode(n.tlang) ? { tlang: n.tlang } : {}) };
-  return { videoId: r.videoId, tracks, translationLangs, native };
+  const audioLang = originalAudioLang(r.audioTracks);
+  const d = r.details as Record<string, unknown> | null | undefined;
+  const sec = typeof d?.lengthSec === 'number' && d.lengthSec > 0 && d.lengthSec < 1e6 ? d.lengthSec : 0;
+  const details = d && typeof d === 'object' ? { title: str(d.title, 300), author: str(d.author, 150), lengthSec: sec, live: d.live === true } : undefined;
+  return { videoId: r.videoId, tracks, translationLangs, native, ...(details ? { details } : {}), ...(audioLang ? { audioLang } : {}) };
 }
 
 // ── 选轨 ──

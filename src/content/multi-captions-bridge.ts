@@ -1,7 +1,7 @@
 // 多语字幕的页面内助手（用户 2026-11-02 批准的红线变更，见 DECISIONS §37）。
 // 运行在 YouTube 页面自己的环境里（manifest 的 world: MAIN）：字幕轨列表和字幕开关只在播放器对象上，
 // 普通内容脚本（隔离环境）看不到。它只应答本扩展多语字幕脚本经 window.postMessage 发来的五种请求：
-// 1. state：读字幕轨列表、可自动翻译成的语言、当前显示的原生字幕（getPlayerResponse / getOption）；
+// 1. state：读字幕轨列表、可自动翻译成的语言、当前显示的原生字幕，以及视频的标题、频道、时长（getPlayerResponse / getOption）；
 // 2. prime：让播放器选一条字幕轨——播放器因此自己发出带令牌的字幕请求；
 // 3. hide-native：关掉原生字幕（save 时记住原来的选择）；4. restore-native：恢复记住的选择；5. forget-native：不再恢复。
 // 不发网络请求、不往页面插元素、不读页面上的文字、不用任何扩展接口（构建时检查）。
@@ -65,7 +65,12 @@ function state(p: YtPlayer): unknown {
   const translationLangs = list(get(tl, 'translationLanguages')).map((l) => ({ code: get(l, 'languageCode'), label: text(get(l, 'languageName')) }));
   const cur = currentTrack(p);
   const native = cur ? { lang: get(cur, 'languageCode'), kind: get(cur, 'kind') === 'asr' ? 'asr' : '', tlang: get(get(cur, 'translationLanguage'), 'languageCode') } : null;
-  return { videoId: get(get(pr, 'videoDetails'), 'videoId'), tracks, translationLangs, native };
+  // 标题、频道、时长、是不是正在直播：学习包的"当前视频"那一栏要显示（DECISIONS §164）
+  const d = get(pr, 'videoDetails');
+  const details = { title: get(d, 'title'), author: get(d, 'author'), lengthSec: Number(get(d, 'lengthSeconds')), live: get(d, 'isLive') === true };
+  // 音轨编号（en-US.4、ar.10…）：带自动配音的视频每种配音都有一条自动生成的字幕，要靠它认出哪种是原声（见 originalAudioLang）
+  const audioTracks = list(get(tl, 'audioTracks')).map((a) => get(a, 'audioTrackId'));
+  return { videoId: get(d, 'videoId'), tracks, translationLangs, native, details, audioTracks };
 }
 
 function handle(op: BridgeOp, args: unknown): unknown {

@@ -1,6 +1,7 @@
 // 类型化的本地数据仓库：每个键一个 Store，读时补默认值，改时加锁。
 
 import { emptyStoryState, sanitizeStoryState, type StoryState } from '../core/story';
+import { readPack, type StudyPack } from '../core/study';
 import { emptyXAuthorState, sanitizeXAuthorState, type XAuthorState } from '../core/x-author';
 import { DEFAULT_FACTOR_WEIGHTS, DEFAULT_SETTINGS, DOUBAN, X_DEFAULTS_VERSION } from '../config/defaults';
 import { EMPTY_LEDGER, type QuotaLedger } from '../core/quota';
@@ -308,6 +309,8 @@ export const stores = {
   xGlossary: new Store<XGlossaryState>('xGlossary', emptyXGlossary, sanitizeXGlossary),
   /** 术语表最近一次同步的结果；还没同步过是空的 */
   xGlossarySync: new Store<XGlossarySync | null>('xGlossarySync', () => null),
+  /** 英文视频学习包（DECISIONS §164）：哪些视频有学习包、最近一次是什么时候（包本身按视频分键存放，见 studyPackStore）。不进跨浏览器同步 */
+  studyIndex: new Store<Record<string, number>>('studyIndex', () => ({}), (v) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, number>) : {})),
   /** 跨浏览器同步的状态（DECISIONS §146）：开没开、连的哪个 Google 账号、上次成功和失败（不进导出） */
   cloudSync: new Store<CloudSyncState>('cloudSync', () => ({ enabled: false }), (v) => (v && typeof v === 'object' ? { enabled: false, ...(v as object) } : { enabled: false })),
   /** 跨浏览器同步：两边同时改过、要你挑的，和放不下的条数，按类存（不进导出） */
@@ -321,6 +324,11 @@ export const stores = {
 /** 一个视频的字幕（按视频时间），回看时直接用、不再花钱。每个视频一个键：写入时不必把所有视频的字幕都重写一遍 */
 export function subtitleTrackStore(videoId: string): Store<SubtitleTrack | null> {
   return new Store<SubtitleTrack | null>(`subtitles:${videoId}`, () => null);
+}
+
+/** 一个视频的英文学习包（DECISIONS §164）：每个视频一个键，做完一段写一次。再打开同一个视频直接用，不再花钱 */
+export function studyPackStore(videoId: string): Store<StudyPack | null> {
+  return new Store<StudyPack | null>(`studyPack:${videoId}`, () => null, (v) => readPack(v, videoId));
 }
 
 /** 一个配音的字幕（按配音自己的时间；DECISIONS §86）：每个视频一个键，调偏移、加对齐点时不必重写 */

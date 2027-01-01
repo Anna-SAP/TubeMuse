@@ -1779,6 +1779,53 @@ export const STORY = {
   menuId: 'tubemuse-story',
 } as const;
 
+/** 英文视频学习包的内部参数（DECISIONS §164） */
+export const STUDY = {
+  /** 侧边栏多久问一次页面（播放到哪了、是不是换了视频） */
+  pollMs: 700,
+  /** 取整条字幕最多等多久 */
+  captionFetchMs: 40_000,
+  /** 字幕不到这么多词就不做：没什么可学的 */
+  minWords: 20,
+  /** 超过这么多词（约 6 小时）不做：通读那一次会超出大模型一次能看的量 */
+  maxWords: 60_000,
+  /** 字幕切成一小块一小块（章节从哪一块开始、一段取哪几块都按它）：目标多少词，最少、最多多少词 */
+  block: { target: 40, min: 22, max: 64 },
+  /** 一次交给大模型做双语对照的目标词数；前后各带多少词只作上下文 */
+  chunkWords: 420,
+  contextWords: 30,
+  /** 同时做几段 */
+  concurrency: 3,
+  /** 连着这么多段没成就停下，不再往下花钱 */
+  maxStrikes: 3,
+  /** 服务方限流时最多等多久再接着做、最多等几次 */
+  rateWaitMaxMs: 65_000,
+  rateWaits: 2,
+  outlineTimeoutMs: 180_000,
+  chunkTimeoutMs: 120_000,
+  /** 章节：每章大约多少分钟、最少和最多几章 */
+  chapterMin: 5,
+  maxChapters: 14,
+  /** 词汇总量 = base + perMin × 分钟，封顶 max；短片再按词数封顶（每 wordsPer 个词最多收一个） */
+  vocab: { base: 26, perMin: 0.4, max: 50, wordsPer: 25 },
+  /** 大模型的一句和字幕原词至少要对上这么多，才用它的中文；对不上的当缺译文 */
+  minMatch: 0.6,
+  /** 两句之间落下的原词不超过这么多个就并进前一句，再多的单独成一句、标明缺译文 */
+  maxLooseWords: 4,
+  /** 前 600 个词里英文常用词占不到这个比例，就不像英文，不发给大模型 */
+  englishRatio: 0.15,
+  /** 本机转写盖住全片不到这个比例时，界面说清楚只有一部分 */
+  fullCoverage: 0.9,
+  /** 还没取到字幕时按每分钟多少词估花费（英文访谈的常见语速） */
+  wordsPerMin: 150,
+  /** 估花费用的用量（token）：outline、chunk 里的 in / out 是固定部分，perWord 是每个英文词 */
+  estimate: { outlineIn: 1_200, outlineInPerWord: 1.5, outlineOut: 2_500, chunkIn: 1_500, chunkInPerWord: 1.4, chunkOut: 600, chunkOutPerWord: 5.5 },
+  /** 各种文字最多多少字 */
+  limits: { title: 200, chapterTitle: 120, gist: 600, point: 300, question: 300, en: 1_200, zh: 800, term: 80, ipa: 80, pos: 20, gloss: 80, name: 80, role: 80, points: 8, speakers: 8 },
+  /** 本机最多留多少个视频的学习包 */
+  maxKept: 60,
+} as const;
+
 /** 大模型任务的档位：economy 用省钱模型，main 用主模型，dedicated 用这个任务自己的专用模型（DEFAULT_SETTINGS.llm.taskModels） */
 export type LlmTier = 'economy' | 'main' | 'dedicated';
 
@@ -1811,6 +1858,10 @@ export const LLM_TASKS = {
   // X 悬停翻译（DECISIONS §142）：只有 Firefox 版、你打开「用大模型译」之后才会调用，一条帖子一次。高频、简单，走省钱模型。
   // 典型：提示词加一条帖子约 800 输入，译文加一点思考约 300 输出；输出上限按最长的正文（4000 字，日文译成中文差不多一字一 token）留余量
   xTranslate: { label: 'X 悬停翻译（Firefox）', tier: 'economy', maxOutputTokens: 8_000, typical: { inputTokens: 800, outputTokens: 300, perDay: 100 } },
+  // 英文视频学习包（DECISIONS §164）：只在你点「生成学习包」之后调用。先把整条字幕通读一遍、分章（一个视频一次），再一段一段做双语对照和词汇。
+  // 典型按隔天一个 45 分钟的访谈估：通读约 11,000 输入；每段约 400 个英文词，输出是断好句的英文、中文和两三个词，所以走省钱模型
+  studyOutline: { label: '学习包：通读分章', tier: 'economy', maxOutputTokens: 8_000, typical: { inputTokens: 11_000, outputTokens: 2_500, perDay: 0.5 } },
+  studyChunk: { label: '学习包：双语与词汇（每段）', tier: 'economy', maxOutputTokens: 8_000, typical: { inputTokens: 2_000, outputTokens: 2_800, perDay: 9 } },
   ping: { label: '测试连接', tier: 'main', maxOutputTokens: 500, typical: { inputTokens: 40, outputTokens: 20, perDay: 0 } },
 } as const satisfies Record<string, { label: string; tier: LlmTier; maxOutputTokens: number; typical: { inputTokens: number; outputTokens: number; perDay: number; searches?: number } }>;
 
