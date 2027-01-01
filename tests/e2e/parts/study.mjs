@@ -42,6 +42,7 @@ export async function study(t) {
   check(card.includes(STUDY_VIDEO.title) && card.includes(STUDY_VIDEO.author) && card.includes('5:30'), `认出当前视频：${card}`);
   check((await text('study-source')).includes('人工英文字幕'), `有人工英文字幕就不用自动生成的：${await text('study-source')}`);
   check(['概览', '章节', '双语', '词汇'].every((x) => card !== x) && /约 \d+ 个/.test(await text('study-plan')), `生成清单：${await text('study-plan')}`);
+  await panel.getByTestId('study-cost').filter({ hasText: '预算还剩' }).waitFor({ timeout: 5000 });
   check(/约 \$0\.0\d+/.test(await text('study-cost')) && (await text('study-cost')).includes('预算还剩'), `预计花费：${await text('study-cost')}`);
   check((await text('study-disclosure')).includes('Anthropic') && (await text('study-disclosure')).includes('不进跨浏览器同步'), '说明点了之后字幕发给谁、结果存哪');
   await panel.screenshot({ path: join(shots, '95-study-start.png'), fullPage: true });
