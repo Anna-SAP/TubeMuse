@@ -78,6 +78,8 @@ export interface StudyWord {
   label?: string;
 }
 
+/** 行首全大写、带冒号的说话人名字；第一组是前面的换人记号 */
+const LABEL = /^[ \t]*(>>+|[-–—])?[ \t]*([A-Z][A-Z.'’\- ]{1,40}):(?=\s|$)/gm;
 const SOUND = /[（(]\s*(?:applause|laughter|laughs?|laughing|chuckles?|music|cheering|cheers|sighs?|inaudible|crosstalk|silence)[^()（）]{0,20}[)）]/gi;
 /** 两个词算不算同一个：不看大小写、标点、撇号 */
 export const wordKey = (s: string): string =>
@@ -109,6 +111,8 @@ const blank = (text: string, re: RegExp): string => text.replace(re, (m) => ' '.
  */
 export function wordsOf(cues: readonly CcCue[]): StudyWord[] {
   const out: StudyWord[] = [];
+  const seen = new Map<string, number>();
+  for (const cue of cues) for (const m of cue.text.matchAll(LABEL)) seen.set(m[2]!, (seen.get(m[2]!) ?? 0) + 1);
   for (const cue of cues) {
     const { text: raw, at } = timed(cue);
     let text = raw.replace(/\[\s*__\s*\]/g, (m) => `${' '.repeat(m.length - 2)}__`);
@@ -116,10 +120,11 @@ export function wordsOf(cues: readonly CcCue[]): StudyWord[] {
     let turn = false;
     let label: string | undefined;
     for (const line of text.matchAll(/[^\n]+/g)) {
-      // 行首的 "ZANNY MINTON BEDDOES:"：只认全大写的，"Question:" 这种可能是原话
-      const head = /^\s*(?:>>+|[-–—])?\s*([A-Z][A-Z.'’\- ]{1,40}):(?=\s|$)/.exec(line[0]);
+      // 行首的 "ZANNY MINTON BEDDOES:"：只认全大写、前面有换人记号或者反复出现的；别的（"AI: what it means"）可能是原话，留着
+      const label0 = [...line[0].matchAll(LABEL)][0];
+      const head = label0 && (label0[1] || seen.get(label0[2]!)! >= 3) ? label0 : undefined;
       const from = head ? head[0].length : 0;
-      if (head) [label, turn] = [head[1]!.trim(), true];
+      if (head) [label, turn] = [head[2]!.trim(), true];
       const dash = !head && /^\s*[-–—]\s*(?=\S)/.exec(line[0]);
       if (dash) turn = true;
       const skip = dash ? dash[0].length : from;

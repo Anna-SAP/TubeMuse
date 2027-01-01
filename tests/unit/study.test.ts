@@ -85,7 +85,7 @@ describe('字幕 → 带时间的词', () => {
   it('人工字幕按字数摊时间；拿掉声音说明，消音、说话人、换人记号留着', () => {
     const cues: CcCue[] = [
       { start: 0, end: 2, text: '[Music] ♪' },
-      { start: 2, end: 4, text: 'ZANNY MINTON: Well, it\n- was [ __ ] great (laughter)' },
+      { start: 2, end: 4, text: '>> ZANNY MINTON: Well, it\n- was [ __ ] great (laughter)' },
       { start: 5, end: 6, text: '>> Question: why - now?' },
     ];
     const w = wordsOf(cues);
@@ -97,6 +97,13 @@ describe('字幕 → 带时间的词', () => {
     expect(q.t).toBeCloseTo(5.13, 1);
     expect(w.every((x, i) => i === 0 || x.t >= w[i - 1]!.t)).toBe(true);
     expect(wordsText(w.slice(0, 3))).toBe('>> ZANNY MINTON: Well, it >> was');
+  });
+  it('行首的名字：反复出现才算说话人；只出现一两次的可能是原话，一个词都不拿掉', () => {
+    const cue = (text: string, i: number): CcCue => ({ start: i, end: i + 1, text });
+    expect(en(wordsOf(['the future of', 'AI: what it means'].map(cue)))).toBe('the future of AI: what it means');
+    const w = wordsOf(['HOST: hi', 'GUEST: hello', 'HOST: so', 'HOST: why'].map(cue));
+    expect(en(w)).toBe('hi GUEST: hello so why');
+    expect(w[0]).toMatchObject({ label: 'HOST', turn: true });
   });
   it('自动字幕用逐词时间', () => {
     const cues = parseJson3({ events: [{ tStartMs: 1000, dDurationMs: 3000, segs: [{ utf8: 'i' }, { utf8: ' think', tOffsetMs: 500 }, { utf8: ' so', tOffsetMs: 1200 }] }] }, { asr: true });

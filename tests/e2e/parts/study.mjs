@@ -25,7 +25,12 @@ export async function study(t) {
 
   // ───────────────────────── 初始状态 ─────────────────────────
   console.log('\n[学习包：「字幕」页顶上切过去；点生成之前只认视频和字幕，不取字幕、不调大模型]');
+  // 同一组前面的部分可能已经把今天的大模型预算用完了：这里先调高，最后改回去
+  const settings = (await stored('settings')) ?? {};
+  const setBudget = (/** @type {any} */ s) => sw.evaluate((x) => /** @type {any} */ (globalThis).chrome.storage.local.set({ settings: x }), s);
+  await setBudget({ ...settings, llm: { ...settings.llm, dailyBudgetUsd: 50 } });
   await panel.getByRole('tab', { name: '字幕' }).click();
+  await panel.getByTestId('multicc-panel').waitFor({ timeout: 5000 });
   check((await panel.getByTestId('subs-mode-show').getAttribute('aria-pressed')) === 'true' && (await panel.getByTestId('multicc-panel').isVisible()), '「字幕」页默认还是字幕显示，原来的内容都在');
   const watch = await open(id);
   await watch.waitForFunction(() => (document.querySelector('video')?.readyState ?? 0) >= 2);
@@ -41,6 +46,7 @@ export async function study(t) {
   check((await text('study-disclosure')).includes('Anthropic') && (await text('study-disclosure')).includes('不进跨浏览器同步'), '说明点了之后字幕发给谁、结果存哪');
   await panel.screenshot({ path: join(shots, '95-study-start.png'), fullPage: true });
   await panel.getByTestId('subs-mode-show').click();
+  await panel.getByTestId('multicc-panel').waitFor({ timeout: 5000 });
   check((await panel.getByTestId('multicc-panel').isVisible()) && (await panel.getByTestId('study').count()) === 0, '切回「字幕显示」：原来的内容还在');
   await panel.getByTestId('subs-mode-study').click();
   await panel.getByTestId('study-generate').waitFor({ timeout: 15_000 });
@@ -188,6 +194,7 @@ export async function study(t) {
   await noKey.close();
   check(calls().length === total, '这几种情况都没有调用大模型');
   await panel.getByTestId('subs-mode-show').click();
+  await setBudget(settings);
   // 存进去的那个词拿掉：别的部分要数术语表
   const g = await stored('xGlossary');
   delete g.items['zh|profound'];
