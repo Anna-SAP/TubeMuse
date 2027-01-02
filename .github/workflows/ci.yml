@@ -164,7 +164,7 @@ jobs:
         run: node tests/e2e/run-e2e.mjs --shard=${{ matrix.shard }}
 
       - name: Upload diagnostic results
-        if: always() # TMP-SHOTS
+        if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-results-${{ matrix.shard }}-${{ github.run_number }}-${{ github.run_attempt }}
@@ -215,7 +215,7 @@ jobs:
         run: npm run e2e:firefox
 
       - name: Upload diagnostic results
-        if: always() # TMP-SHOTS
+        if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-results-firefox-${{ github.run_number }}-${{ github.run_attempt }}
