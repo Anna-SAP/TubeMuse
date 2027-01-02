@@ -1825,6 +1825,9 @@ export const STUDY = {
   limits: { title: 200, chapterTitle: 120, gist: 600, point: 300, question: 300, en: 1_200, zh: 800, term: 80, ipa: 80, pos: 20, gloss: 80, name: 80, role: 80, points: 8, speakers: 8 },
   /** 本机最多留多少个视频的学习包 */
   maxKept: 60,
+  /** 历史学习包（DECISIONS §167）：一次列出几条；同时读几份内容 */
+  historyPage: 20,
+  historyReads: 4,
 } as const;
 
 /** 大模型任务的档位：economy 用省钱模型，main 用主模型，dedicated 用这个任务自己的专用模型（DEFAULT_SETTINGS.llm.taskModels） */

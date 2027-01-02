@@ -1,7 +1,9 @@
 // 「字幕」页里的「学习包」（2026-12-31 新增，用户要求，见 DECISIONS §164）：为当前 YouTube 英文视频生成概览、章节、双语对照、词汇。
 // 四个状态：初始（认出视频和字幕来源、说清要花多少，不调大模型）→ 生成中（做好的部分随时能看、能点，能取消）→ 完成（四个视图、导出）
 // → 再打开（直接用本机存的，不再花钱）。做不了的时候说清为什么、下一步怎么办。
+// 当前视频的卡片下面是「历史学习包」（DECISIONS §167，见 StudyHistory.tsx）：不管当前标签页是不是视频页都在。
 
+import type { ComponentChildren } from 'preact';
 import { useCallback, useEffect, useMemo, useState } from 'preact/hooks';
 import { STUDY } from '../../config/defaults';
 import { MULTICC_MSG } from '../../core/multi-captions';
@@ -18,6 +20,7 @@ import { ErrorBox, Notice, Spinner } from '../shared/components';
 import { downloadText } from '../shared/download';
 import { useActiveTabState } from '../shared/tab-state';
 import { studyJob, useStudyJob, type StudyJob } from './study-job';
+import { StudyHistory } from './StudyHistory';
 import { Bilingual, Chapters, Overview, Vocabulary } from './StudyViews';
 
 const PROVIDERS = { anthropic: 'Anthropic', openai: 'OpenAI' } as const;
@@ -47,6 +50,9 @@ function useStudySync(videoId: string): 'synced' | 'waiting' | 'elsewhere' | 'on
 /** 你确认过"原声是英文"的视频（看不出原声时）；关掉侧边栏就忘 */
 const confirmed = new Set<string>();
 
+/** 当前视频有学习包时，历史先收成一行，免得把四个视图挤到下面；你展开过就一直展开，关掉侧边栏才忘 */
+let historyOpen = false;
+
 export function StudyPack() {
   const settings = useStore(stores.settings);
   const secrets = useStore(stores.secrets);
@@ -56,6 +62,8 @@ export function StudyPack() {
   const pack = useStore(store);
   const job = useStudyJob();
   const [seekProblem, setSeekProblem] = useState<string>();
+  const [query, setQuery] = useState('');
+  const [unfolded, setUnfolded] = useState(historyOpen);
   const seek = useCallback(
     (t: number) => {
       if (tabId === undefined || !videoId) return;
@@ -67,19 +75,43 @@ export function StudyPack() {
     [tabId, videoId],
   );
   useEffect(() => setSeekProblem(undefined), [videoId]);
-  if (!settings || !secrets || page === undefined) return <Spinner label="正在看当前标签页…" />;
+  // 搜索词放在这一层：切标签页、换视频时历史区跟着挪位置，打到一半的字还在。
+  // 播放位置每隔一会儿就变一次，历史区用不着跟着重画：元素不变，Preact 就跳过它
+  const history = useMemo(
+    () => ({
+      full: <StudyHistory currentId={videoId} query={query} onQuery={setQuery} />,
+      folding: <StudyHistory currentId={videoId} query={query} onQuery={setQuery} open={unfolded} onOpen={(v) => setUnfolded((historyOpen = v))} />,
+    }),
+    [videoId, query, unfolded],
+  );
+  if (!settings || !secrets) return <Spinner label="正在读设置…" />;
+  if (page === undefined) {
+    return (
+      <div class="study">
+        <Spinner label="正在看当前标签页…" />
+        {history.full}
+      </div>
+    );
+  }
   if (!page || !page.videoId || tabId === undefined) {
     return (
-      <section class="panel" data-testid="study-nopage">
-        <h2>学习包</h2>
-        <p>打开一个英文的 YouTube 视频，就能在这里为它生成学习包。</p>
-        <p class="muted small">已经在 YouTube 视频页上的话，刷新一下那个页面：扩展安装或更新之前打开的页面里还没有新的字幕脚本。</p>
+      <div class="study" data-testid="study-nopage">
         <OtherJob job={job} videoId={undefined} />
-      </section>
+        <p class="muted small">打开一个英文的 YouTube 视频，就能在这里为它生成学习包。</p>
+        {history.full}
+        <p class="muted small">已经在 YouTube 视频页上的话，刷新一下那个页面：扩展安装或更新之前打开的页面里还没有新的字幕脚本。</p>
+      </div>
     );
   }
   // pack 还在读（undefined），或者读到的是上一个视频的
-  if (pack === undefined || (pack && pack.videoId !== videoId)) return <Spinner label="正在看本机有没有这个视频的学习包…" />;
+  if (pack === undefined || (pack && pack.videoId !== videoId)) {
+    return (
+      <div class="study">
+        <Spinner label="正在看本机有没有这个视频的学习包…" />
+        {history.full}
+      </div>
+    );
+  }
   const provider = settings.llm.provider;
   const noKey = !(provider === 'anthropic' ? secrets.anthropicApiKey : secrets.openaiApiKey);
   const mine = job?.videoId === page.videoId ? job : undefined;
@@ -92,7 +124,14 @@ export function StudyPack() {
           {seekProblem}
         </Notice>
       )}
-      {pack ? <Ready key={pack.videoId} {...shared} pack={pack} seek={seek} /> : <Start key={page.videoId} {...shared} />}
+      {pack ? (
+        <Ready key={pack.videoId} {...shared} pack={pack} seek={seek} history={history.folding} />
+      ) : (
+        <>
+          <Start key={page.videoId} {...shared} />
+          {history.full}
+        </>
+      )}
     </div>
   );
 }
@@ -392,7 +431,7 @@ const TABS = [
 type Tab = (typeof TABS)[number][0];
 
 /** 本机有这个视频的学习包：生成中、没做完、做完了都在这里 */
-function Ready({ page, tabId, settings, noKey, job, busyElsewhere, pack, seek }: Shared & { pack: Pack; seek: (t: number) => void }) {
+function Ready({ page, tabId, settings, noKey, job, busyElsewhere, pack, seek, history }: Shared & { pack: Pack; seek: (t: number) => void; history: ComponentChildren }) {
   const [tab, setTab] = useState<Tab>('overview');
   const [jump, setJump] = useState<{ chapter: number }>();
   const [ask, setAsk] = useState<'again' | 'delete'>();
@@ -515,6 +554,7 @@ function Ready({ page, tabId, settings, noKey, job, busyElsewhere, pack, seek }:
           </div>
         )}
       </section>
+      {history}
       {pack.outline && (
         <>
           <div class="study-tabs-box">

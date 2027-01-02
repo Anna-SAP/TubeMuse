@@ -60,6 +60,27 @@ export const studyPackSample = () => ({
   chunks: [{ ch: 0, t: 0, end: STUDY_VIDEO.seconds, words: 40, quota: 1, from: 0, to: 40, state: 'ok', sents: [0, 1].map((i) => ({ t: i * 1.6, end: i * 1.6 + 1.5, en: line(i), zh: `同步过来的译文 ${i + 1}` })), terms: [{ term: 'profound', said: 'profound', ipa: '/prəˈfaʊnd/', pos: 'adj.', level: 'C1', gloss: '深刻的', t: 0, s: 0 }] }],
 });
 
+/**
+ * 一大批学习包（DECISIONS §167）：前 done 个做完了，其余做到一半。每份两百多 KB，和真的一小时访谈差不多大
+ * @param {number} done @param {number} half
+ */
+export function manyPacks(done, half) {
+  const at = 1_767_000_000_000;
+  const sents = Array.from({ length: 700 }, (_, i) => ({ t: i * 5, end: i * 5 + 4, en: `${line(i)} ${line(i + 1)}`, zh: '同一句话的译文，写长一点，和真的差不多。' }));
+  /** @type {Record<string, unknown>} */
+  const packs = {};
+  /** @type {Record<string, number>} */
+  const index = {};
+  for (let i = 0; i < done + half; i++) {
+    const videoId = `many${String(i).padStart(7, '0')}`;
+    const sample = studyPackSample();
+    const chunk = { ...sample.chunks[0], sents };
+    packs[`studyPack:${videoId}`] = { ...sample, videoId, title: `Many packs, number ${i}`, channel: i % 2 ? 'Odd Channel' : 'Even Channel', durationSec: 3600 + i, createdAt: at - i * 60_000, updatedAt: at - i * 60_000, chunks: i < done ? [chunk] : [chunk, { ...sample.chunks[0], state: 'todo', sents: undefined, terms: undefined }] };
+    index[videoId] = at - i * 60_000;
+  }
+  return { packs, index };
+}
+
 /** 键排过序的 JSON（和 src/core/text.ts 的 canonicalJson 一样） @param {any} v @returns {string} */
 const canonical = (v) => (Array.isArray(v) ? `[${v.map(canonical).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}` : JSON.stringify(v));
 /** 这一份是哪一版（和 services/study-sync.ts 的 packRev 一样） */

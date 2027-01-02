@@ -3544,3 +3544,46 @@ div.dub-subs-asr {
 .study-save > :not(.input) {
   grid-column: 1 / -1;
 }
+
+/* ── 历史学习包（DECISIONS §167）── */
+.study-history-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.study-history-head h2 {
+  margin: 0;
+}
+.study-history-head .btn {
+  margin-left: auto;
+}
+.study-history-search {
+  width: 100%;
+  margin-top: 8px;
+}
+.study .study-history-row {
+  border-top: 1px solid var(--border);
+  padding: 9px 0;
+}
+.study .study-history-list {
+  margin-top: 8px;
+}
+.study-history-list:empty {
+  display: none;
+}
+.study-history-row:last-child {
+  padding-bottom: 0;
+}
+.study-history-row .title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.study-history-row .study-badges {
+  align-items: center;
+}
+.study-history-delete {
+  margin-left: auto;
+}

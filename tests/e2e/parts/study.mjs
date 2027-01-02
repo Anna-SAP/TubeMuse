@@ -1,10 +1,11 @@
 // @ts-check
 // 英文视频学习包（DECISIONS §164）：在仿 YouTube 播放页上走一遍——点之前不花钱、生成中能看能点能取消、失败只补没做的、四个视图、
 // 点了跳回原片、中文显隐、逐个存术语、导出 Markdown、再打开不再调大模型；没有英文字幕、原声不是英文、没填 Key 时怎么说。
+// 历史学习包（DECISIONS §167）：不在视频页也列得出来，能搜、能打开、能续跑、能删；几十个两百 KB 的也不卡。
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { check, FAKE_KEY, MOCK, shots } from '../harness.mjs';
-import { STUDY_CHUNKS, STUDY_SENTENCES, STUDY_TEXT, STUDY_VIDEO, studyPace } from '../study-pages.mjs';
+import { manyPacks, STUDY_CHUNKS, STUDY_SENTENCES, STUDY_TEXT, STUDY_VIDEO, studyPace } from '../study-pages.mjs';
 
 /** @param {import('../harness.mjs').Harness} t */
 export async function study(t) {
@@ -21,6 +22,34 @@ export async function study(t) {
     await page.waitForLoadState('load');
     return page;
   };
+  // ── 历史学习包 ──
+  const rows = panel.getByTestId('study-history-row');
+  const rowOf = (/** @type {string} */ vid) => panel.locator(`[data-testid="study-history-row"][data-video-id="${vid}"]`);
+  /** 历史里点开的是真的 YouTube 网址：记下来，改到仿页面上打开，一个请求都不发出去。侧边栏每次重新载入都要再来一遍 */
+  const catchOpens = () =>
+    panel.evaluate((mock) => {
+      const { tabs } = /** @type {any} */ (globalThis).chrome;
+      const real = tabs.create.bind(tabs);
+      /** @type {any} */ (globalThis).__opened = [];
+      tabs.create = (/** @type {any} */ o) => {
+        /** @type {any} */ (globalThis).__opened.push(o.url);
+        return real({ ...o, url: o.url.replace('https://www.youtube.com', mock) });
+      };
+    }, MOCK);
+  const opened = () => panel.evaluate(() => /** @type {string[]} */ (/** @type {any} */ (globalThis).__opened));
+  const openRow = async (/** @type {string} */ vid) => {
+    const [page] = await Promise.all([context.waitForEvent('page'), rowOf(vid).getByTestId('study-history-open').click()]);
+    page.on('pageerror', (e) => consoleErrors.push(`study page pageerror: ${e.message}`));
+    await page.waitForLoadState('load');
+    return page;
+  };
+  /** 当前标签页换成一个不是视频的页面 */
+  const elsewhere = async () => {
+    const page = await context.newPage();
+    await page.bringToFront();
+    await panel.getByTestId('study-nopage').waitFor({ timeout: 10_000 });
+    return page;
+  };
   const state = (/** @type {string} */ want) => panel.getByTestId('study-state').filter({ hasText: want }).waitFor({ timeout: 30_000 });
 
   // ───────────────────────── 初始状态 ─────────────────────────
@@ -32,6 +61,14 @@ export async function study(t) {
   await panel.getByRole('tab', { name: '字幕' }).click();
   await panel.getByTestId('multicc-panel').waitFor({ timeout: 5000 });
   check((await panel.getByTestId('subs-mode-show').getAttribute('aria-pressed')) === 'true' && (await panel.getByTestId('multicc-panel').isVisible()), '「字幕」页默认还是字幕显示，原来的内容都在');
+  const blank = await context.newPage();
+  await blank.bringToFront();
+  await panel.getByTestId('subs-mode-study').click();
+  await panel.getByTestId('study-history-empty').waitFor({ timeout: 10_000 });
+  check((await text('study-history-empty')).includes('生成过的都会出现在这里') && (await text('study-history-total')) === '共 0 个' && (await panel.getByTestId('study-history-search').count()) === 0, `不在视频页、一个都没生成过：${await text('study-history-empty')}`);
+  await panel.screenshot({ path: join(shots, '94-study-history-empty.png'), fullPage: true });
+  await panel.getByTestId('subs-mode-show').click();
+  await blank.close();
   const watch = await open(id);
   await watch.waitForFunction(() => (document.querySelector('video')?.readyState ?? 0) >= 2);
   await watch.evaluate(() => document.querySelector('video')?.pause());
@@ -84,6 +121,21 @@ export async function study(t) {
   check(calls().length === afterCancel && afterCancel - before < STUDY_CHUNKS + 1, `取消后不再发新的（发了 ${afterCancel - before} 次）`);
   const kept = (await stored(`studyPack:${id}`)).chunks.filter((/** @type {any} */ c) => c.state === 'ok').length;
   check(kept > 0 && kept === afterCancel - before - 1 && (await panel.getByTestId('study-sentence').count()) > 0, `已经发出去的 ${kept} 段收下了，照常能看`);
+
+  console.log('\n[历史学习包：不在视频页也列出来；没做完的写明做到哪，点开能接着做]');
+  await catchOpens();
+  const google = await elsewhere();
+  await rowOf(id).waitFor({ timeout: 10_000 });
+  const half = (await rowOf(id).textContent()) ?? '';
+  check((await rowOf(id).getAttribute('data-state')) === 'partial' && half.includes(`没做完 · ${kept}/${STUDY_CHUNKS} 段`) && half.includes('仅在本机') && !half.includes('已缓存在本机') && !half.includes('已同步') && !half.includes('当前视频'), `没做完的照实写：${half}`);
+  await panel.screenshot({ path: join(shots, '96-study-history-partial.png'), fullPage: true });
+  const resumed = await openRow(id);
+  await panel.getByTestId('study-continue').waitFor({ timeout: 15_000 });
+  check((await opened()).join() === `https://www.youtube.com/watch?v=${id}` && !(await panel.getByTestId('study-continue').isDisabled()) && calls().length === afterCancel, '点一下在新标签页打开那个视频，「接着生成」就在眼前；打开本身不调大模型');
+  await resumed.close();
+  await google.close();
+  await watch.bringToFront();
+  await panel.getByTestId('study-tab-bilingual').click();
 
   console.log('\n[学习包：接着生成只补没做的；一段交回来的对不上就标成没做成，别的照做，再点只补这一段]');
   studyPace.fail = 'number 199 ';
@@ -160,11 +212,96 @@ export async function study(t) {
   const total = calls().length;
   const taken = captions().length;
   await watch.close();
+  const many = manyPacks(60, 5);
+  const studyIndex = await stored('studyIndex');
+  await sw.evaluate((x) => /** @type {any} */ (globalThis).chrome.storage.local.set(x), { ...many.packs, studyIndex: { ...studyIndex, ...many.index } });
   await panel.reload();
+  await catchOpens();
   await panel.getByRole('tab', { name: '字幕' }).click();
+  const nowhere = await context.newPage();
+  await nowhere.bringToFront();
+
+  console.log('\n[历史学习包：66 个、每个两百多 KB——照样列得出来、翻得动、搜得到；点开直接用本机存的]');
+  const since = Date.now();
+  // 侧边栏有没有被堵住：每一帧之间最长隔了多久
+  const frames = panel.evaluate(async () => {
+    let worst = 0;
+    let last = performance.now();
+    while (!document.querySelector('[data-testid=study-history-total]')?.textContent?.startsWith('共')) {
+      await new Promise((r) => setTimeout(r, 0));
+      worst = Math.max(worst, performance.now() - last);
+      last = performance.now();
+    }
+    return Math.round(worst);
+  });
   await panel.getByTestId('subs-mode-study').click();
-  const again = await open(id);
+  await panel.getByTestId('study-history-total').filter({ hasText: '共 66 个' }).waitFor({ timeout: 30_000 });
+  const took = Date.now() - since;
+  const jam = await frames;
+  check((await rows.count()) === 20 && took < 15_000 && jam < 1500, `先列 20 个，全部读完用了 ${took} 毫秒，中间最长卡了 ${jam} 毫秒`);
+  check((await rows.first().getAttribute('data-video-id')) === id, '最近做的排最前');
+  await panel.getByTestId('study-history-more').click();
+  check((await rows.count()) === 40 && (await text('study-history-more')).includes('还有 26 个'), `再显示 20 个：${await text('study-history-more')}`);
+  const search = panel.getByTestId('study-history-search');
+  await search.fill('number 64');
+  check((await rows.count()) === 1 && ((await rows.first().textContent()) ?? '').includes('没做完 · 1/2 段') && (await text('study-history-found')) === '找到 1 个', '按标题找：没显示出来的也找得到');
+  await search.fill('odd channel');
+  check((await text('study-history-found')) === '找到 32 个' && (await rows.count()) === 20, `按频道找，不分大小写：${await text('study-history-found')}`);
+  await search.fill('没有这个');
+  check((await rows.count()) === 0 && (await text('study-history-found')).includes('都没有「没有这个」'), `找不到就直说：${await text('study-history-found')}`);
+  await search.fill('mock economist');
+  const mine = (await rowOf(id).textContent()) ?? '';
+  const made = new Date((await stored(`studyPack:${id}`)).createdAt).toLocaleDateString('zh-CN');
+  check((await rows.count()) === 1 && [STUDY_VIDEO.title, STUDY_VIDEO.author, '5:30', `${made} 生成`, `词汇 ${terms.length}`, '已缓存在本机', '仅在本机'].every((x) => mine.includes(x)), `一条里有标题、频道、时长、生成日期、词汇数、状态：${mine}`);
+  await panel.screenshot({ path: join(shots, '97-study-history.png'), fullPage: true });
+  const again = await openRow(id);
   await state('已缓存在本机');
+  check((await opened()).join() === `https://www.youtube.com/watch?v=${id}` && (await panel.getByTestId('study-tab-overview').isVisible()), '点开：新标签页是那个视频，学习包直接出现');
+
+  console.log('\n[历史学习包：当前视频有学习包时收成一行，不挤四个视图；标明当前视频]');
+  const folded = await panel.getByTestId('study-history').boundingBox();
+  check((folded?.height ?? 999) < 70 && (await rows.count()) === 0 && (await text('study-history-total')) === '共 66 个', `收成一行（高 ${Math.round(folded?.height ?? 0)}），总数还在`);
+  await panel.getByTestId('study-history-fold').click();
+  await search.fill('');
+  check((await panel.getByTestId('study-history-current').count()) === 1 && (await rowOf(id).getByTestId('study-history-current').textContent()) === '当前视频' && (await rowOf(id).count()) === 1, '展开后，正在看的这个标明「当前视频」，只有一条');
+  await panel.screenshot({ path: join(shots, '98-study-history-current.png'), fullPage: true });
+  const tabsNow = context.pages().length;
+  await rowOf(id).getByTestId('study-history-open').click();
+  await panel.waitForTimeout(500);
+  check(context.pages().length === tabsNow, '点当前视频那一条不再开一个标签页');
+
+  console.log('\n[历史学习包：删除先问一句；删了就没了，不留空条目；同步过来、内容还没到的照实写]');
+  const gone = 'many0000001';
+  await rowOf(gone).getByTestId('study-history-delete').click();
+  check((await rowOf(gone).getByTestId('study-history-ask').textContent())?.includes('再要得重新花钱生成') === true, '先问一句，写明删了要重新花钱');
+  await rowOf(gone).getByRole('button', { name: '不了' }).click();
+  check((await rowOf(gone).getByTestId('study-history-ask').count()) === 0 && !!(await stored(`studyPack:${gone}`)), '「不了」：还在');
+  await rowOf(gone).getByTestId('study-history-delete').click();
+  await rowOf(gone).getByTestId('study-history-delete-ok').click();
+  await panel.getByTestId('study-history-total').filter({ hasText: '共 65 个' }).waitFor({ timeout: 10_000 });
+  check((await rowOf(gone).count()) === 0 && (await stored(`studyPack:${gone}`)) === undefined && !(gone in (await stored('studyIndex'))), '确认后：历史、内容、目录里都没有了');
+  const far = 'farAway0001';
+  await sw.evaluate(
+    async ([ids, vid]) => {
+      const { local } = /** @type {any} */ (globalThis).chrome.storage;
+      await local.remove(ids);
+      const { studyIndex: m } = await local.get('studyIndex');
+      for (const k of /** @type {string[]} */ (ids)) delete m[k.slice('studyPack:'.length)];
+      m[/** @type {string} */ (vid)] = { at: 1, rev: 'f'.repeat(32), title: 'Made in Comet', channel: 'Far Channel', createdAt: 1_767_000_000_000, model: 'm', terms: 42 };
+      await local.set({ studyIndex: m });
+    },
+    /** @type {const} */ ([Object.keys(many.packs), far]),
+  );
+  await rowOf(far).waitFor({ timeout: 10_000 });
+  const notHere = (await rowOf(far).textContent()) ?? '';
+  check((await text('study-history-total')) === '共 2 个' && notHere.includes('内容还没下载到这里') && notHere.includes('词汇 42') && !notHere.includes('已缓存') && !notHere.includes('已同步'), `内容还没到的不当成有：${notHere}`);
+  await rowOf(far).getByTestId('study-history-delete').click();
+  await rowOf(far).getByTestId('study-history-delete-ok').click();
+  await panel.getByTestId('study-history-total').filter({ hasText: '共 1 个' }).waitFor({ timeout: 10_000 });
+  await panel.getByTestId('study-history-fold').click();
+  await nowhere.close();
+
+  console.log('\n[学习包：再打开以后照常用，不再调用大模型]');
   await panel.getByTestId('study-tab-vocab').click();
   check((await panel.getByTestId('study-term').count()) === terms.length, '词汇一个不少');
   await panel.getByTestId('study-again').click();
