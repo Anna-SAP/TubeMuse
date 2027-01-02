@@ -866,10 +866,40 @@ try {
   // 后面悬停翻译那几节要数术语表：把这一条拿掉
   await b.run(`const { xGlossary: g } = await browser.storage.local.get('xGlossary'); delete g.items['zh|profound']; await browser.storage.local.set({ xGlossary: { ...g, rev: g.rev + 1 } }); return true;`);
   await closeTab(sp);
+  console.log('\n[历史学习包（DECISIONS §167）：不在视频页也列出来，能搜，点一下在新标签页打开那个视频]');
+  const ffBlank = await openActiveTab('about:blank');
+  await b.switchTo(handles.panel);
+  const ffRow = `document.querySelector('[data-testid=study-history-row][data-video-id="${STUDY_VIDEO.id}"]')`;
+  await b.waitFor(`document.querySelector('[data-testid=study-nopage]') && ${ffRow}`, { timeout: 15_000, what: '没打开视频，历史里有刚做完的学习包' });
+  const ffListed = String(await b.exec(`return ${ffRow}.textContent`));
+  check([STUDY_VIDEO.title, STUDY_VIDEO.author, '5:30', '已缓存在本机', '仅在本机'].every((x) => ffListed.includes(x)) && !ffListed.includes('当前视频'), `一条里有标题、频道、时长、状态：${ffListed}`);
+  await fill('[data-testid=study-history-search]', '没有这个');
+  await b.waitFor(`!${ffRow}`, { what: '搜不到时列表是空的' });
+  await fill('[data-testid=study-history-search]', 'MOCK economist');
+  await b.waitFor(ffRow, { what: '按频道搜得到' });
+  await b.screenshot(join(shots, '03-study-history.png'));
+  const ffHistTabs = await b.handles();
+  await b.exec(`${ffRow}.querySelector('[data-testid=study-history-open]').click(); return true;`);
+  // 这个 Firefox 连不出去：只核对开的是哪个网址
+  let ffHistUrl = '';
+  let ffHistTab = '';
+  for (const end = Date.now() + 15_000; Date.now() < end && !ffHistUrl.includes('youtube.com'); await sleep(200)) {
+    ffHistTab = (await b.handles()).find((x) => !ffHistTabs.includes(x)) ?? '';
+    if (!ffHistTab) continue;
+    await b.switchTo(ffHistTab);
+    ffHistUrl = String(await b.url().catch(() => ''));
+  }
+  check(ffHistUrl === `https://www.youtube.com/watch?v=${STUDY_VIDEO.id}`, `在新标签页打开那个视频：${ffHistUrl}`);
+  await closeTab(ffHistTab);
+  await closeTab(ffBlank);
   const sp2 = await openActiveTab(`${MOCK}/watch?v=${STUDY_VIDEO.id}`);
   await b.switchTo(handles.panel);
   await b.waitFor(`document.querySelector('[data-testid=study-state]')?.textContent === '已缓存在本机'`, { timeout: 15_000, what: '再打开：直接用本机存的' });
   check(studyLlm() === studyAtStart + 1 + STUDY_CHUNKS, '再打开同一个视频：没有新的大模型调用');
+  await tap('[data-testid=study-history-fold]');
+  await b.waitFor(`${ffRow}?.querySelector('[data-testid=study-history-current]')`, { what: '历史里标明当前视频' });
+  check((await b.exec(`return document.querySelectorAll('[data-testid=study-history-row]').length`)) === 1, '展开历史：正在看的这个标明「当前视频」，只有一条');
+  await tap('[data-testid=study-history-fold]');
   // 这个视频带自动配音，阿拉伯语的自动字幕排第一：多语字幕认出的原声是英语（DECISIONS §166）
   await tap('[data-testid=subs-mode-show]');
   const ccOrigin = String(await b.waitFor(`return [...document.querySelectorAll('[data-testid=multicc-langs] li')].map((x) => x.textContent).find((x) => x.includes('原声')) ?? false;`, { timeout: 10_000, what: '多语字幕里标着原声的一行' }));
@@ -1452,6 +1482,21 @@ try {
   for (const end = Date.now() + 20_000; Date.now() < end && cloudMine()[0].doc.cells['video/BV1xx411c7mD'][0].v !== null; ) await sleep(200);
   check(cloudMine()[0].doc.cells['video/BV1xx411c7mD'][0].v === null && (await cloudHave()).length === 1, '在 Firefox 里删掉的，几秒后自动传上去、留着"删了"的记号');
   await b.switchTo(handles.panel);
+  // 历史学习包（DECISIONS §167）：Comet 上做好的自动出现；在这里删掉，几秒后传上去、云端的内容也收走
+  await tapText('字幕', '[role=tab]');
+  await b.waitFor(`document.querySelector('[data-testid=subs-mode-study]')`, { what: '「字幕」页画好' });
+  await tap('[data-testid=subs-mode-study]');
+  const ffCloudRow = `document.querySelector('[data-testid=study-history-row][data-video-id=cometStudy1]')`;
+  await b.waitFor(`${ffCloudRow}?.textContent.includes('已同步')`, { timeout: 15_000, what: 'Comet 上做好的学习包出现在历史里，写着已同步' });
+  await b.exec(`${ffCloudRow}.querySelector('[data-testid=study-history-delete]').click(); return true;`);
+  await b.waitFor(`${ffCloudRow}.querySelector('[data-testid=study-history-ask]')?.textContent.includes('别的浏览器里的也会一起删掉')`, { what: '删除前写明别的浏览器里的也会删' });
+  await b.exec(`${ffCloudRow}.querySelector('[data-testid=study-history-delete-ok]').click(); return true;`);
+  await b.waitFor(`!${ffCloudRow}`, { what: '删掉后历史里没有了' });
+  check(!(await b.run(`const all = await browser.storage.local.get(null); return 'studyPack:cometStudy1' in all || 'cometStudy1' in all.studyIndex;`)), '历史里删掉：内容和目录都没有了');
+  const ffCloudFiles = () => driveFiles('anna').filter((f) => f.name.startsWith('tubemuse-study.cometStudy1.'));
+  for (const end = Date.now() + 20_000; Date.now() < end && ffCloudFiles().length; ) await sleep(200);
+  check(ffCloudFiles().length === 0, '几秒后云端的内容也收走了');
+  await tap('[data-testid=subs-mode-show]');
   await tapText('文章', '[role=tab]');
   await b.waitFor(`document.querySelector('[data-testid=email-mode-saved]')`, { what: '「文章」页画好' });
   await tap('[data-testid=email-mode-saved]');

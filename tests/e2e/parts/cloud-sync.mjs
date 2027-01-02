@@ -199,9 +199,22 @@ export async function cloudSync(t) {
   check(studyPackRev((await packOf(sw2)) ?? null) === studyPackRev(sample), '另一个浏览器里存下的是一模一样的一份');
   await page2.bringToFront();
   await page2.getByRole('tab', { name: '字幕' }).click();
+  // 历史学习包（DECISIONS §167）：没打开视频也看得到，写着已同步；这边的侧边栏也开着
+  await page2.getByTestId('subs-mode-study').click();
+  const row2 = page2.getByTestId('study-history-row').filter({ hasText: sample.title });
+  await row2.waitFor({ timeout: 20_000 });
+  const listed2 = (await row2.textContent()) ?? '';
+  check(['已缓存在本机', '已同步', sample.channel, '5:30', '词汇 1'].every((x) => listed2.includes(x)) && (await page2.getByTestId('study-nopage').count()) === 1, `另一个浏览器没打开视频，历史里就有：${listed2}`);
+  await page2.screenshot({ path: join(shots, 'cloud-study-history.png') });
+  await row2.getByTestId('study-history-delete').click();
+  check(((await row2.getByTestId('study-history-ask').textContent()) ?? '').includes('别的浏览器里的也会一起删掉'), '删除前写明别的浏览器里的也会删');
+  await row2.getByRole('button', { name: '不了' }).click();
+  await panel.getByRole('tab', { name: '字幕' }).click();
+  await panel.getByTestId('subs-mode-study').click();
+  const row1 = panel.getByTestId('study-history-row').filter({ hasText: sample.title });
+  await row1.filter({ hasText: '已同步' }).waitFor({ timeout: 20_000 });
   const [watch2] = await Promise.all([other.waitForEvent('page'), page2.evaluate((u) => /** @type {any} */ (globalThis).chrome.tabs.create({ url: u, active: true }), `${MOCK}/watch?v=${STUDY_VIDEO.id}`)]);
   await watch2.waitForLoadState('load');
-  await page2.getByTestId('subs-mode-study').click();
   await page2.getByTestId('study-sync').filter({ hasText: '已同步' }).waitFor({ timeout: 20_000 });
   const head = (await page2.getByTestId('study-head').textContent()) ?? '';
   check(head.includes('已缓存在本机') && head.includes(sample.title), `另一个浏览器打开同一个视频：学习包直接出现：${head.slice(0, 90)}`);
@@ -215,6 +228,8 @@ export async function cloudSync(t) {
   await now(b);
   await now(options);
   check((await packOf(sw)) === undefined && packFiles().length === 0, '在一边删掉：另一边也没了，云端的内容也删了');
+  check((await until(async () => (await row1.count()) === 0)) && (await page2.getByTestId('study-history-row').count()) === 0, '两边的历史里也都没有了，不用重开侧边栏');
+  await panel.getByTestId('subs-mode-show').click();
   await now(b);
   check((await packOf(sw2)) === undefined, '再同步也没有活过来');
   await watch2.close();

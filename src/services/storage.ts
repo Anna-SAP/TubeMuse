@@ -8,6 +8,8 @@ export interface KV {
   setAll(items: Record<string, unknown>): Promise<void>;
   remove(key: string): Promise<void>;
   getAll(): Promise<Record<string, unknown>>;
+  /** 有哪些键，不读内容 */
+  keys(): Promise<string[]>;
   clear(): Promise<void>;
 }
 
@@ -41,6 +43,11 @@ export function chromeKV(area: chrome.storage.StorageArea = chrome.storage.local
     },
     async getAll() {
       return (await area.get(null)) as Record<string, unknown>;
+    },
+    async keys() {
+      // getKeys 从 Chrome 130、Firefox 143 起才有；更旧的 Chrome 只好整个读一遍
+      const a = area as unknown as { getKeys?: () => Promise<string[]> };
+      return a.getKeys ? a.getKeys() : Object.keys(await area.get(null));
     },
     async clear() {
       await area.clear();
@@ -82,6 +89,9 @@ export function memoryKV(initial: Record<string, unknown> = {}): KV & { data: Ma
     },
     async getAll() {
       return structuredClone(Object.fromEntries(data));
+    },
+    async keys() {
+      return [...data.keys()];
     },
     async clear() {
       data.clear();
